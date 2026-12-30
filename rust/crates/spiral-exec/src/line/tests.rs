@@ -280,6 +280,8 @@ struct Red {
     status: bool,
     /// Looks at the list that still show the first attempt after a rerun.
     stale: usize,
+    /// The new attempt no longer lists `lint`.
+    gone: bool,
 }
 
 impl Red {
@@ -298,10 +300,11 @@ impl Red {
             json!({ "id": id, "name": name, "status": "completed", "conclusion": how,
                 "app": { "slug": "github-actions" }, "details_url": url })
         };
-        json!({ "check_runs": [
-            run("tests", 1, 7, "failure"),
-            run("lint", 2, 8, "startup_failure"),
-        ] })
+        let mut runs = vec![run("tests", 1, 7, "failure")];
+        if !(again && self.gone) {
+            runs.push(run("lint", 2, 8, "startup_failure"));
+        }
+        json!({ "check_runs": runs })
     }
 }
 
@@ -1822,7 +1825,7 @@ fn failed_checks_are_run_again_once() -> Try {
     let shop = red_shop(
         true,
         Red {
-            stale: 3,
+            stale: 2,
             ..Red::default()
         },
     )?;
@@ -1842,13 +1845,11 @@ fn without_the_grant_nothing_is_run_again() -> Try {
     Ok(())
 }
 
-/// One refusal leaves the other workflow to be asked for, and what cannot
-/// be started again is named.
+/// One refusal leaves the other workflow to be asked for.
 #[test]
-fn a_refused_rerun_and_a_foreign_check_are_said() -> Try {
+fn a_refused_rerun_is_said() -> Try {
     let red = Red {
         refuses: Some(7),
-        status: true,
         ..Red::default()
     };
     let shop = red_shop(true, red)?;
@@ -1857,11 +1858,36 @@ fn a_refused_rerun_and_a_foreign_check_are_said() -> Try {
     assert_eq!(asked_again(&shop)?, [7, 8]);
     assert!(why.contains("check `tests` was not rerun:"), "{why}");
     assert!(why.contains("too old to rerun"), "{why}");
-    assert!(
-        why.contains("check `guard` was not rerun: not a GitHub Actions job"),
-        "{why}"
-    );
     assert!(!why.contains("`lint` was not rerun"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn a_foreign_failure_leaves_nothing_to_rerun() -> Try {
+    let red = Red {
+        status: true,
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert_eq!(asked_again(&shop)?, Vec::<u64>::new());
+    assert!(why.contains("not a GitHub Actions job: guard."), "{why}");
+    Ok(())
+}
+
+/// A check that was asked for and never comes back has not passed, however
+/// green the rest is.
+#[test]
+fn a_rerun_check_that_disappears_stays_red() -> Try {
+    let red = Red {
+        gone: true,
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert!(why.contains("These checks failed: lint."), "{why}");
     Ok(())
 }
 

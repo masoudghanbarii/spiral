@@ -42,20 +42,41 @@ const VERSIONS: usize = 20;
 /// The checks asked for again.
 struct Rerun {
     ids: BTreeSet<u64>,
-    names: BTreeSet<String>,
+    jobs: BTreeSet<Job>,
     asked: Instant,
 }
 
+/// A check by the workflow run it is in and its name, which a new attempt
+/// keeps.
+type Job = (Option<u64>, String);
+
+fn job(one: &Checked) -> Job {
+    (one.workflow, one.name.clone())
+}
+
 impl Rerun {
-    /// Whether the list does not show the new attempt yet: an old id is
-    /// still there, or a check that was asked for is missing.
-    fn not_yet_seen(&self, listed: &[Checked]) -> bool {
+    /// How the checks stand after the rerun. GitHub may show the old attempt
+    /// for a while (`hold`): an old id still there, or a job asked for that
+    /// is missing. After that the list counts as it is, but a job that is
+    /// still missing has not passed.
+    fn judge(&self, listed: &[Checked], hold: Duration) -> Checks {
         let old = |one: &Checked| one.id.is_some_and(|id| self.ids.contains(&id));
-        listed.iter().any(old)
-            || !self
-                .names
-                .iter()
-                .all(|name| listed.iter().any(|one| &one.name == name))
+        let seen: BTreeSet<Job> = listed.iter().map(job).collect();
+        let missing: Vec<String> = self
+            .jobs
+            .difference(&seen)
+            .map(|(_, name)| name.clone())
+            .collect();
+        let held = self.asked.elapsed() <= hold;
+        match stand(listed) {
+            _ if held && (!missing.is_empty() || listed.iter().any(old)) => Checks::Pending,
+            stands if missing.is_empty() => stands,
+            Checks::Red(mut names) => {
+                names.extend(missing);
+                Checks::Red(names)
+            }
+            _ => Checks::Red(missing),
+        }
     }
 }
 
@@ -746,14 +767,11 @@ impl Desk<'_> {
         let mut again: Option<Rerun> = None;
         loop {
             let listed = code.checks(&commit)?;
-            let held = again.as_ref().is_some_and(|again| {
-                again.not_yet_seen(&listed) && again.asked.elapsed() <= self.long(NO_CHECKS)
-            });
-            let stands = match held {
-                // GitHub still shows the attempt that was asked for again.
-                true => Checks::Pending,
-                false => self.settled(&commit, stand(&listed))?,
+            let stands = match &again {
+                Some(again) => again.judge(&listed, self.long(NO_CHECKS)),
+                None => stand(&listed),
             };
+            let stands = self.settled(&commit, stands)?;
             // Read on every look, the first too: a branch that conflicts
             // may get no check at all.
             let (conflict, unread) = match self.conflict(&code, &commit)? {
@@ -782,9 +800,23 @@ impl Desk<'_> {
                 Checks::Red(names) => {
                     let why = format!("These checks failed: {}.", names.join(", "));
                     // Once a step, and only where it can turn the gate green.
+                    let foreign: Vec<&str> = listed
+                        .iter()
+                        .filter(|one| one.ending == Ending::Failed && one.workflow.is_none())
+                        .map(|one| one.name.as_str())
+                        .collect();
                     let may = again.is_none() && conflict.is_none() && code.may_rerun();
                     let running = listed.iter().any(|one| one.ending == Ending::Running);
                     match may {
+                        // Its failure would stand whatever else passes.
+                        true if !foreign.is_empty() => {
+                            let kept = format!(
+                                "Nothing was rerun: not a GitHub Actions job: {}.",
+                                foreign.join(", ")
+                            );
+                            (self.work.note)(RERUN.0, RERUN.1, &kept);
+                            return Err(also(format!("{why} {kept}")));
+                        }
                         // A workflow that still runs refuses a rerun.
                         true if running && begun.elapsed() <= self.long(CHECKS) => {}
                         true => match self.rerun(&code, &listed)? {
@@ -827,16 +859,10 @@ impl Desk<'_> {
         }
         let mut kept = Vec::new();
         for one in failed() {
-            let why = match one.workflow {
-                None => "not a GitHub Actions job".to_string(),
-                Some(workflow) => match refusals.get(&workflow) {
-                    Some(why) => why.clone(),
-                    None => {
-                        let what = format!("rerun asked for check `{}`", one.name);
-                        (self.work.note)(RERUN.0, RERUN.1, &what);
-                        continue;
-                    }
-                },
+            let Some(why) = one.workflow.and_then(|workflow| refusals.get(&workflow)) else {
+                let what = format!("rerun asked for check `{}`", one.name);
+                (self.work.note)(RERUN.0, RERUN.1, &what);
+                continue;
             };
             let what = format!("check `{}` was not rerun: {why}", one.name);
             (self.work.note)(RERUN.0, RERUN.1, &what);
@@ -847,7 +873,7 @@ impl Desk<'_> {
         }
         let asked = Rerun {
             ids: failed().filter_map(|one| one.id).collect(),
-            names: failed().map(|one| one.name.clone()).collect(),
+            jobs: failed().map(job).collect(),
             asked: Instant::now(),
         };
         Ok((Some(asked), String::new()))

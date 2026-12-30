@@ -5,6 +5,7 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -97,16 +98,32 @@ pub fn load(home: &Path) -> Result<Stored, String> {
     }
 }
 
+/// The list names a person's folders: only they read it.
+fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Open `file` for writing as one only its owner reads, whether or not it
+/// was there.
+fn private(options: &mut OpenOptions, file: &Path) -> io::Result<File> {
+    let open = options.create(true).mode(0o600).open(file)?;
+    open.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(open)
+}
+
 /// Hold the list, so that no other window or build writes it meanwhile.
 pub fn lock(home: &Path) -> Result<File, String> {
     let said = |why: String| format!("{}: {why}", home.join(LOCK).display());
-    std::fs::create_dir_all(home).map_err(|error| said(error.to_string()))?;
-    let file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(home.join(LOCK))
-        .map_err(|error| said(error.to_string()))?;
+    private_dir(home).map_err(|error| said(error.to_string()))?;
+    let file = private(
+        OpenOptions::new().write(true).truncate(false),
+        &home.join(LOCK),
+    )
+    .map_err(|error| said(error.to_string()))?;
     let end = Instant::now() + Duration::from_secs(1);
     loop {
         match file.try_lock() {
@@ -143,13 +160,13 @@ pub fn backups(home: &Path) -> Vec<(u64, PathBuf)> {
 }
 
 fn write_synced(file: &Path, text: &[u8]) -> io::Result<()> {
-    let mut out = File::create(file)?;
+    let mut out = private(OpenOptions::new().write(true).truncate(true), file)?;
     out.write_all(text)?;
     out.sync_all()
 }
 
 fn back_up(home: &Path, text: &[u8]) -> io::Result<()> {
-    std::fs::create_dir_all(home.join(BACKUPS))?;
+    private_dir(&home.join(BACKUPS))?;
     let after = backups(home).last().map_or(0, |(at, _)| at + 1);
     let at = now_ms().max(after);
     write_synced(&home.join(BACKUPS).join(format!("{at:013}.json")), text)
@@ -202,11 +219,8 @@ pub fn record(home: &Path, gone: &[Added], reason: Removal) -> Result<(), String
         });
         let mut line = json!({ "at": at, "removed": attrs }).to_string();
         line.push('\n');
-        let mut log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(home.join(REMOVED))
-            .map_err(said)?;
+        let mut log =
+            private(OpenOptions::new().append(true), &home.join(REMOVED)).map_err(said)?;
         log.write_all(line.as_bytes()).map_err(said)?;
         log.sync_all().map_err(said)?;
         let Value::Object(attrs) = attrs else {
@@ -244,7 +258,9 @@ pub fn restore(home: &Path, backup: &Path) -> Result<(), String> {
         }
         Err(_) => {
             let aside = home.join(format!("{LIST}.unreadable-{}", now_ms()));
-            std::fs::copy(home.join(LIST), aside).map_err(|error| error.to_string())?;
+            std::fs::read(home.join(LIST))
+                .and_then(|unread| write_synced(&aside, &unread))
+                .map_err(|error| error.to_string())?;
         }
     }
     save(home, &chosen)
@@ -358,6 +374,27 @@ mod tests {
         restore(&home, &fewer)?;
         assert!(std::fs::read_to_string(home.join(REMOVED))?.contains("replaced-by-restore"));
         assert!(traced(&home)?.contains("replaced-by-restore"));
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_owner_reads_what_is_written() -> Tested {
+        let home = home("private");
+        std::fs::create_dir_all(&home)?;
+        std::fs::write(home.join(LIST), r#"[["a","o/a"]]"#)?;
+        crate::folders::remove(&home, Path::new("a"), Removal::Person)?;
+        let mode = |path: &Path| -> io::Result<u32> {
+            Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+        };
+        for name in [LIST, REMOVED, LOCK] {
+            assert_eq!(mode(&home.join(name))?, 0o600, "{name}");
+        }
+        assert_eq!(mode(&home)?, 0o700);
+        assert_eq!(mode(&home.join(BACKUPS))?, 0o700);
+        for (_, copy) in backups(&home) {
+            assert_eq!(mode(&copy)?, 0o600);
+        }
         std::fs::remove_dir_all(&home)?;
         Ok(())
     }
