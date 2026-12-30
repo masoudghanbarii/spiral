@@ -406,6 +406,8 @@ pub trait AgentRunner {
 /// default `opencode` on `PATH` takes over.
 const LOCAL_TOML: &str = "local.toml";
 const DEFAULT_BINARY: &str = "opencode";
+/// How long one transcript read may take.
+const TRANSCRIPT_LIMIT: Duration = Duration::from_secs(10);
 
 /// The `opencode` CLI implementation of [`AgentRunner`] (issue #29).
 #[derive(Debug)]
@@ -457,6 +459,19 @@ impl OpenCodeRunner {
             home: None,
             context: std::sync::Mutex::new(None),
         }
+    }
+
+    /// `GET <path>` on the agent's own server: where a session's
+    /// transcript is read while it runs (issue #5310).
+    pub fn transcript_get(&self, path: &str) -> Result<Value, String> {
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(["api", "get", path]);
+        let out = crate::branch_status::output_within(&mut cmd, TRANSCRIPT_LIMIT)?;
+        if !out.status.success() {
+            let why = String::from_utf8_lossy(&out.stderr);
+            return Err(spiral_core::redact::redact(why.trim()));
+        }
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("transcript answer: {e}"))
     }
 
     /// Parse the `--format json` stream (one JSON object per line) and

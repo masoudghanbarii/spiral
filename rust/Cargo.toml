@@ -8,7 +8,6 @@ members = [
     "crates/spiral-core",
     "crates/spiral-store",
     "crates/spiral-exec",
-    "crates/spiral-activity",
     "crates/spiral-cli",
     "crates/spiral-app",
     "crates/spiral-desktop",

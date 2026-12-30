@@ -68,6 +68,7 @@ aria-labelledby="timelineTitle" aria-describedby="timelineMeta" tabindex="-1">
 <button id="timelineContinue" type="button" class="rbtn" data-ctl="continue" disabled>continue</button>
 <button id="timelineClose" type="button" class="lens">✕ close</button></div>
 <div id="timelineAlert" role="alert" aria-live="assertive" style="margin-top:4px"></div>
+<div id="timelineCalls" style="margin-top:4px;max-height:200px;overflow:auto" aria-label="running tool calls"></div>
 <div id="timelineRows" style="margin-top:4px;max-height:300px;overflow:auto"></div>
 <textarea id="timelineFollowUp" rows="3" style="width:100%;margin-top:4px" aria-label="follow-up" placeholder="follow-up: send it to the task chat, or resume / continue the run with it"></textarea>
 <button id="timelineSend" type="button" class="lens">send</button></div>
@@ -441,6 +442,23 @@ async function loadTimeline(){const item=timelineItem;if(!item)return;
   const text=await res.text();if(item!==timelineItem)return;
   rows.innerHTML=text.split('\n').filter(Boolean).map(function(line){return timelineRow(JSON.parse(line));}).join('');}
  catch(e){rows.textContent='timeline fetch failed: '+e;}}
+let activityTimer=null;
+let activityFetch=0;
+function activityRow(c){const missing=c.context_missing?' · no '+c.context_missing.join(', '):'';
+ return '<div><b>'+esc(c.tool)+'</b> <span class="dim">'+esc(c.status+' · '+c.title+' · '+c.message_id+missing)+
+  '</span><pre style="margin:2px 0;white-space:pre-wrap">'+esc(c.arguments)+'</pre></div>';}
+async function loadActivity(){const item=timelineItem;if(!item)return;const mine=++activityFetch;
+ const box=document.getElementById('timelineCalls');let ended=false;
+ try{const res=await fetch('/api/runs/'+encodeURIComponent(item)+'/activity',{cache:'no-store'});
+  if(mine!==activityFetch)return;
+  if(res.status===404){box.textContent='';}
+  else{const data=await res.json();if(mine!==activityFetch)return;
+   if(!res.ok)throw new Error(data.message||('HTTP '+res.status));
+   ended=data.ended;box.innerHTML=data.calls.map(activityRow).join('');}}
+ catch(e){if(mine!==activityFetch)return;box.textContent='activity fetch failed: '+e.message;}
+ if(!ended)activityTimer=setTimeout(loadActivity,2000);}
+function stopActivity(){activityFetch++;clearTimeout(activityTimer);
+ document.getElementById('timelineCalls').textContent='';}
 function openTimeline(item){stopStage();stopFailLog();
  timelineItem=item;timelineLastFocus=document.activeElement;
  document.getElementById('timelineTitle').textContent='timeline · '+item;
@@ -448,8 +466,8 @@ function openTimeline(item){stopStage();stopFailLog();
  document.getElementById('timelineRows').innerHTML='<span class="dim">loading…</span>';
  document.getElementById('timelineFollowUp').value='';
  const box=document.getElementById('timelineBox');
- box.style.display='';renderTimelineControls();issueFocus(box);loadTimeline();}
-function stopTimeline(){document.getElementById('timelineBox').style.display='none';timelineItem=null;
+ box.style.display='';renderTimelineControls();issueFocus(box);loadTimeline();stopActivity();loadActivity();}
+function stopTimeline(){stopActivity();document.getElementById('timelineBox').style.display='none';timelineItem=null;
  if(timelineLastFocus){timelineLastFocus.focus();timelineLastFocus=null;}}
 function timelineTrap(ev){const box=document.getElementById('timelineBox');
  if(box.style.display==='none')return;
