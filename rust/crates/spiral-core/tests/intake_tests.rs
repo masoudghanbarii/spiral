@@ -82,6 +82,7 @@ fn test_factory() -> Factory {
         },
         models: Models {
             paused: Vec::new(),
+            verify: Vec::new(),
             chain: vec!["ollama-cloud/glm-5.3-flash:cloud".into()],
             efforts: std::collections::BTreeMap::new(),
             effort: None,

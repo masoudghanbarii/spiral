@@ -806,6 +806,8 @@ fn score_run(
                 // produced - `reached_sdk` carries that verdict). A
                 // recorded model is also the SDK-reached evidence.
                 if let Some(executed) = attr_str(&span.attrs, "model") {
+                    // Who answered (issue #4935) is the run's model.
+                    card.model = Some(executed.clone());
                     card.model_executed = Some(executed);
                     card.reached_sdk = true;
                 }

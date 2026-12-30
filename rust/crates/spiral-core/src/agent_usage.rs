@@ -182,6 +182,7 @@ mod tests {
         let turns: Vec<Turn> = days
             .iter()
             .map(|day| Turn {
+                model: None,
                 usage: TokenBuckets {
                     input: 1_000_000,
                     cached_input: 5_000_000,

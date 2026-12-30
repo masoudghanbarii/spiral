@@ -406,7 +406,8 @@ pub fn run(flags: &[String]) -> i32 {
             // in scope, the merge gate closed - no merge-class action
             // is decided into this loop, and the catalog seals one if
             // it ever is.
-            let mut run_ctx = RunContext::guarded(mode, scope.iter().cloned());
+            let mut run_ctx = RunContext::guarded(mode, scope.iter().cloned())
+                .with_verifier_models(factory.models.pinned_verifiers());
             if lifecycle_command == Some(run_control::RunCommand::Cancel) {
                 run_ctx = run_ctx.cancelled();
             }

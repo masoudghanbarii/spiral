@@ -1150,6 +1150,25 @@ pub fn model_turns_span(
     )
 }
 
+/// The span attribute naming the model a run asked for (issue #4935).
+pub const ATTR_REQUESTED_MODEL: &str = "requested_model";
+
+/// The one place a span's models are attributed (issue #4935): the
+/// span's `model` - so far the requested one - moves to
+/// [`ATTR_REQUESTED_MODEL`], and `model` becomes the one that answered,
+/// or stays the requested name when the response named none. A span
+/// with no model (nothing produced) is left as it is.
+pub fn attribute_model(mut span: Span, answered: Option<&str>) -> Span {
+    let Some(requested) = span.attrs.get("model").filter(|m| m.is_string()).cloned() else {
+        return span;
+    };
+    if let Some(answered) = answered {
+        span.attrs.insert("model".into(), json!(answered));
+    }
+    span.attrs.insert(ATTR_REQUESTED_MODEL.into(), requested);
+    span
+}
+
 /// `run_finished` (issue #41): the chain is done - `attrs.status` is
 /// `success`, `failed` or `timeout` (the builder hit its limit).
 /// Routed like the daemon's record: `run_id` → the run, and no `repo`/

@@ -125,6 +125,7 @@ fn empty_factory() -> Factory {
         },
         models: spiral_core::factory::Models {
             paused: Vec::new(),
+            verify: Vec::new(),
             chain: vec!["test/model".into()],
             efforts: std::collections::BTreeMap::new(),
             effort: None,
