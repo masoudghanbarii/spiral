@@ -341,6 +341,10 @@ enum PaletteMode {
     Rename,
     /// Sessions, agents, files and work items.
     Search,
+    /// The project's files alone.
+    Files,
+    /// Its line is a line number of the factory file.
+    GoToLine,
 }
 
 /// The tab the window's Terminal goes by among the conversations' numbers.
@@ -1205,6 +1209,66 @@ impl Shell {
             self.toggle_overlay(Panel::Projects);
         }
         self.reflow(window, cx);
+        cx.notify();
+    }
+
+    /// Stand the projects sidebar up and put the keys in its search.
+    fn show_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Panel::Projects.docks(layout::mode(width_of(window))) {
+            self.left_panel = true;
+        } else {
+            self.overlay = Some(Panel::Projects);
+        }
+        self.reflow(window, cx);
+        self.palette_open = false;
+        self.field = Some(Field::Projects);
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// Ask for a line number, over the factory file only.
+    fn ask_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen != Screen::FactoryFile || self.factory().is_none() {
+            self.toast = Some((
+                "No file to go through".into(),
+                "Open a factory's YAML file first.",
+            ));
+            return cx.notify();
+        }
+        self.open_palette(window, cx);
+        self.palette_mode = PaletteMode::GoToLine;
+    }
+
+    /// The one row of Go to Line: none while the number names no line.
+    fn line_rows(&self) -> Vec<(SharedString, SharedString, PaletteAction)> {
+        let Some(factory) = self.shown_factory() else {
+            return Vec::new();
+        };
+        let lines = factory.draft.text().split('\n').count();
+        match self.palette_query.parse::<usize>() {
+            Ok(line) if (1..=lines).contains(&line) => vec![(
+                format!("Go to line {}", self.palette_query).into(),
+                format!("of {lines}").into(),
+                PaletteAction::Line(line),
+            )],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Put the caret at the start of a line of the file, and show it.
+    fn go_to_line(&mut self, number: usize, cx: &mut Context<Self>) {
+        let Some(line) = self.factory() else {
+            return;
+        };
+        let at = line
+            .draft
+            .text()
+            .split_inclusive('\n')
+            .take(number.saturating_sub(1))
+            .map(str::len)
+            .sum();
+        line.draft.point(at, false);
+        reveal(line);
         cx.notify();
     }
 
@@ -2863,6 +2927,9 @@ impl Shell {
             | Command::ZoomReset
             | Command::MoveTabUp
             | Command::MoveTabDown => self.view_command(command, window, cx),
+            Command::FilesPalette => self.toggle_files(window, cx),
+            Command::ProjectExplorer => self.show_projects(window, cx),
+            Command::GoToLine => self.ask_line(window, cx),
             Command::Minimize => window.minimize_window(),
             Command::Zoom => window.zoom_window(),
             Command::FullScreen => window.toggle_fullscreen(),
@@ -3190,6 +3257,8 @@ impl Shell {
                 return vec![(label.into(), "⏎".into(), PaletteAction::Rename)];
             }
             PaletteMode::Search => return self.search_rows(),
+            PaletteMode::Files => return self.file_rows(),
+            PaletteMode::GoToLine => return self.line_rows(),
         }
         let mut rows: Vec<(SharedString, SharedString, PaletteAction)> =
             palette_entries(self.has_inspector(), self.queue_any(), self.live_any())
@@ -3232,6 +3301,9 @@ impl Shell {
                 ("Reset zoom", Command::ZoomReset),
                 ("Move tab up", Command::MoveTabUp),
                 ("Move tab down", Command::MoveTabDown),
+                ("Files of this project", Command::FilesPalette),
+                ("Show the project explorer", Command::ProjectExplorer),
+                ("Go to line in the factory file", Command::GoToLine),
             ];
             rows.extend(
                 lines.map(|(label, command)| {
@@ -3941,6 +4013,10 @@ impl Shell {
             PaletteAction::Goto(item) => {
                 self.close_palette();
                 self.act(ShellAction::OpenItem(item), window, cx);
+            }
+            PaletteAction::Line(number) => {
+                self.close_palette();
+                self.go_to_line(number, cx);
             }
             PaletteAction::Recall(line) => {
                 self.close_palette();
@@ -6320,9 +6396,14 @@ impl Render for Shell {
                     PaletteMode::History => "Search the commands run…",
                     PaletteMode::Rename => "Name this tab…",
                     PaletteMode::Search => "Search sessions, agents, files…",
+                    PaletteMode::Files => "Find a file…",
+                    PaletteMode::GoToLine => "Line number…",
                 };
                 let none = match self.palette_mode {
                     PaletteMode::Search => "Nothing matches",
+                    PaletteMode::Files if !self.found.read => "Reading the files…",
+                    PaletteMode::Files => "No file matches",
+                    PaletteMode::GoToLine => "Type the number of a line in the file",
                     _ => "No commands",
                 };
                 let length = self.palette_query.chars().count();
@@ -9484,6 +9565,45 @@ mod tests {
         for (card, was) in &after {
             assert_eq!(grown.get(card), Some(was), "{card} stayed");
         }
+    }
+
+    /// Matrix MI47: ⌃G asks for a line of the file and puts the caret there.
+    #[gpui::test]
+    fn go_to_line_puts_the_caret_on_the_line(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.bind_keys(spiral_gpui::menus::keys());
+        });
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: "/no/such/folder".into(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            choose_standard(shell);
+            shell.act_on_factory(super::factory::Act::ShowFile, cx);
+        });
+        cx.run_until_parked();
+        let caret = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory().map(|line| &line.draft);
+                let at = line.map(|draft| super::writing::place_of(draft.text(), draft.caret.at));
+                at.unwrap_or_default()
+            })
+        };
+        cx.simulate_keystrokes("ctrl-g");
+        cx.simulate_input("9999");
+        shell.update(cx, |shell, cx| assert!(shell.palette_rows(cx).is_empty()));
+        cx.simulate_keystrokes("escape ctrl-g");
+        cx.simulate_input("3");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(caret(&shell, cx), (2, 0));
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
     }
 
     /// The file's editor: the keys, the mouse, the Edit menu and the canvas

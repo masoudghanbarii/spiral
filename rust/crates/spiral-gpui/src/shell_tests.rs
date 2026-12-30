@@ -356,3 +356,60 @@ fn a_template_used_in_a_project_lands_on_the_canvas(cx: &mut TestAppContext) {
     assert!(file.is_some_and(|file| file.is_file()));
     let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
 }
+
+/// Matrix MI83: the project's files, found by name, opened and closed by ⌘O.
+#[gpui::test]
+fn the_files_palette_lists_the_projects_files(cx: &mut TestAppContext) {
+    cx.update(spiral_gpui::menus::native::bind);
+    let (a, b) = projects("files-palette");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    let key = shell.read_with(cx, |shell, _| {
+        shell.state.desk.folders.keys().next().cloned()
+    });
+    assert!(key.is_some());
+    if let Some(key) = key {
+        act(&shell, cx, ShellAction::NewSession(key));
+    }
+    cx.simulate_keystrokes("cmd-o");
+    cx.run_until_parked();
+    cx.simulate_input("needle");
+    shell.update(cx, |shell, cx| {
+        assert!(shell.palette_open && shell.palette_mode == PaletteMode::Files);
+        let rows = shell.palette_rows(cx);
+        let names: Vec<_> = rows.iter().map(|row| row.0.to_string()).collect();
+        assert_eq!(names, ["needle.txt"]);
+    });
+    cx.simulate_input("zzz");
+    shell.update(cx, |shell, cx| assert!(shell.palette_rows(cx).is_empty()));
+    cx.simulate_keystrokes("cmd-o");
+    shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+}
+
+/// Matrix MI83 and MI47: with nothing to work on, each says so.
+#[gpui::test]
+fn files_and_go_to_line_say_what_they_lack(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    for wanted in [Command::FilesPalette, Command::GoToLine] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.toast = None;
+            shell.run_menu(wanted, window, cx);
+        });
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.palette_open && shell.toast.is_some(), "{wanted:?}");
+        });
+    }
+}
+
+/// Matrix MI84: the sidebar opens, and what is typed searches the projects.
+#[gpui::test]
+fn the_project_explorer_opens_the_sidebar_on_its_search(cx: &mut TestAppContext) {
+    let (a, b) = projects("explorer");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    shell.update(cx, |shell, _| shell.left_panel = false);
+    command(&shell, cx, "project explorer");
+    cx.simulate_input("beta");
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.left_panel);
+        assert_eq!(shell.state.desk.project_query, "beta");
+    });
+}

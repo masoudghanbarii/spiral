@@ -94,6 +94,12 @@ pub enum Command {
     /// The window's own tabs, as the sidebar orders them.
     MoveTabUp,
     MoveTabDown,
+    /// The project's files, by name.
+    FilesPalette,
+    /// The sidebar of projects, with the keys in its search.
+    ProjectExplorer,
+    /// A line of the factory file, by number.
+    GoToLine,
     /// Only the palette and the Terminal's keys ask for these.
     PreviousBookmark,
     NextBookmark,
@@ -171,6 +177,9 @@ pub fn command(label: &str) -> Option<Command> {
         "Reset Zoom" => Command::ZoomReset,
         "Move Tab Up" => Command::MoveTabUp,
         "Move Tab Down" => Command::MoveTabDown,
+        "Toggle Files Palette" => Command::FilesPalette,
+        "Left Panel: Project Explorer" => Command::ProjectExplorer,
+        "Go to Line" => Command::GoToLine,
         _ => return None,
     })
 }
@@ -230,6 +239,8 @@ pub fn keys() -> Vec<gpui::KeyBinding> {
         bound("cmd-v", Command::Paste, true),
         bound("cmd-a", Command::SelectAll, true),
         bound("shift-cmd-p", Command::Navigation, false),
+        bound("cmd-o", Command::FilesPalette, false),
+        bound("ctrl-g", Command::GoToLine, false),
         terminal("cmd-up", Command::PreviousBlock),
         terminal("cmd-down", Command::NextBlock),
         terminal("shift-cmd-up", Command::BlockTop),
@@ -330,7 +341,7 @@ mod tests {
         let wired = labels.iter().filter(|label| command(label).is_some());
         // "Open Left Panel", "Open AI Rules" and "Open MCP Servers" are each
         // on more than one menu.
-        assert_eq!(wired.count(), 60);
+        assert_eq!(wired.count(), 63);
     }
 
     /// A keystroke as the drawn hints say it: ⌘ is the platform key,
@@ -377,6 +388,8 @@ mod tests {
                         | "space"
                         | "b"
                         | "f"
+                        | "g"
+                        | "o"
                         | "="
                         | "-"
                         | "0"
@@ -442,11 +455,11 @@ mod tests {
     }
 
     /// The drawn lines, against the hands-on pass (issue #3953): the 107
-    /// lines, of which 60 do something and 47 wait, drawn disabled.
+    /// lines, of which 63 do something and 44 wait, drawn disabled.
     #[test]
     fn the_disabled_lines_are_the_pass_these_come_from() {
         let all: Vec<_> = MENUS.iter().flat_map(|menu| menu.items.iter()).collect();
         let wired = all.iter().filter(|item| command(item.label).is_some());
-        assert_eq!((all.len(), wired.count()), (107, 60));
+        assert_eq!((all.len(), wired.count()), (107, 63));
     }
 }

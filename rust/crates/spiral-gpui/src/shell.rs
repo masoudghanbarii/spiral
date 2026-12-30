@@ -2520,6 +2520,8 @@ pub enum PaletteAction {
     Recall(String),
     /// Give the current tab the name typed.
     Rename,
+    /// Put the caret on this line of the factory file, from 1.
+    Line(usize),
     /// A work item the query names, with the status it reads as.
     OpenItem {
         item: ItemRef,
