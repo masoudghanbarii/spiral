@@ -87,6 +87,7 @@ fn main() {
         Some("holds") => std::process::exit(holds::run(&argv[1..])),
         Some("hooks") => std::process::exit(hooks::run(&argv[1..])),
         Some("run") => std::process::exit(run::run(&argv[1..])),
+        Some("needs-you") => std::process::exit(spiral_cli::needs_you::run(&argv[1..])),
         Some("retry") => {
             std::process::exit(retry_mod::run_with(std::path::Path::new("."), &argv[1..]))
         }

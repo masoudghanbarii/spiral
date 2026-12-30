@@ -39,6 +39,9 @@ pub const ITEM_MERGED: &str = "item_merged";
 /// into [`ItemState::RolledBack`] - the `rolled_back` span's own
 /// state move.
 pub const ITEM_ROLLED_BACK: &str = "item_rolled_back";
+/// The event kind of a raised needs-you flag (issue #5176): one
+/// [`crate::needs_you::RAISED_KIND`] span.
+pub const NEEDS_YOU: &str = "needs_you";
 
 /// The event kind of a pending question (issue #5155): a `checkpoint`
 /// span nobody has answered yet.
@@ -55,6 +58,11 @@ pub const QUESTION_LIMIT: usize = 500;
 /// toggle writes it through issue #297's synced store, the watcher
 /// reads it each tick - default off, and an unreadable store is off.
 pub const OPT_IN_KEY: &str = "notifications_enabled";
+
+/// The needs-you popup's own opt-in (issue #5176), apart from
+/// [`OPT_IN_KEY`]: default off, and neither one reads the other. The
+/// flag shows on the dashboard whatever this says.
+pub const NEEDS_YOU_OPT_IN_KEY: &str = "needs_you_notifications_enabled";
 
 /// The notification class (issue #1517): the kinds a notification can
 /// carry, as an enum the desktop's click resolver matches exhaustively
@@ -74,6 +82,8 @@ pub enum NotificationClass {
     /// The item rolled back: the fold moved it into
     /// [`ItemState::RolledBack`].
     ItemRolledBack,
+    /// A person or a hook raised the needs-you flag.
+    NeedsYou,
     /// A run waits for an answer to the agent's question.
     NeedsInput,
     /// A kind this build does not know: kept so a stale payload
@@ -92,6 +102,7 @@ pub const ALL_CLASSES: &[NotificationClass] = &[
     NotificationClass::MergeGateHeld,
     NotificationClass::ItemMerged,
     NotificationClass::ItemRolledBack,
+    NotificationClass::NeedsYou,
     NotificationClass::NeedsInput,
 ];
 
@@ -105,6 +116,7 @@ impl NotificationClass {
             Self::MergeGateHeld => MERGE_GATE_HELD,
             Self::ItemMerged => ITEM_MERGED,
             Self::ItemRolledBack => ITEM_ROLLED_BACK,
+            Self::NeedsYou => NEEDS_YOU,
             Self::NeedsInput => NEEDS_INPUT,
             Self::Unknown => "",
         }
@@ -120,6 +132,7 @@ impl NotificationClass {
             MERGE_GATE_HELD => Self::MergeGateHeld,
             ITEM_MERGED => Self::ItemMerged,
             ITEM_ROLLED_BACK => Self::ItemRolledBack,
+            NEEDS_YOU => Self::NeedsYou,
             NEEDS_INPUT => Self::NeedsInput,
             _ => Self::Unknown,
         }
@@ -134,6 +147,7 @@ impl NotificationClass {
             Self::MergeGateHeld => "Spiral - the merge gate held a head",
             Self::ItemMerged => "Spiral - a work item merged",
             Self::ItemRolledBack => "Spiral - a work item rolled back",
+            Self::NeedsYou => "Spiral - a work item needs you",
             Self::NeedsInput => "Spiral - a work item needs your answer",
             Self::Unknown => "Spiral",
         }
@@ -176,9 +190,9 @@ pub fn route_for(class: NotificationClass, item: &str) -> Route {
         NotificationClass::ItemParked | NotificationClass::ItemMerged => {
             Route::Item(target.to_string())
         }
-        NotificationClass::MergeGateHeld | NotificationClass::NeedsInput => {
-            Route::Item(target.to_string())
-        }
+        NotificationClass::MergeGateHeld
+        | NotificationClass::NeedsYou
+        | NotificationClass::NeedsInput => Route::Item(target.to_string()),
         NotificationClass::Unknown => Route::Fleet,
     }
 }
@@ -343,6 +357,14 @@ pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
     // `merge_gate_held` span, in the store's appended order.
     for span in spans.iter().filter(|s| s.kind == "merge_gate_held") {
         push_event(&mut events, watch, MERGE_GATE_HELD, span);
+    }
+
+    // The raised flags (issue #5176): every raise speaks once.
+    for span in spans
+        .iter()
+        .filter(|s| s.kind == crate::needs_you::RAISED_KIND)
+    {
+        push_event(&mut events, watch, NEEDS_YOU, span);
     }
 
     // The pending questions (issue #5155), read from the `checkpoint`

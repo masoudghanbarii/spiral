@@ -40,6 +40,7 @@ pub mod metrics;
 pub mod migrate;
 pub mod model_discovery_state;
 pub mod models;
+pub mod needs_you;
 pub mod notify;
 pub mod observe;
 pub mod outbox;
