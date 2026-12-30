@@ -389,6 +389,49 @@ fn dispatch(flags: &[String]) -> i32 {
     }))
 }
 
+/// Queue one escalation (issue #5169) on `owner`'s paired channel. The
+/// same words queue once; `dispatch` delivers them.
+pub(crate) fn escalate(
+    home: &std::path::Path,
+    owner: &str,
+    only_channel: Option<&str>,
+    item: &str,
+    body: &str,
+    now: &str,
+) -> Result<(), String> {
+    // A stale pairing never notifies, exactly as in `dispatch`.
+    let accounts = OwnerDirectory::open(home)
+        .map_err(|error| error.to_string())?
+        .accounts()
+        .map_err(|error| error.to_string())?;
+    let accounts = AccountDirectory::build(accounts).map_err(|error| error.to_string())?;
+    let store = OutboxStore::open(home).map_err(|error| error.to_string())?;
+    let mut pairings = store.read_pairings();
+    // The `[outbox]` channel narrows the records, as in `dispatch`.
+    pairings.retain(|record| only_channel.is_none_or(|channel| record.channel == channel));
+    let resolution = resolve_owner(&pairings, Some(owner))?;
+    accounts
+        .resolve(&resolution.owner_id)
+        .map_err(|error| error.to_string())?;
+    let channel = pairings
+        .iter()
+        .find(|record| record.channel_id == resolution.channel_id)
+        .map(|record| record.channel.clone())
+        .ok_or("the pairing record is gone")?;
+    // The body names the wait's start, so it dedups per wait; `queued_ts`
+    // is not part of the message's identity.
+    let message = build_message(
+        Some(item),
+        "wait_escalated",
+        &resolution,
+        &channel,
+        body,
+        now,
+    );
+    store.append(&message).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 /// `spiral outbox notify --item … --event … [--body …]` - enqueue one
 /// message explicitly. Mode-independent: the mode gates the background
 /// pass, not an operator's explicit request. Delivery still waits for

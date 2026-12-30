@@ -17,11 +17,15 @@
 //! to the log the event is already in. A native failure never stops
 //! the watcher.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use spiral_core::alerting::{due, open_wait, MAX_ALERTS_PER_TICK};
+use spiral_core::factory::{Factory, Mode};
 use spiral_core::notifications::{
-    seed, AttentionEvent, Watch, NEEDS_YOU, NEEDS_YOU_OPT_IN_KEY, OPT_IN_KEY,
+    seed, AttentionEvent, Watch, NEEDS_INPUT, NEEDS_YOU, NEEDS_YOU_OPT_IN_KEY, OPT_IN_KEY,
+    SCHEMA_VERSION,
 };
 use spiral_store::trace::TraceStoreReader;
 
@@ -48,7 +52,7 @@ pub struct Tick {
 /// holds (a restart is quiet - issue #298), then one bounded tick
 /// every interval. Errors at every seam answer as an empty tick and
 /// the loop carries on; the watcher never exits the serve process.
-pub fn watch(home: PathBuf) -> ! {
+pub fn watch(home: PathBuf, factory_root: PathBuf) -> ! {
     let mut watch = Watch::new();
     // The reader never fails to open; a missing store reads empty.
     if let Ok(batch) = TraceStoreReader::open(home.clone()).read_all_items() {
@@ -58,6 +62,11 @@ pub fn watch(home: PathBuf) -> ! {
     }
     loop {
         tick(&home, &mut watch, send_native);
+        // Re-read every tick, so turning alerting on or off needs no
+        // restart; a definition that does not load alerts nobody.
+        if let Ok((factory, _, _)) = spiral_store::factory_files::load_factory(&factory_root) {
+            alert_tick(&home, &factory, &crate::run::now_utc(), send_native);
+        }
         std::thread::sleep(Duration::from_secs(WATCH_INTERVAL_SECONDS));
     }
 }
@@ -109,6 +118,94 @@ pub fn tick(home: &Path, watch: &mut Watch, native: fn(&str, &str) -> bool) -> T
         }
     }
     report
+}
+
+/// One tick of the repeat alerts (issue #5169): at most one alert per
+/// wait and interval, oldest wait first. The notifications log is the
+/// record of what went out, so a restart replays nothing. Past the
+/// repeat count the wait is also queued on the escalation target's
+/// outbox channel, which `spiral outbox dispatch` delivers. Returns the
+/// repeat alerts logged.
+pub fn alert_tick(
+    home: &Path,
+    factory: &Factory,
+    now: &str,
+    native: fn(&str, &str) -> bool,
+) -> usize {
+    let Some(config) = factory.alerting.as_ref().filter(|config| config.enabled) else {
+        return 0;
+    };
+    let Some(now_epoch) = spiral_core::watch::ts_epoch(now) else {
+        return 0;
+    };
+    let Ok(batch) = TraceStoreReader::open(home).read_all_items() else {
+        return 0;
+    };
+    let mut waits = Vec::new();
+    for (item, trace) in &batch.traces {
+        let state = spiral_core::state::fold(&trace.spans).state;
+        let Some(wait) = open_wait(state, &trace.spans) else {
+            continue;
+        };
+        if let Some(due) = due(config, &wait, now_epoch) {
+            waits.push((wait, due, item.to_string()));
+        }
+    }
+    if waits.is_empty() {
+        return 0;
+    }
+    waits.sort_by(|a, b| a.0.since.cmp(&b.0.since));
+    let sent: BTreeSet<String> = spiral_store::notifications::read_events(home, usize::MAX)
+        .into_iter()
+        .map(|event| event.span_id)
+        .collect();
+    let loud = opt_in(home, OPT_IN_KEY);
+    let mut logged = 0;
+    for (wait, due, item) in waits {
+        let key = format!("{}:repeat-{}", wait.id, due.repeat);
+        if logged == MAX_ALERTS_PER_TICK || sent.contains(&key) {
+            continue;
+        }
+        let event = AttentionEvent {
+            v: SCHEMA_VERSION,
+            kind: NEEDS_INPUT.to_string(),
+            item: item.clone(),
+            run: None,
+            ts: now.to_string(),
+            span_id: key,
+            detail: format!("still waiting since {}: {}", wait.since, wait.reason),
+            factory: String::new(),
+            source: "spiral".to_string(),
+        };
+        // Logged before it is shown: an unwritable log must not turn
+        // into a popup every tick.
+        if spiral_store::notifications::append_events(home, std::slice::from_ref(&event)).is_err() {
+            break;
+        }
+        logged += 1;
+        if loud {
+            native(event.title(), &event.body());
+        }
+        // Under the same per-interval and per-tick limits as the alert,
+        // so a target that cannot be reached is tried once an interval.
+        if due.escalate && factory.modes.outbox != Mode::Off {
+            // The message is the same for the whole wait, so it queues once.
+            let body = format!(
+                "{item} has waited for an answer since {}: {}",
+                wait.since, wait.reason
+            );
+            let channel = factory
+                .outbox
+                .as_ref()
+                .map(|outbox| outbox.channel.as_str());
+            if let Err(why) =
+                crate::outbox::escalate(home, &config.escalate_to, channel, &item, &body, now)
+            {
+                eprintln!("spiral serve: the wait on {item} did not escalate: {why}");
+            }
+        }
+    }
+    logged
 }
 
 /// The opt-in's reading (issue #298): true only when the console

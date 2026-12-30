@@ -163,6 +163,7 @@ fn serve_cmd(flags: &[String]) {
     let port = options.port;
     let observability = options.observability.clone();
     let home = serve::resolve_home(&options).to_path_buf();
+    let factory_root = options.factory_root_path();
     // One dashboard per data folder (issue #5304), held until the process
     // ends: a second one would take work the first one already has.
     let _owner = match spiral_store::owner_lock::claim(&home, "serve") {
@@ -242,7 +243,7 @@ fn serve_cmd(flags: &[String]) {
     let watcher_home = home.clone();
     std::thread::Builder::new()
         .name("notifications".into())
-        .spawn(move || spiral_cli::notify::watch(watcher_home))
+        .spawn(move || spiral_cli::notify::watch(watcher_home, factory_root))
         .expect("the notifications watcher thread spawns");
     httpd.serve_forever();
 }

@@ -3101,6 +3101,13 @@ pub fn workitems_payload(home: &str) -> Value {
                     spiral_core::reconcile::pr_summary(spans, number, view.head_sha.as_deref()),
                 );
             }
+            // The open question (issue #5169): since when, and on what.
+            if let Some(wait) = spiral_core::alerting::open_wait(view.state, spans) {
+                obj.insert(
+                    "wait".into(),
+                    serde_json::json!({"since": wait.since, "reason": wait.reason}),
+                );
+            }
             // The retry button's state (issue #115): the pure fold of the
             // same spans - whether a retry is allowed right now, why not,
             // and the pending/attempt linkage of a submitted retry.
