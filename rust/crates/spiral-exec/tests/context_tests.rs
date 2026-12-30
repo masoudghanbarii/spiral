@@ -102,6 +102,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         scheduling: Default::default(),
         runbook: None,
         home: home(),
+        paused_models: Vec::new(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
         command_deadline_seconds: 300,

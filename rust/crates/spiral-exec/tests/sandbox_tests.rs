@@ -108,6 +108,7 @@ fn config() -> RunnerConfig {
         scheduling: Default::default(),
         runbook: None,
         home: home(),
+        paused_models: Vec::new(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
         command_deadline_seconds: 300,

@@ -110,8 +110,9 @@ fn plan_body(root: &Path, explicit: Option<&str>) -> i32 {
     match load_factory(root) {
         Ok((factory, _, version)) => {
             let models = &factory.models;
+            let active = spiral_core::model_fallback::active_chain(&models.chain, &models.paused);
             match spiral_core::model_fallback::plan(
-                &models.chain,
+                &active,
                 explicit,
                 &models.routes,
                 &models.aliases,
@@ -127,12 +128,23 @@ fn plan_body(root: &Path, explicit: Option<&str>) -> i32 {
                             })
                         })
                         .collect();
-                    json(json!({
+                    let mut body = json!({
                         "ok": true,
                         "version": version,
                         "explicit": explicit,
                         "plan": entries,
-                    }));
+                    });
+                    // Only a factory that pauses something carries these
+                    // (issue #5115); every other keeps the four keys.
+                    if !models.paused.is_empty() {
+                        body["chain"] = json!(models.chain);
+                        body["skipped"] = models
+                            .paused
+                            .iter()
+                            .map(|model| json!({"model": model, "reason": "paused"}))
+                            .collect();
+                    }
+                    json(body);
                     0
                 }
                 Err(e) => {

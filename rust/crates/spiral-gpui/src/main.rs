@@ -102,6 +102,20 @@ mod factory_acts;
 /// How often the factory file is read again while its canvas shows.
 const FACTORY_EVERY: Duration = Duration::from_secs(2);
 
+/// How long the work list rests after a scroll before it reorders.
+const SCROLL_SETTLE: Duration = Duration::from_millis(500);
+/// How long it keeps its order once the window is back in front.
+const RESUME_HOLD: Duration = Duration::from_secs(2);
+
+/// The filter, stage, agent, sort and archived choice behind the rows.
+type ListedAs = (
+    spiral_core::app::Filter,
+    core_desk::StageFilter,
+    Option<String>,
+    core_desk::SortBy,
+    bool,
+);
+
 /// How often the conversation's folder is read again.
 const TREE_EVERY: Duration = Duration::from_secs(10);
 
@@ -507,6 +521,11 @@ struct Shell {
     /// (issue #3947), kept per field.
     edits: std::collections::HashMap<Field, fields::Edit>,
     list_scroll: ListState,
+    /// The list's order stands while either runs (issue #5110).
+    scroll_hold: Option<gpui::Task<()>>,
+    resume_hold: Option<gpui::Task<()>>,
+    /// What narrowed and sorted `rows`: a new answer is never held back.
+    listed_as: ListedAs,
     /// What runs and what waits in the issue agent's own folder (issue
     /// #3783), read beside every trace ingest.
     facts: DeskFacts,
@@ -1409,6 +1428,12 @@ impl Shell {
 
     /// The shell before its first ingest, reading nothing.
     fn idle(cx: &mut Context<Self>) -> Self {
+        let list_scroll = items_list(0);
+        let this = cx.entity().downgrade();
+        list_scroll.set_scroll_handler(move |_, _, cx| {
+            // A closed shell has no order to hold.
+            let _ = this.update(cx, |shell, cx| shell.hold_for_scroll(cx));
+        });
         Self {
             asking_to_close: false,
             screen: Screen::NewConversation,
@@ -1484,7 +1509,10 @@ impl Shell {
             changes: None,
             changes_scroll: PaneScroll::default(),
             changes_revision: 0,
-            list_scroll: items_list(0),
+            list_scroll,
+            scroll_hold: None,
+            resume_hold: None,
+            listed_as: ListedAs::default(),
             facts: DeskFacts::default(),
             pending: std::collections::BTreeSet::new(),
             stop_armed: None,
@@ -1534,7 +1562,18 @@ impl Shell {
     /// pane along with the selection.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.state.now = self.now_secs();
-        let rows = core_desk::rows(&self.state);
+        let mut rows = core_desk::rows(&self.state);
+        let asked = (
+            self.state.filter.clone(),
+            self.state.desk.stage,
+            self.state.desk.agent.clone(),
+            self.state.desk.sort,
+            self.state.desk.show_archived,
+        );
+        if asked == self.listed_as && (self.scroll_hold.is_some() || self.resume_hold.is_some()) {
+            rows = core_desk::hold_order(&self.rows, rows);
+        }
+        self.listed_as = asked;
         if rows != *self.rows {
             keep_place(&self.list_scroll, rows.len());
             self.rows = std::rc::Rc::new(rows);
@@ -2310,6 +2349,39 @@ impl Shell {
         }
         cx.notify();
         true
+    }
+
+    /// The list is being scrolled: its order stands until it has rested.
+    fn hold_for_scroll(&mut self, cx: &mut Context<Self>) {
+        self.scroll_hold = Some(Self::after(SCROLL_SETTLE, cx, |shell| {
+            shell.scroll_hold = None;
+        }));
+    }
+
+    /// Back in front: rows do not move under a pointer that just arrived.
+    fn window_activated(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.release_hand(cx);
+        if active {
+            self.resume_hold = Some(Self::after(RESUME_HOLD, cx, |shell| {
+                shell.resume_hold = None;
+            }));
+        }
+    }
+
+    /// Lift a hold once `wait` is over, and list in the order due.
+    fn after(
+        wait: Duration,
+        cx: &mut Context<Self>,
+        lift: impl FnOnce(&mut Self) + 'static,
+    ) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            // A window closed meanwhile has nothing left to reorder.
+            let _ = this.update(cx, |shell, cx| {
+                lift(shell);
+                shell.refresh(cx);
+            });
+        })
     }
 
     fn release_hand(&mut self, cx: &mut Context<Self>) {
@@ -6564,8 +6636,10 @@ fn open_main_window(cx: &mut App, payload: Option<NotificationPayload>) {
     let opening = cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             // A space bar let go in another window is not heard here.
-            cx.observe_window_activation(window, |shell: &mut Shell, _, cx| shell.release_hand(cx))
-                .detach();
+            cx.observe_window_activation(window, |shell: &mut Shell, window, cx| {
+                shell.window_activated(window.is_window_active(), cx)
+            })
+            .detach();
             let mut shell = Shell::new(cx, payload);
             shell.guard_close(window, cx);
             shell
@@ -8251,6 +8325,72 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(at(cx), before);
+    }
+
+    /// Issue #5110: a scroll or a return to the window holds the order;
+    /// words still change, and a choice of the person's own applies at once.
+    #[gpui::test]
+    fn the_work_list_keeps_its_order_while_it_is_scrolled(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let list = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                let rows = shell.rows.iter();
+                rows.map(|row| row.item.issue).collect::<Vec<_>>()
+            })
+        };
+        let listed = |cx: &mut VisualTestContext, issues: &[(u64, ItemState)]| {
+            shell.update(cx, |shell, cx| {
+                shell.state.items = issues
+                    .iter()
+                    .map(|(issue, state)| ItemView {
+                        item: Some(item(*issue)),
+                        state: Some(*state),
+                        ..Default::default()
+                    })
+                    .collect();
+                shell.refresh(cx);
+            });
+            cx.run_until_parked();
+        };
+        let wait = |cx: &mut VisualTestContext, time: std::time::Duration| {
+            cx.executor().advance_clock(time);
+            cx.run_until_parked();
+        };
+        use ItemState::{Building, Queued};
+        listed(cx, &[(1, Building), (2, Queued), (3, Queued)]);
+        let before = list(cx);
+        assert_eq!(before.first(), Some(&1));
+        let scroll = |cx: &mut VisualTestContext| {
+            let row = shell.read_with(cx, |shell, _| shell.list_scroll.bounds_for_item(1));
+            let Some(row) = row else { return };
+            cx.simulate_event(gpui::ScrollEvent {
+                position: row.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-1.0))),
+                ..Default::default()
+            });
+        };
+        scroll(cx);
+        // 3 would now lead, 2 is gone and 4 is new.
+        listed(cx, &[(1, Queued), (3, Building), (4, Building)]);
+        assert_eq!(list(cx), vec![1, 3, 4]);
+        let state = shell.read_with(cx, |shell, _| shell.rows[1].state);
+        assert_eq!(state, Some(Building), "the words are live");
+        wait(cx, super::SCROLL_SETTLE);
+        assert_eq!(list(cx).last(), Some(&1), "rested, it sorts again");
+
+        let held = list(cx);
+        shell.update(cx, |shell, cx| shell.window_activated(true, cx));
+        listed(cx, &[(1, Building), (3, Queued), (4, Queued)]);
+        assert_eq!(list(cx), held, "back in front, nothing moves");
+        wait(cx, super::RESUME_HOLD);
+        assert_eq!(list(cx).first(), Some(&1));
+
+        shell.update(cx, |shell, cx| {
+            shell.window_activated(true, cx);
+            shell.state.desk.sort = spiral_core::desk::SortBy::Newest;
+            shell.refresh(cx);
+        });
+        assert_eq!(list(cx), vec![4, 3, 1], "a chosen sort is not held back");
     }
 
     /// Issue #5279: the palette lists the work items a query names, and ⏎

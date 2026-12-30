@@ -1676,7 +1676,9 @@ pub fn work_items_panel(
             let click = on.clone();
             let item = row.item.clone();
             let entry = div()
-                .id(("work-item", index))
+                // Keyed by item, so a press stays with its row when the list
+                // re-sorts before the release.
+                .id(gpui::SharedString::from(row.item.to_string()))
                 .flex()
                 .flex_col()
                 .w_full()

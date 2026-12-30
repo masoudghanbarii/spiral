@@ -924,6 +924,36 @@ pub fn model_retry_span(
     )
 }
 
+/// `model_chain` (issue #5115): the run dispatches a saved chain with
+/// paused entries. `attrs` keep `chain` (what it walks, in order) and
+/// `skipped` (each entry passed over, with its reason).
+pub fn model_chain_span(
+    item: &ItemRef,
+    run: u64,
+    chain: &[String],
+    paused: &[String],
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    let names: Vec<&str> = chain.iter().map(|m| display_model(m)).collect();
+    attrs.insert("chain".into(), json!(names));
+    let skipped: Vec<Value> = paused
+        .iter()
+        .map(|m| json!({"model": display_model(m), "reason": "paused"}))
+        .collect();
+    attrs.insert("skipped".into(), json!(skipped));
+    runner_span(
+        format!("model_chain:{}:{run}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "model_chain",
+        attrs,
+        factory_version,
+    )
+}
+
 /// `agent_startup_failed` (issue #169): one attempt's agent invocation
 /// never started - `run_build` erred, the binary was never up (the
 /// exit-code `-1` shape `agent_exit` stays the machine-readable record

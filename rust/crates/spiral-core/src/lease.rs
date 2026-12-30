@@ -364,6 +364,9 @@ pub fn delivery_decided_span(
 /// wins, the prior hold is closed by the takeover's spelling, never
 /// merged into two live holds. A renewal moves the deadline only on
 /// the open lease that names its thread and run; a release closes it.
+///
+/// Stamps are whole seconds and the store orders a second's spans by id,
+/// so within one second the acquisitions are folded first.
 #[must_use]
 pub fn fold_leases(spans: &[Span]) -> Vec<LeaseView> {
     let mut out: Vec<LeaseView> = Vec::new();
@@ -371,11 +374,24 @@ pub fn fold_leases(spans: &[Span]) -> Vec<LeaseView> {
         out.iter()
             .position(|l| l.thread == thread && l.owner == run && l.released.is_none())
     };
-    for span in spans {
-        match span.kind.as_str() {
-            "lease_acquired" | "lease_renewed" | "lease_released" => {}
-            _ => continue,
-        }
+    let mut ordered: Vec<&Span> = spans
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.kind.as_str(),
+                "lease_acquired" | "lease_renewed" | "lease_released"
+            )
+        })
+        .collect();
+    ordered.sort_by_key(|s| {
+        let rank = match s.kind.as_str() {
+            "lease_acquired" => 0u8,
+            "lease_renewed" => 1,
+            _ => 2,
+        };
+        (s.ts_key(), rank, s.run)
+    });
+    for span in ordered {
         let thread = match span.attrs.get("thread").and_then(Value::as_str) {
             Some(t) if !t.is_empty() => t.to_string(),
             _ => continue,
@@ -668,6 +684,18 @@ mod tests {
         let folded = fold_leases(&[acquire("agent/1", 7, 60), acquire("agent/1", 8, 70)]);
         assert_eq!(folded.len(), 1);
         assert_eq!(folded[0].owner, 8);
+    }
+
+    /// The store orders same-second spans by id, a hash, so a renewal or
+    /// a release can read back ahead of the acquire it belongs to.
+    #[test]
+    fn a_same_second_renewal_or_release_read_first_still_counts() {
+        let renewed = lease_renewed_span("agent/1", 7, Some("o/r#1"), 60, 400, "v");
+        let folded = fold_leases(&[renewed, acquire("agent/1", 7, 60)]);
+        assert_eq!((folded[0].renewals, folded[0].deadline), (1, 400));
+        let released = release("agent/1", 7, 60, ReleaseReason::Finished);
+        let folded = fold_leases(&[released, acquire("agent/1", 7, 60)]);
+        assert_eq!(folded[0].released, Some(ReleaseReason::Finished));
     }
 
     /// The renewal's deadline arithmetic: sixty percent of the TTL

@@ -238,7 +238,24 @@ pub fn plan(
 /// [`plan`] over the declared chain and the raw routes/aliases tables.
 /// The resolution the runner's wiring and the config validation share.
 pub fn dispatch(models: &Models) -> Result<Vec<PlanEntry>, PlanError> {
-    plan(&models.chain, None, &models.routes, &models.aliases)
+    plan(
+        &active_chain(&models.chain, &models.paused),
+        None,
+        &models.routes,
+        &models.aliases,
+    )
+}
+
+/// The saved chain without its paused entries (issue #5115), in saved
+/// order. Every dispatch resolves from the head of this list, so a paused
+/// entry is back in its old place the moment it is unpaused.
+#[must_use]
+pub fn active_chain(chain: &[String], paused: &[String]) -> Vec<String> {
+    chain
+        .iter()
+        .filter(|entry| !paused.contains(entry))
+        .cloned()
+        .collect()
 }
 
 /// The model texts of a plan, in priority order - the chain the runner
@@ -574,6 +591,7 @@ mod tests {
         // the runner walks is the texts of the plan, in priority
         // order.
         let models = Models {
+            paused: Vec::new(),
             chain: vec![
                 "ollama-cloud/glm-5.3-flash:cloud".to_owned(),
                 "llamacpp/qwen4".to_owned(),
@@ -597,5 +615,32 @@ mod tests {
                 "llamacpp/qwen4".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn a_paused_entry_keeps_its_place_and_dispatch_starts_at_the_head() {
+        let mut models = Models {
+            chain: vec!["a/x".into(), "b/y".into(), "c/z".into()],
+            paused: vec!["a/x".into()],
+            efforts: BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: BTreeMap::new(),
+            routes: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+        };
+        let walk = |models: &Models| dispatch(models).map(|p| models_of_plan(&p));
+        assert_eq!(walk(&models), Ok(vec!["b/y".into(), "c/z".into()]));
+        // Reordering the saved list changes what goes first.
+        models.chain.swap(1, 2);
+        assert_eq!(walk(&models), Ok(vec!["c/z".into(), "b/y".into()]));
+        // Unpaused, it is back at the head with no reorder.
+        models.paused.clear();
+        assert_eq!(
+            walk(&models),
+            Ok(vec!["a/x".into(), "c/z".into(), "b/y".into()])
+        );
+        models.paused = models.chain.clone();
+        assert_eq!(walk(&models), Err(PlanError::EmptyChain));
     }
 }
