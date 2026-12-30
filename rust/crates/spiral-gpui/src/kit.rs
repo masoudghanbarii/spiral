@@ -103,6 +103,8 @@ pub fn work_item_row(
     meta: SharedString,
     state: SharedString,
     elapsed: Option<SharedString>,
+    // Issue #4861: why the item waits and until when; `None` adds no line.
+    wait: Option<SharedString>,
     selected: bool,
     // Issue #1545: the run drill-down. `expandable` draws the direct
     // row affordance (the chevron); `expanded` points it down and the
@@ -168,7 +170,19 @@ pub fn work_item_row(
                                 .line_height(px(14.0))
                                 .text_color(rgb(TEXT_MUTED))
                                 .child(meta),
-                        ),
+                        )
+                        .children(wait.map(|wait| {
+                            let full = wait.clone();
+                            div()
+                                .id("wait")
+                                .truncate()
+                                .font_family(FONT_MONO)
+                                .text_size(px(CAPTION_SIZE))
+                                .line_height(px(14.0))
+                                .text_color(rgb(TEXT_SOFT))
+                                .tooltip(move |_, cx| cx.new(|_| Tip(full.clone())).into())
+                                .child(wait)
+                        })),
                 )
                 .child(mono_chip(state))
                 .child(

@@ -23,14 +23,13 @@
 //! public entry points are unchanged; each pass is now plan, then apply,
 //! and a pass that plans but never applies has written nothing.
 //!
-//! Cursors: `cursors/daemon.json` holds one byte offset per file. The
-//! JSONL logs are append-only, so the offset is a resume position; when a
-//! file is shorter than its cursor (rotation), reading restarts at
-//! offset 0 - any overlap is dropped by the store as duplicates. The
-//! ledger is a rewritten JSON document, not an append-only log, so byte
-//! offsets cannot resume into it: every pass re-reads the whole document
-//! (its cursor stays 0, the "restart" position) and relies on the
-//! duplicate drop for the rows it has seen before.
+//! Cursors: `cursors/daemon.json` holds one byte offset and inode per log.
+//! The JSONL logs are append-only, so the offset is a resume position; it
+//! follows the file when rotation renames it, and a new or truncated file
+//! is read from 0 - any overlap is dropped by the store as duplicates. The
+//! ledger is a rewritten JSON document, so byte offsets cannot resume into
+//! it (its offset stays 0): it is read whole, and only when its size,
+//! modification time or inode differ from the last pass that converted it.
 //!
 //! The per-run log files (`logs/runs/`, ADR-0001 A4) are also the
 //! daemon's - but the app reads them through the store, not the daemon

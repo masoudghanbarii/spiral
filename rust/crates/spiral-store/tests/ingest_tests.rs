@@ -163,11 +163,8 @@ fn a_second_pass_over_the_same_files_appends_zero_spans() {
 
     let second = pass(&store, &daemon.path);
     assert_eq!(second.appended, 0, "nothing new to append");
-    assert_eq!(second.read, 2, "only the ledger rows are re-read");
-    assert_eq!(
-        second.duplicates, 1,
-        "the re-read ledger row is a duplicate"
-    );
+    assert_eq!(second.read, 0, "no log grew and the ledger is unchanged");
+    assert_eq!(second.duplicates, 0);
     assert_eq!(second.parse_errors, 0);
 }
 
@@ -187,9 +184,9 @@ fn newly_appended_lines_are_the_only_new_spans_of_the_next_pass() {
         &format!("{SMEE_OPEN}\n{RUN_STARTED_NEW}\n"),
     );
     let second = pass(&store, &daemon.path);
-    assert_eq!(second.read, 1 + 2, "one new log line + the ledger rows");
+    assert_eq!(second.read, 1, "one new log line; the ledger is unchanged");
     assert_eq!(second.appended, 1, "only the new line was appended");
-    assert_eq!(second.duplicates, 1);
+    assert_eq!(second.duplicates, 0);
     assert_eq!(second.parse_errors, 0);
 }
 
@@ -211,12 +208,9 @@ fn a_replaced_shorter_log_is_read_from_the_start_without_duplicates() {
         &format!("{RUN_STARTED_NEW}\n{RUN_STARTED_NEWER}\n"),
     );
     let report = pass(&store, &daemon.path);
-    assert_eq!(report.read, 2 + 2, "the replaced log was read from 0");
+    assert_eq!(report.read, 2, "the replaced log was read from 0");
     assert_eq!(report.appended, 1, "only the brand-new line was appended");
-    assert_eq!(
-        report.duplicates, 2,
-        "the re-read old line and the ledger row are duplicates"
-    );
+    assert_eq!(report.duplicates, 1, "the re-read old line is a duplicate");
     assert_eq!(report.parse_errors, 0, "the garbage line is gone");
 }
 
@@ -277,7 +271,7 @@ fn a_partial_final_line_is_left_for_the_next_pass() {
         &format!("{SMEE_OPEN}\n{{\"ts\":\"2026-12-08T22:50:00+00:00\",\"kind\":\"smee_ready\"}}\n"),
     );
     let report = pass(&store, &daemon.path);
-    assert_eq!(report.read, 1 + 2, "only the completed line was new");
+    assert_eq!(report.read, 1, "only the completed line was new");
     assert_eq!(report.appended, 1);
     assert_eq!(report.parse_errors, 0);
 }
@@ -295,7 +289,11 @@ fn the_cursor_file_records_one_offset_per_file() {
         fs::read_to_string(home.path.join("cursors").join("daemon.json")).expect("cursor file");
     let cursors: Value = serde_json::from_str(&text).expect("cursor JSON");
     let cursors = cursors.as_object().expect("cursor object");
-    assert_eq!(cursors.len(), 4, "three file cursors + the schema marker");
+    assert_eq!(
+        cursors.len(),
+        7,
+        "three offsets, two log inodes, the ledger fingerprint and the schema marker"
+    );
     assert_eq!(
         cursors.get("logs/daemon.jsonl.1").and_then(Value::as_u64),
         Some((RUN_STARTED_OLD.len() + 1) as u64)
@@ -310,11 +308,67 @@ fn the_cursor_file_records_one_offset_per_file() {
         cursors.get("schema").and_then(Value::as_u64),
         Some(CURSOR_SCHEMA)
     );
-    // The ledger is re-read every pass: its cursor stays at the restart.
+    // Byte offsets cannot resume a rewritten document: it stays at 0.
     assert_eq!(
         cursors.get("state/ledger.json").and_then(Value::as_u64),
         Some(0)
     );
+}
+
+#[test]
+fn the_ledger_is_read_only_when_it_changed() -> std::io::Result<()> {
+    let (home, daemon) = setup("", "", LEDGER_DOC);
+    let store = home.store();
+    let first = pass(&store, &daemon.path);
+    assert!(first.read > 0);
+    assert_eq!(pass(&store, &daemon.path), IngestReport::default());
+
+    // The daemon rewrites it by rename: same bytes and time, a new file.
+    let path = daemon.path.join("state/ledger.json");
+    let modified = fs::metadata(&path)?.modified()?;
+    let next = daemon.path.join("state/ledger.tmp");
+    fs::write(&next, LEDGER_DOC)?;
+    fs::File::options()
+        .write(true)
+        .open(&next)?
+        .set_modified(modified)?;
+    fs::rename(&next, &path)?;
+    let third = pass(&store, &daemon.path);
+    assert_eq!(third.read, first.read, "a replaced ledger is read again");
+    assert_eq!(third.appended, 0);
+    Ok(())
+}
+
+#[test]
+fn lines_written_between_a_pass_and_a_rotation_are_not_lost() -> std::io::Result<()> {
+    // The rotated file of the generation before is no longer than the one
+    // that replaces it, so its position says nothing about the new one.
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    let store = home.store();
+    assert_eq!(pass(&store, &daemon.path).appended, 2);
+
+    // One more line lands, then the daemon renames the live log over the
+    // rotated one and starts a new, longer live log.
+    let logs = daemon.path.join("logs");
+    daemon.write(
+        "logs/daemon.jsonl",
+        &format!("{SMEE_OPEN}\n{RUN_STARTED_NEW}\n"),
+    );
+    fs::rename(logs.join("daemon.jsonl"), logs.join("daemon.jsonl.1"))?;
+    let fresh: String = (10..14)
+        .map(|s| format!("{{\"ts\":\"2026-12-08T23:00:{s}+00:00\",\"kind\":\"smee_ready\"}}\n"))
+        .collect();
+    daemon.write("logs/daemon.jsonl", &fresh);
+
+    let report = pass(&store, &daemon.path);
+    assert_eq!(report.appended, 1 + 4, "the tail and every new line");
+    assert_eq!(report.duplicates, 0, "the consumed prefix is not re-read");
+    assert_eq!(report.parse_errors, 0);
+    Ok(())
 }
 
 #[test]
