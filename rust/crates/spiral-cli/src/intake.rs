@@ -133,6 +133,15 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         );
         return 2;
     }
+    // One intake per data folder (issue #5304): two would queue the same
+    // event side by side.
+    let _owner = match spiral_store::owner_lock::claim(home, "intake") {
+        Ok(owner) => owner,
+        Err(why) => {
+            eprintln!("spiral intake: {why}");
+            return 1;
+        }
+    };
     // The load-time intake routing validation (issue #127): this
     // checkout's definition against every other definition's the local
     // home knows, every overlap a warning - the registry keeps each
