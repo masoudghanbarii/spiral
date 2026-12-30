@@ -209,10 +209,6 @@ struct Factory {
     /// Where the canvas drew each card.
     drawn: factory::Spots,
     /// The port whose wire is in hand, and the card the keys point it at.
-    armed: Option<(
-        spiral_core::factory_line::canvas::Place,
-        spiral_core::factory_line::wiring::Out,
-    )>,
     aim: Option<spiral_core::factory_line::canvas::Place>,
     pan: factory::Pan,
     file: gpui::ScrollHandle,
@@ -1243,7 +1239,6 @@ impl Shell {
                     folded: false,
                     flow: Default::default(),
                     drawn: Default::default(),
-                    armed: None,
                     aim: None,
                     pan: Default::default(),
                     file: Default::default(),
@@ -1409,7 +1404,7 @@ impl Shell {
         let done = match act {
             Act::Drop(Dragged::Wire(from, out, _), on, _) => match on {
                 Some(to) => {
-                    line.armed = None;
+                    line.draft.armed = None;
                     line.draft.wire(&from, &out, &to)
                 }
                 // Let go beside every card, the wire stays as it was.
@@ -1417,18 +1412,18 @@ impl Shell {
             },
             Act::Arm(from, out) => {
                 line.draft.picked = Some(from.clone());
-                line.armed = Some((from, out));
+                line.draft.armed = Some((from, out));
                 line.aim = None;
                 self.field = None;
                 cx.notify();
                 return;
             }
             Act::Disarm => {
-                line.armed = None;
+                line.draft.armed = None;
                 cx.notify();
                 return;
             }
-            Act::Unwire => match line.armed.take() {
+            Act::Unwire => match line.draft.armed.take() {
                 Some((from, out)) => line.draft.unwire(&from, &out),
                 None => Ok(()),
             },
@@ -1477,7 +1472,7 @@ impl Shell {
             }
             Act::Append(new) => line.draft.add(new, None),
             // With a wire in hand, the card clicked is where it goes.
-            Act::Pick(place) if line.armed.is_some() => match line.armed.take() {
+            Act::Pick(place) if line.draft.armed.is_some() => match line.draft.armed.take() {
                 Some((from, out)) if from != place => line.draft.wire(&from, &out, &place),
                 _ => Ok(()),
             },
@@ -1610,14 +1605,14 @@ impl Shell {
         };
         if !writes && !command && wire_key(line, &keys.key) {
             let done = match keys.key.as_str() {
-                "enter" => match (line.armed.take(), line.aim.take()) {
+                "enter" => match (line.draft.armed.take(), line.aim.take()) {
                     (Some((from, out)), Some(to)) => line.draft.wire(&from, &out, &to),
                     (armed, _) => {
-                        line.armed = armed;
+                        line.draft.armed = armed;
                         Ok(())
                     }
                 },
-                "backspace" | "delete" => match line.armed.take() {
+                "backspace" | "delete" => match line.draft.armed.take() {
                     Some((from, out)) => line.draft.unwire(&from, &out),
                     None => Ok(()),
                 },
@@ -1738,6 +1733,10 @@ impl Shell {
 
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
+        // A wire in hand stays on the screen it was taken up on.
+        for line in self.factories.values_mut() {
+            line.draft.armed = None;
+        }
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
             self.session = screen;
         }
@@ -1832,7 +1831,7 @@ impl Shell {
             origin: draft.origin().into(),
             unsaved: draft.unsaved(),
             picked: draft.picked.clone(),
-            armed: line.armed.clone(),
+            armed: draft.armed.clone(),
             aim: line.aim.clone(),
             rename: {
                 let step = draft.picked.as_ref().and_then(Place::step);
@@ -2865,7 +2864,7 @@ impl Shell {
             }
             Id::DeleteBlock if self.screen == Screen::Factory && self.field.is_none() => {
                 // With a wire in hand the key is the wire's, not the card's.
-                let Some(line) = self.factory().filter(|line| line.armed.is_none()) else {
+                let Some(line) = self.factory().filter(|line| line.draft.armed.is_none()) else {
                     return false;
                 };
                 let done = line.draft.remove().map(|_| ());
@@ -4606,18 +4605,19 @@ fn wire_key(line: &mut Factory, key: &str) -> bool {
             return false;
         };
         let next = line
+            .draft
             .armed
             .as_ref()
             .and_then(|(_, out)| card.ports.iter().position(|one| one == out))
             .map_or(0, |at| at + 1);
-        line.armed = card
+        line.draft.armed = card
             .ports
             .get(next % card.ports.len().max(1))
             .map(|out| (card.place.clone(), out.clone()));
         line.aim = None;
         return true;
     }
-    if line.armed.is_none() {
+    if line.draft.armed.is_none() {
         return false;
     }
     let count = shown.cards.len();
@@ -4629,7 +4629,7 @@ fn wire_key(line: &mut Factory, key: &str) -> bool {
         "right" | "down" => 1,
         "left" | "up" => count.saturating_sub(1),
         "escape" => {
-            line.armed = None;
+            line.draft.armed = None;
             return true;
         }
         "enter" | "backspace" | "delete" => return true,
@@ -5858,7 +5858,6 @@ mod tests {
                     folded: false,
                     flow: Default::default(),
                     drawn: Default::default(),
-                    armed: None,
                     aim: None,
                     pan: Default::default(),
                     file: Default::default(),
@@ -6539,7 +6538,9 @@ mod tests {
         // `w` takes the picked card's port in hand, the arrows choose a card.
         cx.simulate_keystrokes("w");
         shell.update(cx, |shell, _| {
-            assert!(shell.factory().is_some_and(|line| line.armed.is_some()));
+            assert!(shell
+                .factory()
+                .is_some_and(|line| line.draft.armed.is_some()));
         });
         cx.simulate_keystrokes("escape");
         assert_eq!(text(cx), first);
@@ -6565,7 +6566,9 @@ mod tests {
         }
         cx.run_until_parked();
         shell.update(cx, |shell, cx| {
-            assert!(shell.factory().is_some_and(|line| line.armed.is_some()));
+            assert!(shell
+                .factory()
+                .is_some_and(|line| line.draft.armed.is_some()));
             let trigger = super::factory::Act::Pick(Place::Trigger);
             shell.act_on_factory(trigger, cx);
             let said = shell.toast.as_ref().map(|(title, _)| title.clone());

@@ -35,6 +35,8 @@ pub struct Draft {
     line: Line,
     problems: Vec<Problem>,
     pub picked: Option<Place>,
+    /// The port whose wire is in hand. A change of the text lets go of it.
+    pub armed: Option<(Place, Out)>,
     pub caret: Caret,
     /// Letters are being typed or erased one after the other, up to here:
     /// the next one joins the same step back.
@@ -109,6 +111,7 @@ impl Draft {
             self.line = line;
         }
         self.text = text;
+        self.armed = None;
         self.caret.fit(&self.text);
         let id = self.picked.as_ref().and_then(Place::step);
         if id.is_some_and(|id| self.line.step(id).is_none()) {
@@ -346,12 +349,22 @@ impl Draft {
         if ends.is_empty() {
             return Err(Problem::new(None, "No wire leaves this port."));
         }
+        // A way the file's order gives cannot be cut; the others still are.
         let mut text = self.text.clone();
+        let mut refused = None;
         for to in ends {
-            text = wiring::unwire(&text, from, out, &to)?;
+            match wiring::unwire(&text, from, out, &to) {
+                Ok(cut) => text = cut,
+                Err(problem) => refused = Some(problem),
+            }
         }
-        self.change(text);
-        Ok(())
+        match refused {
+            Some(problem) if text == self.text => Err(problem),
+            _ => {
+                self.change(text);
+                Ok(())
+            }
+        }
     }
 
     /// Take the picked card out. True when there was one to take.

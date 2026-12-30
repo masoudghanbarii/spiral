@@ -137,17 +137,32 @@ pub fn wire(text: &str, from: &Place, out: &Out, to: &Place) -> Result<String, P
         return Err(say("Only the error way leads to an error handler."));
     }
     let wired = match out {
-        Out::Error if aside => {
-            let handler = line.step(target).ok_or_else(|| say("No such step."))?;
-            let mut caught = owned(handler, "catches");
-            if caught.iter().any(|one| one == id) {
-                return Ok(text.into());
+        Out::Error => {
+            // The port has one wire: every other way it fails over is cut.
+            let mut text = set(text, id, "on-error", None)?;
+            for handler in catchers(&line, id).filter(|step| step.id != target) {
+                let mut caught = owned(handler, "catches");
+                caught.retain(|one| one != id);
+                if caught.is_empty() {
+                    return Err(say(format!(
+                        "`{}` would catch nothing. Remove it, or wire another step to it first.",
+                        handler.id
+                    )));
+                }
+                text = set(&text, &handler.id, "catches", list(caught))?;
             }
-            caught.push(id.into());
-            let text = set(text, id, "on-error", None)?;
-            set(&text, target, "catches", list(caught))?
+            if aside {
+                let handler = line.step(target).ok_or_else(|| say("No such step."))?;
+                let mut caught = owned(handler, "catches");
+                if !caught.iter().any(|one| one == id) {
+                    caught.push(id.into());
+                    text = set(&text, target, "catches", list(caught))?;
+                }
+                text
+            } else {
+                set(&text, id, "on-error", Some(Yaml::Str(target.into())))?
+            }
         }
-        Out::Error => set(text, id, "on-error", Some(Yaml::Str(target.into())))?,
         Out::Field("branches") => {
             let mut branches = owned(source, "branches");
             if branches.iter().any(|one| one == target) {
@@ -187,7 +202,22 @@ pub fn wire(text: &str, from: &Place, out: &Out, to: &Place) -> Result<String, P
                     text = set(&text, &step.id, "after", None)?;
                 }
             }
-            set(&text, target, "after", Some(Yaml::Str(id.into())))?
+            let text = set(&text, target, "after", Some(Yaml::Str(id.into())))?;
+            // The file's order is a wire too, and no edit of `after` cuts it.
+            let moved = read(&text)?;
+            let from = moved.steps.iter().position(|step| step.id == id);
+            let stays = check::edges(&moved)
+                .into_iter()
+                .filter(|edge| edge.from == from && edge.way == check::Way::Next)
+                .filter_map(|edge| moved.steps.get(edge.to?))
+                .find(|step| step.id != target);
+            if let Some(next) = stays {
+                return Err(say(format!(
+                    "The order of the file leads from `{id}` to `{}`. Move the step, or wire with a Condition.",
+                    next.id
+                )));
+            }
+            text
         }
     };
     let before: Vec<String> = check::read(text)
@@ -324,6 +354,25 @@ done:
         );
         let back = unwire(&failing, &step("build"), &Out::Error, &step("rescue"))?;
         assert!(!has(&back, "build on error rescue"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_port_keeps_one_wire() -> Result<(), crate::factory_line::Problem> {
+        let failing = wire(LINE, &step("build"), &Out::Error, &step("ship"))?;
+        let caught = wire(&failing, &step("build"), &Out::Error, &step("rescue"))?;
+        assert!(
+            has(&caught, "build on error rescue"),
+            "{:?}",
+            drawn(&caught)
+        );
+        assert!(!has(&caught, "build on error ship"), "{:?}", drawn(&caught));
+        // Moving off a handler's only step is refused, never doubled.
+        let off = wire(&caught, &step("build"), &Out::Error, &step("ship"));
+        assert!(off.is_err_and(|problem| problem.message.contains("catch nothing")));
+        // The file's order already leads on, so a second way is refused.
+        let second = wire(LINE, &step("build"), &Out::Next, &step("ship"));
+        assert!(second.is_err_and(|problem| problem.message.contains("order")));
         Ok(())
     }
 

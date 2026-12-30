@@ -139,10 +139,11 @@ pub fn canvas(line: &Line) -> Canvas {
             links.push(link(*first, *last, &Way::Next, Out::Next));
         }
         for Edge { to, way, .. } in edges(line).iter().filter(|edge| edge.from == Some(index)) {
+            let target = to.map_or(DONE, |to| line.steps[to].id.as_str());
             let to = to.map_or(end, |to| at[to].0);
             // A failure leaves nothing made.
             let from = if *way == Way::Error { *first } else { *last };
-            let new = link(from, to, way, out_of(&line.steps[index], way));
+            let new = link(from, to, way, out_of(&line.steps[index], way, target));
             if !links.contains(&new) {
                 links.push(new);
             }
@@ -251,7 +252,7 @@ pub(super) fn makes(step: &Step) -> bool {
 }
 
 /// The port a way of this step leaves from.
-fn out_of(step: &Step, way: &Way) -> Out {
+fn out_of(step: &Step, way: &Way, to: &str) -> Out {
     let name = match way {
         Way::Next => return Out::Next,
         Way::Error => return Out::Error,
@@ -259,8 +260,15 @@ fn out_of(step: &Step, way: &Way) -> Out {
     };
     let block = blocks::block(&step.block);
     let fields = block.map_or(&[][..], |block| block.fields);
-    let case = matches!(step.field("cases"), Some(Yaml::Map(cases))
-        if cases.iter().any(|(case, _)| case == name));
+    let leads = match step.field("cases") {
+        Some(Yaml::Map(cases)) => cases.iter().find(|(case, _)| case == name),
+        _ => None,
+    };
+    let case = leads.is_some();
+    // A case may go by a field's name: where it leads tells them apart.
+    if leads.is_some_and(|(_, at)| at.as_str() == Some(to)) && step.text(name) != Some(to) {
+        return Out::Case(name.to_string());
+    }
     match fields.iter().find(|field| field.name == name) {
         Some(field) if field.kind != blocks::Kind::Cases => Out::Field(field.name),
         _ if case => Out::Case(name.to_string()),
