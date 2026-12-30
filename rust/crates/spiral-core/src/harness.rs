@@ -110,7 +110,10 @@ pub struct Agent {
     #[serde(default)]
     pub read_only: bool,
     /// The servers of `mcp.toml` it is given while it writes (issue #4992).
-    /// Claude Code only. It can read the keys of those it is given.
+    /// Claude Code only. The agent can read the keys of those it is given,
+    /// and so can each server Claude Code starts: it inherits them all, not
+    /// only its own. While it has servers, the repository's own settings and
+    /// hooks do not load.
     #[serde(default)]
     pub mcp: Vec<String>,
     /// How hard it thinks, as the person set it for a talk; `None` leaves

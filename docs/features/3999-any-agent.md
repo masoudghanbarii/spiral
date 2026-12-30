@@ -14,5 +14,6 @@ An agent that reviews can only read, and a repository's own settings cannot wide
 that; a command of one's own reviews only when you say `read-only = true` for it.
 Spiral gives no agent a connector's key. A writing Claude Code gets the servers of
 `mcp.toml` that its `agents.toml` entry names in `mcp = [...]` (#4992), and can then
-read the keys of those servers. An agent that may run commands runs as you,
+read the keys of those servers, as can each started server. While it has them, the
+repository's own settings and hooks do not load; its `CLAUDE.md` still does. An agent that may run commands runs as you,
 so it can do what any program of yours can.

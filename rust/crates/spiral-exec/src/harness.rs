@@ -148,6 +148,14 @@ pub fn run(job: Job) -> Result<Said, String> {
     let mut command = command(job.agent, job.may, job.session, job.key)?;
     let none = Delivery::default();
     let mcp = job.mcp.unwrap_or(&none);
+    if !mcp.names.is_empty() {
+        // Without the repository's settings its CLAUDE.md is not read
+        // either; a named folder's is.
+        command
+            .arg("--add-dir")
+            .arg(job.dir)
+            .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
+    }
     command
         .args(&mcp.args)
         .envs(mcp.env.iter().map(|(name, key)| (name, key)))
