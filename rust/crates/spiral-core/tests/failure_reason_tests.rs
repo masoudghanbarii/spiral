@@ -93,6 +93,33 @@ fn the_excerpt_is_the_newest_words_redacted_and_capped() -> Tested {
 }
 
 #[test]
+fn linked_and_url_paths_are_masked() {
+    for word in [
+        "[x](/Users/me/a.rs)",
+        "[x](~/a.rs)",
+        "file:///Users/me/a.rs",
+    ] {
+        let line = json!({"type": "text", "part": {"text": word}}).to_string();
+        assert_eq!(excerpt(&line).as_deref(), Some("[path]"), "{word}");
+    }
+}
+
+#[test]
+fn a_preview_never_quotes_chat_or_raw_attributes() {
+    let secret = json!({"author": "me", "text": "private words"});
+    let mut chat = secret.clone();
+    chat["session_kind"] = json!("chat");
+    let view = fold(&[
+        span(1, "run_started", json!({})),
+        span(2, "chat_message", secret.clone()),
+        span(3, "chat_turn", chat),
+    ]);
+    assert_eq!(view.preview, "run 1 started");
+    let view = fold(&[span(1, "future_kind", secret)]);
+    assert_eq!(view.preview, "future_kind");
+}
+
+#[test]
 fn a_stopped_run_carries_its_class_and_words_and_is_counted() -> Tested {
     let cards = scorecards(&[
         span(1, "run_started", json!({})),

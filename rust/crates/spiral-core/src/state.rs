@@ -880,20 +880,24 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             crate::reconcile::PR_OBSERVED | "verdict_score" | "verdict_aggregated"
         );
         view.activity.0 += usize::from(!quiet);
+        // A conversation is never quoted on a row.
+        let previewable = !quiet
+            && !crate::chat::is_chat_span(span)
+            && span.kind != crate::task_chat::CHAT_MESSAGE_KIND;
         match span.ts_key() {
             _ if span.kind == crate::reconcile::PR_OBSERVED => {}
             Some(key) => {
                 if last_ts_key.is_none_or(|prev| key >= prev) {
                     view.last_ts = Some(span.ts.clone());
                     last_ts_key = Some(key);
-                    if !quiet {
+                    if previewable {
                         newest = Some(span);
                     }
                 }
             }
             None if view.last_ts.is_none() => {
                 view.last_ts = Some(span.ts.clone());
-                newest = Some(span);
+                newest = previewable.then_some(span);
             }
             None => {}
         }

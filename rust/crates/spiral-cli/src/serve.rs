@@ -3239,9 +3239,9 @@ fn health_payload(home: &Path) -> Value {
 
 /// GET /api/scorecards (ADR-0001 F7, issue #17) - never crash the server
 /// on bad data.
-fn api_scorecards(options: &Options) -> Vec<u8> {
+fn api_scorecards(options: &Options, credential: Option<&RequestCredential>) -> Vec<u8> {
     let home = options.home.clone();
-    let payload = match std::panic::catch_unwind(|| scorecards_payload(&home)) {
+    let payload = match std::panic::catch_unwind(|| scorecards_payload_for(&home, credential)) {
         Ok(p) => p,
         Err(_) => serde_json::json!({
             "scorecards": [],
@@ -3384,6 +3384,13 @@ fn api_experiments(options: &Options) -> Vec<u8> {
 /// outcome's structured `classification` (issue #217), folded in the
 /// scorecard itself.
 pub fn scorecards_payload(home: &str) -> Value {
+    scorecards_payload_for(home, None)
+}
+
+/// [`scorecards_payload`] for one caller. `last_reply` quotes a run's
+/// transcript, so a card keeps it only for a credential that may read that
+/// item's runs.
+fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) -> Value {
     let home = if home.is_empty() {
         spiral_home()
     } else {
@@ -3443,7 +3450,15 @@ pub fn scorecards_payload(home: &str) -> Value {
     let scorecard_list: Vec<Value> = rows
         .into_iter()
         .take(100)
-        .map(|(_, _, _, card)| serde_json::to_value(&card).unwrap_or_default())
+        .map(|(_, item, _, mut card)| {
+            let reads_run = credential.is_some_and(|caller| {
+                caller.allows("read", "runs") && caller.resource_allowed("runs", Some(&item))
+            });
+            if !reads_run {
+                card.last_reply = None;
+            }
+            serde_json::to_value(&card).unwrap_or_default()
+        })
         .collect();
     let mut payload = serde_json::json!({
         "scorecards": scorecard_list,
@@ -15495,7 +15510,7 @@ fn handle_conn(
             ),
         }
     } else if path == "/api/scorecards" {
-        api_scorecards(options)
+        api_scorecards(options, credential.as_ref())
     } else if path == "/api/experiments" {
         api_experiments(options)
     } else if path == "/api/metrics" {

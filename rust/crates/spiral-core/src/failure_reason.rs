@@ -146,7 +146,17 @@ fn clean(words: &str) -> Option<String> {
 fn mask_path(word: &str) -> &str {
     let bare = word.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '/' && c != '~');
     let rooted = (bare.starts_with('/') && bare.len() > 1) || bare.starts_with("~/");
-    let inner = ["=/", "=~/", ":/Users/", ":/home/", ":/tmp/", "\\Users\\"];
+    let inner = [
+        "=/",
+        "=~/",
+        "(/",
+        "(~/",
+        "///",
+        ":/Users/",
+        ":/home/",
+        ":/tmp/",
+        "\\Users\\",
+    ];
     if rooted || inner.iter().any(|mark| word.contains(mark)) {
         "[path]"
     } else {

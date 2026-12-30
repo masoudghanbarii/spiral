@@ -1074,7 +1074,12 @@ pub fn row_line(row: &TimelineRow) -> String {
 /// A row's preview (issue #5069): [`summary`] of one stored span on one
 /// line, capped. No model is asked.
 pub fn preview_line(span: &Span) -> String {
-    let line = summary(span);
+    let mut line = summary(span);
+    // Raw attributes can name people and quote them: the row is read under
+    // a wider scope than they are, so it says the kind alone.
+    if line.starts_with(&format!("{} {{", span.kind)) {
+        line = span.kind.clone();
+    }
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(80) {
         Some((end, _)) => format!("{}…", &line[..end]),
