@@ -2228,6 +2228,13 @@ fn judge_signed(
         // read-only judge counts it.
         state.prune_runs_by_item(epoch, factory.loop_guard.count_window_seconds);
 
+        // Capacity is judged on the jobs that still wait (issue #4694).
+        // The runner takes jobs from its own queue, so without this read
+        // the state would count every job this process ever admitted.
+        if let Some(wiring) = runner {
+            state.queue = wiring.queue.waiting_jobs().into();
+        }
+
         match admit(webhook, state, factory, epoch) {
             Admit::Queue(mut job) => {
                 // The owner gate (issue #126): a target that names an

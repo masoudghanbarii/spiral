@@ -38,6 +38,13 @@ pub struct Job<'a> {
     pub stop: &'a dyn Fn() -> bool,
 }
 
+/// What a handed-off task says of the machine its agent runs on. It is named
+/// only where `SPIRAL_HOST_LABEL` says what to call it.
+pub fn host_note() -> String {
+    let label = std::env::var("SPIRAL_HOST_LABEL").ok();
+    spiral_core::harness::host_note(label.as_deref())
+}
+
 /// `agents.toml` in the Spiral home; none is the default roster.
 pub fn roster(home: &Path) -> Result<Roster, String> {
     match std::fs::read_to_string(home.join("agents.toml")) {
