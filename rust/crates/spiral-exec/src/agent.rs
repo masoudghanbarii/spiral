@@ -1190,7 +1190,7 @@ fn diff_start(
         }
     }
     // Own commits and no fork anywhere: git cannot say.
-    start.map(|start| Some(start))
+    start.map(Some)
 }
 
 /// Whether one source line declares a new type (issue #180): the
