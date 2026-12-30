@@ -24,35 +24,6 @@ pub const ACCOUNT: Page = Page { name: "account", nodes: &[
 
 /// Settings - Appearance - Input (420fc47e-62c6-446b-9974-a112cf6f1932)
 pub const APPEARANCE_INPUT: Page = Page { name: "appearance-input", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Input")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Input type")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "◉ Spiral ○ Shell (PS1)")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Chip, line: Some(26.0), room: None, lines: &[&[Run(Chip, Soft, "condaenv"), Run(Chip, Text, " "), Run(Chip, Soft, "pyenv"), Run(Chip, Text, " "), Run(Chip, Soft, "alice@127.0.0.1"), Run(Chip, Text, " "), Run(Chip, Soft, "bash"), Run(Chip, Text, " "), Run(Chip, Soft, "v18.17.0"), Run(Chip, Text, " "), Run(Chip, Soft, "~/Desktop"), Run(Chip, Text, " "), Run(Chip, Soft, "git-feature-branch"), Run(Chip, Text, " "), Run(Chip, Soft, "3 • +10 -2"), Run(Chip, Text, " "), Run(Chip, Soft, "kube-context"), Run(Chip, Text, " "), Run(Chip, Soft, "PR #123")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Input position")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Pin to the bottom (Spiral mode)") },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Panes")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Dim inactive panes")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-input/dim-inactive-panes", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Focus follows mouse")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-input/focus-follows-mouse", on: false } },
-    ] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Blocks")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
@@ -73,49 +44,7 @@ pub const APPEARANCE_INPUT: Page = Page { name: "appearance-input", nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-input/show-block-dividers", on: true } },
     ] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Text")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: Flow(16.0), card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Grow(2.0), card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Soft, "Terminal font")]] } },
-            Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "Hack (default) ⌄" } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Grow(1.0), card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Soft, "Font weight")]] } },
-            Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "Normal ⌄" } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Fixed(90.0), card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Soft, "Font size (px)")]] } },
-            Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "13" } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Fixed(90.0), card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Soft, "Line height")]] } },
-            Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "1.2" } },
-        ] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Agent font")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Hack (default)") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Notebook font size")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Text, "☑ Match terminal "), Run(Chip, Soft, "14")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use thin strokes")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("On high-DPI displays") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enforce minimum contrast")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Only for named colors") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
+    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show ligatures in terminal ⓘ")]] } },
         ] } },
@@ -128,176 +57,21 @@ pub const APPEARANCE_TABS: Page = Page { name: "appearance-tabs", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Cursor")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Cursor type")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "◉ Bar ○ Block ○ Underline")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Blinking cursor")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/blinking-cursor", on: true } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Tabs")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show tab indicators")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/show-tab-indicators", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show the tab bar")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("When windowed") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Tab close button position")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Right") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Preserve active tab color for new tabs")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/preserve-active-tab-color-for-new-tabs", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use vertical tab layout")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/use-vertical-tab-layout", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show vertical tabs panel in restored windows")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When enabled, reopening or restoring a window opens the vertical tabs panel even if it was closed when the window was last saved.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/show-vertical-tabs-panel-in-restored-windows", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Hide search bar in vertical tab layout")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When using the vertical tab layout, hide the search bar in the title bar. Search stays available via the command palette and keyboard shortcuts.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/hide-search-bar-in-vertical-tab-layout", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use latest user prompt as conversation title in tab names")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show the latest user prompt instead of the generated conversation title for agent sessions in vertical tabs.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/use-latest-user-prompt-as-conversation-title-in-tab-names", on: false } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Header toolbar layout")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: Some(26.0), room: None, lines: &[&[Run(Small, Soft, "Left side: "), Run(Chip, Soft, "Tabs Panel"), Run(Small, Soft, " "), Run(Chip, Soft, "Tools Panel ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Agent Management ✕")], &[Run(Small, Soft, "Right side: "), Run(Chip, Soft, "Code Review ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Notifications ✕")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Directory tab colors")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Automatically color tabs based on the directory or repo you're working in.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "+ Add directory color" } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Full-screen Apps")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use custom padding in alt-screen ⓘ")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance-tabs/use-custom-padding-in-alt-screen", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Uniform padding (px)")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("0") },
     ] } },
 ] };
 
 /// Settings - Appearance (53f14e13-1663-4e42-b788-1033986608b0)
 pub const APPEARANCE: Page = Page { name: "appearance", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Themes")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Link, "Create your own custom theme")]] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Sync with OS")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Automatically switch between light and dark themes when your system does.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/sync-with-os", on: false } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: FlowCentered(24.0), card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: ControlStrong, line: None, room: None, lines: &[&[Run(ControlStrong, Text, "Current theme")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Chip, line: None, room: None, lines: &[&[Run(Chip, Soft, "ts dir executable file")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Dark")]] } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Icon")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Customize your app icon")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Default") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show Spiral in Dock")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/show-spiral-in-dock", on: true } },
-    ] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Window")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Open new windows with custom size")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/open-new-windows-with-custom-size", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Window Opacity: 100")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Slider(1.0) },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Window Blur Radius: 1 ⓘ")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Slider(0.08) },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Zoom")]] } },
             Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Adjusts the default zoom level across all windows")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Select("100%") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Tools panel visibility is consistent across tabs")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/tools-panel-visibility-is-consistent-across-tabs", on: true } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Tools panel")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Project explorer")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show the project explorer / file tree tab in the tools panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/project-explorer", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Agent conversations")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show the agent conversation history tab in the tools panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/agent-conversations", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Global search")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show the global search tab in the tools panel.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "appearance/global-search", on: true } },
     ] } },
 ] };
 
@@ -324,12 +98,6 @@ pub const FEATURES_GENERAL: Page = Page { name: "features-general", nodes: &[
     ] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show tooltip on click on links")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-general/show-tooltip-on-click-on-links", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show warning before quitting/logging out")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-general/show-warning-before-quitting-logging-out", on: false } },
@@ -342,32 +110,12 @@ pub const FEATURES_GENERAL: Page = Page { name: "features-general", nodes: &[
     ] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Start Spiral at login (requires macOS 13+)")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-general/start-spiral-at-login-requires-macos-13", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show changelog toast after updates")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-general/show-changelog-toast-after-updates", on: true } },
     ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Lines scrolled by mouse wheel ⓘ")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("3") },
-    ] } },
-    Node { top: 14.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Link, "Make Spiral the default terminal")]] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Session")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Maximum rows in a block")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Setting the limit above 100k lines may impact performance. Maximum rows supported is 1 million.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("50000") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Default shell for new sessions")]] } },
         ] } },
@@ -379,31 +127,6 @@ pub const FEATURES_GENERAL: Page = Page { name: "features-general", nodes: &[
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Select("Previous session's directory") },
     ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enable reopening of closed sessions")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-general/enable-reopening-of-closed-sessions", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Grace period (seconds)")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("60") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Confirm before closing shared session")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-general/confirm-before-closing-shared-session", on: true } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Keys")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Left Option key is Meta")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-general/left-option-key-is-meta", on: false } },
-    ] } },
 ] };
 
 /// Settings - Features - Notifications (4f3eb57d-ac94-44ed-ac67-63af23cef85f)
@@ -414,31 +137,6 @@ pub const FEATURES_NOTIFICATIONS: Page = Page { name: "features-notifications", 
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show help block in new sessions")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-notifications/show-help-block-in-new-sessions", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Double-click smart selection ⓘ")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-notifications/double-click-smart-selection", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Copy on select")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-notifications/copy-on-select", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Clipboard access (OSC 52)")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Controls whether programs running in the terminal can read or write your system clipboard.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Deny") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "New tab placement")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("After current tab") },
     ] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Notifications")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
@@ -452,20 +150,6 @@ pub const FEATURES_NOTIFICATIONS: Page = Page { name: "features-notifications", 
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show in-app agent notifications")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-notifications/show-in-app-agent-notifications", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Toast notifications stay visible for")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "seconds")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Key("8") },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Workflows")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show Global Workflows in Command Search (ctrl-r) ⓘ")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-notifications/show-global-workflows-in-command-search-ctrl-r", on: false } },
     ] } },
 ] };
 
@@ -486,63 +170,9 @@ pub const FEATURES_TERMINAL_INPUT: Page = Page { name: "features-terminal-input"
     ] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiral completions")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/spiral-completions", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Open completions menu as you type")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/open-completions-menu-as-you-type", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Native shell completions")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/native-shell-completions", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Suggest corrected commands")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/suggest-corrected-commands", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Expand aliases as you type")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/expand-aliases-as-you-type", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Middle-click to paste")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/middle-click-to-paste", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Right-click:")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Open the context menu") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show autosuggestion keybinding hint")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/show-autosuggestion-keybinding-hint", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show autosuggestion ignore button")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/show-autosuggestion-ignore-button", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enable '@' context menu in terminal mode")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/enable-context-menu-in-terminal-mode", on: true } },
     ] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
@@ -552,49 +182,12 @@ pub const FEATURES_TERMINAL_INPUT: Page = Page { name: "features-terminal-input"
     ] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Outline codebase symbols for '@' context menu")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/outline-codebase-symbols-for-context-menu", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show terminal input message line")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/show-terminal-input-message-line", on: true } },
     ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Tab key behavior")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "→ accepts autosuggestions. Change keybinding")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Open completions menu") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Preserve input focus on block selection")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/preserve-input-focus-on-block-selection", on: false } },
-    ] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Terminal")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enable Mouse Reporting ⓘ")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/enable-mouse-reporting", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enable Scroll Reporting")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/enable-scroll-reporting", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enable Focus Reporting")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "features-terminal-input/enable-focus-reporting", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use Audible Bell")]] } },
         ] } },
@@ -602,269 +195,18 @@ pub const FEATURES_TERMINAL_INPUT: Page = Page { name: "features-terminal-input"
     ] } },
 ] };
 
-/// Settings - Knowledge (2c4bc19b-4ba4-418a-9ef2-5876a53c358b)
-pub const KNOWLEDGE: Page = Page { name: "knowledge", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Knowledge")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Rules")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Rules help the Spiral Agent follow your conventions, whether for codebases or specific workflows.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "knowledge/rules", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Suggested Rules")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Let AI suggest rules to save based on your interactions.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "knowledge/suggested-rules", on: true } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Split, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Manage rules")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Body, line: None, room: None, lines: &[&[Run(Body, Text, "›")]] } },
-    ] } },
-] };
-
-/// Settings - MCP Servers (77d0611f-f0f8-444a-b3e3-ad42118f5c49)
-pub const MCP_SERVERS: Page = Page { name: "mcp-servers", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "MCP Servers")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Add MCP servers to extend the Spiral Agent's capabilities. MCP servers expose data sources or tools to agents through a standardized interface, essentially acting like plugins.")]] } },
-    Node { top: 18.0, bottom: 0.0, part: Group { layout: FlowCentered(12.0), card: false, nodes: &[
-        Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Grow, text: "⌕ Search MCP Servers" } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: ControlStrong, line: None, room: None, lines: &[&[Run(ControlStrong, Text, "＋ Add")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Auto-spawn servers from third-party agents")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Automatically detect and spawn MCP servers from globally-scoped third-party AI agent configuration files. Servers detected inside a repository are never spawned automatically.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "mcp-servers/auto-spawn-servers-from-third-party-agents", on: false } },
-    ] } },
-    Node { top: 18.0, bottom: 0.0, part: Words { face: Caption, line: None, room: None, lines: &[&[Run(Caption, Muted, "SHARED FROM SPIRAL")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Composio")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Connect your agent to 1000+ apps like Gmail, Slack, GitHub, and Linear.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Context7")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Easily fetch up-to-date documentation and code examples.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Datadog")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Monitor and analyze application performance.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Figma")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Read Figma designs.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Granola")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Access your meeting notes and transcripts.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Linear")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Project management tools.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Notion")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Retrieve documentation on Notion.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-    Node { top: 16.0, bottom: 10.0, part: Group { layout: SplitCentered, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Playwright")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: None, room: None, lines: &[&[Run(Small, Muted, "Browser automation for web scraping and testing.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Plus, line: None, room: None, lines: &[&[Run(Plus, Text, "＋")]] } },
-    ] } },
-] };
-
-/// Settings - Privacy (e3f0e4f8-8b92-4eba-99ac-eebf57a689d9)
-pub const PRIVACY: Page = Page { name: "privacy", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Privacy")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Secret redaction")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When this setting is enabled, Spiral will scan blocks, Drive objects, and prompts for potential sensitive information and prevent saving or sending this data to any servers. You can customize this list via regexes.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "privacy/secret-redaction", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Help improve Spiral")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "App analytics help us make the product better for you. We may collect certain console interactions to improve Spiral's AI capabilities.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "privacy/help-improve-spiral", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Send crash reports")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Crash reports assist with debugging and stability improvements.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "privacy/send-crash-reports", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Store AI conversations in the cloud")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Agent conversations can be shared with others and are retained when you log in on different devices.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "privacy/store-ai-conversations-in-the-cloud", on: true } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Network log console")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "We've built a native console that allows you to view all communications from Spiral to external servers to ensure you feel comfortable that your work is always kept safe. "), Run(Control, Link, "View network logging")]] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Manage your data")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "At any time, you may choose to delete your Spiral account permanently. You will no longer be able to use Spiral. "), Run(Control, Link, "Visit the data management page")]] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Privacy policy")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Link, "Read Spiral's privacy policy")]] } },
-] };
-
-/// Settings - Profiles (5a9f0af7-62e4-4d75-8b32-fd20579f3261)
-pub const PROFILES: Page = Page { name: "profiles", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SplitCentered, card: false, nodes: &[
-        Node { top: 0.0, bottom: 8.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Profiles")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "+ Add Profile" } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Profiles let you define how your Agent operates - from the actions it can take and when it needs approval, to the models it uses for tasks like coding and planning. You can also scope them to individual projects.")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Split, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Strong, line: None, room: None, lines: &[&[Run(Strong, Text, "Default")]] } },
-            Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "✎ Edit" } },
-        ] } },
-        Node { top: 14.0, bottom: 0.0, part: Words { face: Caption, line: None, room: None, lines: &[&[Run(Caption, Muted, "MODELS")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: Some(26.0), room: None, lines: &[&[Run(Control, Text, "⚡ Base model: "), Run(ControlStrong, Text, "auto (genius)")], &[Run(Control, Text, "› Full terminal use: "), Run(ControlStrong, Text, "auto")]] } },
-        Node { top: 14.0, bottom: 0.0, part: Words { face: Caption, line: None, room: None, lines: &[&[Run(Caption, Muted, "PERMISSIONS")]] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: Some(28.0), room: None, lines: &[&[Run(Control, Text, "⌘ Apply code diffs: "), Run(ControlStrong, Text, "Always ask")], &[Run(Control, Text, "▣ Read files: "), Run(ControlStrong, Text, "Always allow")], &[Run(Control, Text, "› Execute commands: "), Run(ControlStrong, Text, "Agent decides")], &[Run(Control, Text, " ✓ Command allowlist: None")], &[Run(Control, Text, " ⊘ Command denylist: "), Run(Chip, Soft, "bash(\\s.*)?"), Run(Control, Text, " "), Run(Chip, Soft, "curl(\\s.*)?"), Run(Control, Text, " "), Run(Chip, Soft, "ssh(\\s.*)?"), Run(Control, Text, " "), Run(Chip, Soft, "rm(\\s.*)?")], &[Run(Control, Text, "$ Interact with running commands: "), Run(ControlStrong, Text, "Always ask")], &[Run(Control, Text, "? Ask questions: "), Run(ControlStrong, Text, "Always ask")], &[Run(Control, Text, "$ Run agents: "), Run(ControlStrong, Text, "Always ask")], &[Run(Control, Text, "▣ Call MCP servers: "), Run(ControlStrong, Text, "Agent decides")], &[Run(Control, Text, "◎ Call web tools: "), Run(ControlStrong, Text, "On")], &[Run(Control, Text, "◎ Auto-sync plans to Spiral Drive: "), Run(ControlStrong, Text, "On")]] } },
-    ] } },
-] };
-
 /// Settings - Referrals (410625e8-141d-4593-8c56-b0b1fd576655)
 pub const REFERRALS: Page = Page { name: "referrals", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Invite a friend to Spiral")]] } },
-    Node { top: 10.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Link")]] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Flow(10.0), card: false, nodes: &[
-        Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Grow, text: "https://app.spiral.dev/referral/XXXXXX" } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Primary, wide: false, label: "Copy link" } },
-    ] } },
     Node { top: 16.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Email")]] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: Flow(10.0), card: false, nodes: &[
         Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Grow, text: "" } },
         Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Primary, wide: false, label: "Send" } },
     ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Get exclusive Spiral goodies when you refer someone*")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "1")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Exclusive theme")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "5")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Keycaps + stickers")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "10")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " T-shirt")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "20")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Notebook")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "35")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Baseball cap")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "50")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Hoodie")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "75")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Premium Hydro Flask")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: Tally, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Rank, line: None, room: None, lines: &[&[Run(Rank, Soft, "100")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, " Backpack")]] } },
-    ] } },
-] };
-
-/// Settings - Shell integration (e2cd01ff-86c1-4a49-8f53-5b3e76f05de5)
-pub const SHELL_INTEGRATION: Page = Page { name: "shell-integration", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Shell integration")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Configure whether Spiral attempts to add support for blocks, input modes, etc. to certain shells. Learn more")]] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Subshells")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Subshells supported: bash, zsh, and fish.")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Added commands")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "command (supports regex)" } },
-    Node { top: 14.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Denylisted commands")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "command (supports regex)" } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "SSH")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Add blocks and agent support to your interactive SSH sessions.")]] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiralify SSH Sessions")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "shell-integration/spiralify-ssh-sessions", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Install SSH extension")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Controls the installation behavior for Spiral's SSH extension when a remote host doesn't have it installed.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Always ask") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Reuse existing SSH ControlMaster")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Attach to a live SSH ControlMaster you already have configured for the destination host instead of creating a Spiral-owned one.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "shell-integration/reuse-existing-ssh-controlmaster", on: false } },
-    ] } },
 ] };
 
 /// Settings - Spiral Agent - Attribution (d3a71fbe-99fa-4307-a4dc-3b81ce723cf3)
 pub const SPIRAL_AGENT_ATTRIBUTION: Page = Page { name: "spiral-agent-attribution", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Agent Attribution")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enable agent attribution")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Spiral Agent can add attribution to commit messages and pull requests it creates")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-attribution/enable-agent-attribution", on: true } },
-    ] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Other")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
@@ -872,164 +214,13 @@ pub const SPIRAL_AGENT_ATTRIBUTION: Page = Page { name: "spiral-agent-attributio
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-attribution/show-spiral-agent-changelog-in-new-conversation-view", on: true } },
     ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show \"Use Agent\" footer")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Shows hint to use the 'Full Terminal Use'-enabled agent in long running commands.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-attribution/show-use-agent-footer", on: true } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Toolbar layout")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: Some(26.0), room: None, lines: &[&[Run(Small, Soft, "Available chips: "), Run(Chip, Soft, "alice"), Run(Small, Soft, " "), Run(Chip, Soft, "ubuntu-04"), Run(Small, Soft, " "), Run(Chip, Soft, "main • ↑1 ↓2"), Run(Small, Soft, " "), Run(Chip, Soft, "pyenv"), Run(Small, Soft, " "), Run(Chip, Soft, "condaenv"), Run(Small, Soft, " "), Run(Chip, Soft, "kube-context"), Run(Small, Soft, " "), Run(Chip, Soft, "PR #123")], &[Run(Small, Soft, "Left side: "), Run(Chip, Soft, "~/Desktop ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "git-feature-branch ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "3 • +10 -2 ✕")], &[Run(Small, Soft, "Right side: "), Run(Chip, Soft, "✓ Plan and Todo List ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Context Usage ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Model Selector ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Voice Input ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "+ Attach File ✕")]] } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show conversation history in tools panel")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-attribution/show-conversation-history-in-tools-panel", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Agent thinking display")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Controls how reasoning/thinking traces are displayed.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Show & collapse") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Orchestration message display")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Controls whether orchestration messages stay expanded.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("Always collapse") },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Preferred layout when opening existing agent conversations")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Select("New Tab") },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Experimental")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Computer use in Cloud Agents")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Enable computer use in cloud agent conversations started from the Spiral app.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-attribution/computer-use-in-cloud-agents", on: false } },
-    ] } },
-] };
-
-/// Settings - Spiral Agent - Inference (9ed8df90-ee7f-4fce-b867-d9421ccdb6fe)
-pub const SPIRAL_AGENT_INFERENCE: Page = Page { name: "spiral-agent-inference", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Cloud handoff")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Cloud handoff")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Hand off local agent conversations to a cloud agent.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-inference/cloud-handoff", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Auto-handoff before sleep")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When macOS is about to sleep, automatically moves the most recently focused running local conversation to Cloud Mode so it can keep working.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-inference/auto-handoff-before-sleep", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use & to trigger handoff")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Type & as the first character to enter cloud handoff compose mode.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-inference/use-to-trigger-handoff", on: true } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Custom Inference")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Words { face: Control, line: Some(19.0), room: Some(760.0), lines: &[&[Run(Control, Soft, "Use your own API keys from model providers. Keys are stored only on this device. Custom endpoints must support OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages.")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "OpenAI API key")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "sk- …" } },
-    Node { top: 14.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Anthropic API key")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "sk-ant- …" } },
-    Node { top: 14.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Google API key")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "AIzaSy …" } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use your X Premium or SuperGrok plan")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Connect your SuperGrok plan to use Grok models through your xAI account.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "Continue with Grok" } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Use your OpenAI ChatGPT plan")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Connect your ChatGPT plan to use OpenAI models through your OpenAI account.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "Continue with ChatGPT" } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Spiral credit fallback")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When enabled, agent requests may be routed to a provided model in the event of an error.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent-inference/spiral-credit-fallback", on: false } },
-    ] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Custom Routers")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Button { look: Look::Secondary, wide: false, label: "+ Add router" } },
 ] };
 
 /// Settings - Spiral Agent (56a22d66-e29b-4bcc-aa14-249283fcf5cf)
 pub const SPIRAL_AGENT: Page = Page { name: "spiral-agent", nodes: &[
     Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Spiral Agent")]] } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Active AI")]] } },
-    Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Next Command")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Let AI suggest the next command to run based on your command history, outputs, and common workflows.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/next-command", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Prompt Suggestions")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Let AI suggest natural language prompts, as inline banners in the input, based on recent commands and their outputs.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/prompt-suggestions", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Suggested Code Banners")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Let AI suggest code diffs and queries as inline banners in the blocklist, based on recent commands and their outputs.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/suggested-code-banners", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Shared Block Title Generation")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Let AI generate a title for your shared block based on the command and output.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/shared-block-title-generation", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Commit & Pull Request Generation")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Let AI generate commit messages and pull request titles and descriptions.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/commit-pull-request-generation", on: true } },
-    ] } },
     Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Input")]] } },
     Node { top: 6.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Autodetect agent prompts in terminal input")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/autodetect-agent-prompts-in-terminal-input", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Autodetect terminal commands in agent input")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Encountered an incorrect detection? Let us know")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/autodetect-terminal-commands-in-agent-input", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show input hint text")]] } },
         ] } },
@@ -1037,28 +228,9 @@ pub const SPIRAL_AGENT: Page = Page { name: "spiral-agent", nodes: &[
     ] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Enable '#' trigger for AI Command Search")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/enable-trigger-for-ai-command-search", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
             Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show agent tips")]] } },
         ] } },
         Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/show-agent-tips", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Include agent-executed commands in history")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/include-agent-executed-commands-in-history", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Allow auto-approve to bypass command denylist")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "When enabled, fast forward and auto-approve run denylisted commands without asking for confirmation.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "spiral-agent/allow-auto-approve-to-bypass-command-denylist", on: true } },
     ] } },
     Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
         Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
@@ -1069,46 +241,4 @@ pub const SPIRAL_AGENT: Page = Page { name: "spiral-agent", nodes: &[
     ] } },
 ] };
 
-/// Settings - Third party CLI agents (8ed74108-18be-4cc8-9e21-3b8189696439)
-pub const THIRD_PARTY_CLI_AGENTS: Page = Page { name: "third-party-cli-agents", nodes: &[
-    Node { top: 0.0, bottom: 0.0, part: Words { face: PageTitle, line: None, room: None, lines: &[&[Run(PageTitle, Text, "Third party CLI agents")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Show coding agent toolbar")]] } },
-            Node { top: 3.0, bottom: 0.0, part: Words { face: Small, line: Some(16.0), room: Some(640.0), lines: &[&[Run(Small, Muted, "Show a toolbar with quick actions when running coding agents like claude, codex, or gemini.")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "third-party-cli-agents/show-coding-agent-toolbar", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Auto show/hide Rich Input based on agent status")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "third-party-cli-agents/auto-show-hide-rich-input-based-on-agent-status", on: true } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Auto open Rich Input when a coding agent session starts")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "third-party-cli-agents/auto-open-rich-input-when-a-coding-agent-session-starts", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Auto dismiss Rich Input after prompt submission")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "third-party-cli-agents/auto-dismiss-rich-input-after-prompt-submission", on: false } },
-    ] } },
-    Node { top: 0.0, bottom: 0.0, part: Group { layout: SettingRow, card: false, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Group { layout: Stack, card: false, nodes: &[
-            Node { top: 0.0, bottom: 0.0, part: Words { face: Name, line: None, room: None, lines: &[&[Run(Name, Text, "Submit Rich Input with Ctrl+Enter")]] } },
-        ] } },
-        Node { top: 0.0, bottom: 0.0, part: Toggle { id: "third-party-cli-agents/submit-rich-input-with-ctrl-enter", on: false } },
-    ] } },
-    Node { top: 16.0, bottom: 0.0, part: Words { face: Control, line: None, room: None, lines: &[&[Run(Control, Text, "Commands that enable the toolbar")]] } },
-    Node { top: 8.0, bottom: 0.0, part: Input { width: Width::Fill, text: "command (supports regex)" } },
-    Node { top: 26.0, bottom: 0.0, part: Words { face: SectionTitle, line: None, room: None, lines: &[&[Run(SectionTitle, Text, "Toolbar layout")]] } },
-    Node { top: 16.0, bottom: 0.0, part: Group { layout: Stack, card: true, nodes: &[
-        Node { top: 0.0, bottom: 0.0, part: Words { face: Small, line: Some(26.0), room: None, lines: &[&[Run(Small, Soft, "Left side: "), Run(Chip, Soft, "+ Attach File ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Voice Input ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "3 • +10 -2 ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "/remote-control ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "File Explorer ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Rich Input ✕")], &[Run(Small, Soft, "Right side: "), Run(Chip, Soft, "~/Desktop ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "git-feature-branch ✕"), Run(Small, Soft, " "), Run(Chip, Soft, "Settings ✕")]] } },
-    ] } },
-] };
-
-pub const ALL: [Page; 17] = [ACCOUNT, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, KNOWLEDGE, MCP_SERVERS, PRIVACY, PROFILES, REFERRALS, SHELL_INTEGRATION, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT_INFERENCE, SPIRAL_AGENT, THIRD_PARTY_CLI_AGENTS];
+pub const ALL: [Page; 10] = [ACCOUNT, APPEARANCE_INPUT, APPEARANCE_TABS, APPEARANCE, FEATURES_GENERAL, FEATURES_NOTIFICATIONS, FEATURES_TERMINAL_INPUT, REFERRALS, SPIRAL_AGENT_ATTRIBUTION, SPIRAL_AGENT];

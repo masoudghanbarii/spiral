@@ -208,8 +208,6 @@ enum Kind {
     Bound(Id, &'static str),
     /// Keys nobody can change: the system's, a field's, the list's.
     Fixed(&'static [&'static str]),
-    /// The design lists it; nothing in the app does it yet.
-    NotBuilt,
 }
 
 struct Spec {
@@ -245,15 +243,6 @@ const fn fixed(
         about,
         context,
         kind: Kind::Fixed(keys),
-    }
-}
-
-const fn not_built(name: &'static str, about: &'static str) -> Spec {
-    Spec {
-        name,
-        about,
-        context: 0,
-        kind: Kind::NotBuilt,
     }
 }
 
@@ -452,8 +441,6 @@ static SECTIONS: [Section; 7] = [
                 "Back to terminal",
                 "Leave the conversation for the Terminal.",
             ),
-            not_built("Approve proposal", "Approve what an agent proposes."),
-            not_built("Reject proposal", "Turn down what an agent proposes."),
         ],
     },
     Section {
@@ -535,9 +522,6 @@ static SECTIONS: [Section; 7] = [
     Section {
         title: "FACTORY CANVAS",
         specs: &[
-            not_built("Add block", "Add a block to the line."),
-            not_built("Connect ports", "Join two blocks."),
-            not_built("Duplicate block", "Copy the picked block."),
             bound(
                 Id::ToggleYaml,
                 "cmd-shift-y",
@@ -571,8 +555,6 @@ static SECTIONS: [Section; 7] = [
                 "Open Dashboard",
                 "Show the Fleet overview.",
             ),
-            not_built("Filter by Spiral", "Keep the Dashboard to one project."),
-            not_built("Date range", "Choose the days the Dashboard counts."),
         ],
     },
     Section {
@@ -641,7 +623,6 @@ static SECTIONS: [Section; 7] = [
                 "Close Settings",
                 "Close the Settings window.",
             ),
-            not_built("Back / forward", "Step through the screens you have seen."),
         ],
     },
 ];
@@ -726,7 +707,6 @@ pub enum What {
     Fixed {
         caps: Vec<String>,
     },
-    NotBuilt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -791,7 +771,6 @@ impl Keymap {
                 Kind::Fixed(keys) => keys
                     .iter()
                     .any(|key| Chord::parse(key).as_ref() == Some(chord)),
-                Kind::NotBuilt => false,
             })
             .map(|spec| spec.name)
     }
@@ -876,7 +855,6 @@ impl Keymap {
         match spec.kind {
             Kind::Bound(id, _) => vec![self.chord(id)],
             Kind::Fixed(keys) => keys.iter().filter_map(|key| Chord::parse(key)).collect(),
-            Kind::NotBuilt => Vec::new(),
         }
     }
 
@@ -916,7 +894,6 @@ impl Keymap {
                 }
             }
             Kind::Fixed(_) => What::Fixed { caps: caps() },
-            Kind::NotBuilt => What::NotBuilt,
         };
         Row {
             name: spec.name,

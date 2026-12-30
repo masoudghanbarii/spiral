@@ -1,10 +1,14 @@
 //! The window's side of [`history`]: what is on screen goes to disk a moment
 //! after it changed and at the end, and comes back when the window opens.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use spiral_core::projects::ProjectFolder;
+
 use spiral_gpui::history::{self, Project, Projects};
+use spiral_gpui::prefs::{self, Choice, Switch};
 
 use super::{Away, Context, Parked, Shell, Task, TERMINAL_TAB};
 
@@ -15,10 +19,43 @@ const GATHER: Duration = Duration::from_millis(700);
 pub(super) struct Keeper {
     /// The file was read, so it may be written.
     open: bool,
+    /// The person chose not to have the sessions put back at the start.
+    skip: bool,
     /// Projects read whose folder is not there; they are kept as they were.
     unplaced: Projects,
     last: Projects,
     task: Option<Task<()>>,
+}
+
+/// The project here now that a kept entry belongs to: the one of its folder,
+/// else the one of its name.
+fn home_of(folders: &BTreeMap<String, ProjectFolder>, old: &str, kept: &Project) -> Option<String> {
+    let same = folders.iter().find(|(_, new)| new.path == kept.folder);
+    same.map(|(key, _)| key.clone())
+        .or_else(|| folders.contains_key(old).then(|| old.to_string()))
+}
+
+/// `new` after `old`: every conversation, block and command of both. Of what
+/// was typed and not sent, the newer words hold.
+fn joined(mut old: Project, new: Project) -> Project {
+    let before = old.conversations.len();
+    old.conversations.extend(new.conversations);
+    old.current = new.current.map(|at| at + before).or(old.current);
+    if new.order.contains(&None) {
+        old.order.retain(Option::is_some);
+    }
+    let moved = new.order.into_iter().map(|at| at.map(|at| at + before));
+    old.order.extend(moved);
+    old.folder = new.folder;
+    if !new.prompt.is_empty() {
+        old.prompt = new.prompt;
+    }
+    if !new.command_line.is_empty() {
+        old.command_line = new.command_line;
+    }
+    old.terminal.followed_by(new.terminal);
+    old.commands.extend(new.commands);
+    old
 }
 
 impl Shell {
@@ -26,6 +63,7 @@ impl Shell {
     pub(super) fn read_history(&mut self) {
         match history::read(&self.home) {
             Ok(kept) => {
+                self.keeper.skip = !prefs::on(Switch::Restore);
                 self.keeper.last = kept.clone();
                 self.keeper.unplaced = kept;
                 self.keeper.open = true;
@@ -41,18 +79,16 @@ impl Shell {
 
     /// Put back what was kept for each project whose folder is here now.
     pub(super) fn place_history(&mut self) {
+        // What was kept stays in the file until new work replaces it.
+        if self.keeper.skip {
+            return;
+        }
         let folders = &self.state.desk.folders;
         let found: Vec<(String, String)> = self
             .keeper
             .unplaced
             .iter()
-            .filter_map(|(old, kept)| {
-                let same = folders.iter().find(|(_, new)| new.path == kept.folder);
-                let key = same
-                    .map(|(key, _)| key)
-                    .or_else(|| folders.contains_key(old).then_some(old))?;
-                Some((old.clone(), key.clone()))
-            })
+            .filter_map(|(old, kept)| Some((old.clone(), home_of(folders, old, kept)?)))
             .collect();
         for (old, key) in found {
             if let Some(kept) = self.keeper.unplaced.remove(&old) {
@@ -61,7 +97,11 @@ impl Shell {
         }
     }
 
-    fn place_project(&mut self, key: String, kept: Project) {
+    fn place_project(&mut self, key: String, mut kept: Project) {
+        match prefs::picked(Choice::Folder) {
+            "previous" => {}
+            _ => kept.terminal.forget_folder(),
+        }
         let here = self.state.desk.place.as_ref() == Some(&key);
         let mut current = None;
         let mut ids = Vec::new();
@@ -129,7 +169,7 @@ impl Shell {
 
     /// What is on screen and behind it, as it goes to disk.
     fn history_now(&self) -> Projects {
-        let mut all = self.keeper.unplaced.clone();
+        let mut live = Projects::new();
         for (key, folder) in &self.state.desk.folders {
             let here = self.state.desk.place.as_ref() == Some(key);
             let away = self.away.get(key);
@@ -178,8 +218,35 @@ impl Shell {
                 kept.commands = away.history.clone();
             }
             if !kept.is_empty() {
-                all.insert(key.clone(), kept);
+                live.insert(key.clone(), kept);
             }
+        }
+        self.over_unplaced(live)
+    }
+
+    /// The new work beside what was kept and not put back. Where both are of
+    /// one project the new follows the old, so nothing kept is written over.
+    fn over_unplaced(&self, live: Projects) -> Projects {
+        let folders = &self.state.desk.folders;
+        let mut all = self.keeper.unplaced.clone();
+        let mut older: Projects = Projects::new();
+        for (old, kept) in &self.keeper.unplaced {
+            let Some(key) = home_of(folders, old, kept).filter(|key| live.contains_key(key)) else {
+                continue;
+            };
+            all.remove(old);
+            let joined = match older.remove(&key) {
+                Some(first) => joined(first, kept.clone()),
+                None => kept.clone(),
+            };
+            older.insert(key, joined);
+        }
+        for (key, new) in live {
+            let new = match older.remove(&key) {
+                Some(old) => joined(old, new),
+                None => new,
+            };
+            all.insert(key, new);
         }
         all
     }

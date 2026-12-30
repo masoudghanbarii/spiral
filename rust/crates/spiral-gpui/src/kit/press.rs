@@ -279,7 +279,8 @@ mod tests {
             // that take the focus, the window's drag, and the backdrops of
             // the palette, the logo's menu, the Connect sheet and a panel
             // opened over the content, and the mouse's back and forward
-            // buttons. A new one is weighed here.
+            // buttons, and the command line's middle-click paste. A new one is
+            // weighed here.
             let presses =
                 code.matches(".on_mouse_down(").count() + code.matches(".on_mouse_up(").count();
             let known = match path.rsplit('/').next() {
@@ -288,6 +289,7 @@ mod tests {
                 // The picker's backdrop, and the card that keeps a press.
                 Some("session_controls.rs") => 2,
                 Some("connect_sheet.rs") => 2,
+                Some("prompt_bar.rs") => 1,
                 _ => 0,
             };
             assert_eq!(presses, known, "{path} answers a bare mouse press");

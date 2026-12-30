@@ -101,6 +101,18 @@ impl TerminalBlocks {
         }
     }
 
+    /// Put the blocks of `newer`, run after these, behind them.
+    pub fn followed_by(&mut self, newer: TerminalBlocks) {
+        self.blocks.extend(newer.blocks);
+        let over = self.blocks.len().saturating_sub(BLOCKS);
+        self.blocks.drain(..over);
+        self.dropped += newer.dropped + over as u64;
+        self.turn += newer.turn;
+        self.picked = None;
+        self.folder = newer.folder.or(self.folder.take());
+        self.name = newer.name.or(self.name.take());
+    }
+
     pub fn running(&self) -> bool {
         self.blocks.last().is_some_and(|block| block.end.is_none())
     }
@@ -111,6 +123,11 @@ impl TerminalBlocks {
 
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// Run the next command where a new Terminal would.
+    pub fn forget_folder(&mut self) {
+        self.folder = None;
     }
 
     pub fn folder(&self) -> Option<&str> {

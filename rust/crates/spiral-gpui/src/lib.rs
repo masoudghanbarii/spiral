@@ -3,6 +3,7 @@
 //! surface warning-free without lint suppressions.
 
 pub mod agent;
+pub mod agent_prefs;
 pub mod caret;
 pub mod change;
 pub mod desk;
@@ -21,6 +22,7 @@ pub mod log;
 pub mod look;
 pub mod menus;
 pub mod notify;
+pub mod prefs;
 pub mod rename;
 pub mod screens;
 pub mod session;
@@ -29,5 +31,6 @@ pub mod shell;
 pub mod shelve;
 pub mod shortcuts;
 pub mod sidebar;
+pub mod syntax;
 pub mod tabs;
 pub mod theme;

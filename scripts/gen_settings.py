@@ -362,21 +362,116 @@ REMOVED_PAGES = {
     "settings-api-keys", "settings-billing-and-usage", "settings-codebase-indexing",
     "settings-editor-and-code-review", "settings-environments", "settings-shared-blocks",
     "settings-spiral-drive", "settings-teams",
+    # Nothing in the app does what any of their controls say (#4959, S3).
+    "settings-shell-integration", "settings-third-party-cli-agents",
 }
 
-# Controls of the frames with no server behind them, which the app leaves out
-# (#4959, B3): per page, a control's words and how many elements around them
-# go with it.
+# Controls of the frames with nothing behind them, which the app leaves out
+# (#4959, B3 and slice S3): per page, a control's words and how many elements
+# around them go with it, or ROW for the whole setting row they stand in.
+ROW = None
 REMOVED = {
     "account": [("Settings sync", 2), ("Check for updates", 0), ("Log out", 0)],
-    "appearance": [("Spiral Drive", 2)],
-    "knowledge": [("Spiral Drive as agent context", 2)],
+    # One theme, one window layout and no tools panel: only Zoom does anything.
+    "appearance": [
+        ("Themes", 0), ("Create your own custom theme", 0), ("Sync with OS", ROW),
+        ("Current theme", 1), ("Icon", 0), ("Customize your app icon", ROW),
+        ("Show Spiral in Dock", ROW), ("Open new windows with custom size", ROW),
+        ("Window Opacity: 100", ROW), ("Window Blur Radius: 1 ⓘ", ROW),
+        ("Tools panel visibility is consistent across tabs", ROW), ("Tools panel", 0),
+        ("Project explorer", ROW), ("Agent conversations", ROW), ("Global search", ROW),
+        ("Spiral Drive", ROW),
+    ],
+    # No Shell (PS1) input, no split panes and one bundled font.
+    "appearance-input": [
+        ("Input", 0), ("Input type", ROW), ("condaenv", 1), ("Input position", ROW),
+        ("Panes", 0), ("Dim inactive panes", ROW), ("Focus follows mouse", ROW),
+        ("Terminal font", 2), ("Agent font", ROW), ("Notebook font size", ROW),
+        ("Use thin strokes", ROW), ("Enforce minimum contrast", ROW),
+    ],
+    # One bar cursor, a sidebar in place of tabs and no full-screen programs.
+    "appearance-tabs": [
+        ("Cursor type", ROW), ("Tabs", 0), ("Show tab indicators", ROW),
+        ("Show the tab bar", ROW), ("Tab close button position", ROW),
+        ("Preserve active tab color for new tabs", ROW), ("Use vertical tab layout", ROW),
+        ("Show vertical tabs panel in restored windows", ROW),
+        ("Hide search bar in vertical tab layout", ROW),
+        ("Use latest user prompt as conversation title in tab names", ROW),
+        ("Header toolbar layout", 0), ("Left side:", 1), ("Directory tab colors", ROW),
+        ("Full-screen Apps", 0),
+        ("Use custom padding in alt-screen ⓘ", ROW), ("Uniform padding (px)", ROW),
+    ],
+    # No clickable links, no terminal emulator, no sessions that close or are
+    # shared, and nothing that could start the app at login unsigned.
+    "features-general": [
+        ("Show tooltip on click on links", ROW), ("Start Spiral at login (requires macOS 13+)", ROW),
+        ("Lines scrolled by mouse wheel ⓘ", ROW), ("Make Spiral the default terminal", 0),
+        ("Maximum rows in a block", ROW), ("Enable reopening of closed sessions", ROW),
+        ("Grace period (seconds)", ROW), ("Confirm before closing shared session", ROW),
+        ("Keys", 0), ("Left Option key is Meta", ROW),
+    ],
+    # The blocks are not a text selection and no program has a terminal to
+    # reach the clipboard through; there are no workflows.
+    "features-notifications": [
+        ("Double-click smart selection ⓘ", ROW), ("Copy on select", ROW),
+        ("Clipboard access (OSC 52)", ROW), ("New tab placement", ROW),
+        ("Toast notifications stay visible for", ROW), ("Workflows", 0),
+        ("Show Global Workflows in Command Search (ctrl-r) ⓘ", ROW),
+    ],
+    # No completions, corrections, aliases, suggestions, context menu or
+    # pseudo-terminal behind the command line.
+    "features-terminal-input": [
+        ("Spiral completions", ROW), ("Open completions menu as you type", ROW),
+        ("Native shell completions", ROW), ("Suggest corrected commands", ROW),
+        ("Expand aliases as you type", ROW), ("Right-click:", ROW),
+        ("Show autosuggestion keybinding hint", ROW), ("Show autosuggestion ignore button", ROW),
+        ("Enable '@' context menu in terminal mode", ROW),
+        ("Outline codebase symbols for '@' context menu", ROW), ("Tab key behavior", ROW),
+        ("Preserve input focus on block selection", ROW), ("Enable Mouse Reporting ⓘ", ROW),
+        ("Enable Scroll Reporting", ROW), ("Enable Focus Reporting", ROW),
+    ],
 }
+
+
+# Parts of a page with nothing behind them (#4959, S3): per page, words that
+# one of the part's pieces says, and the whole part goes.
+DROPPED = {
+    "referrals": [
+        "Link", "Copy link", "Get exclusive Spiral goodies when you refer someone*",
+        "Exclusive theme", "Keycaps + stickers", "T-shirt", "Notebook",
+        "Baseball cap", "Hoodie", "Premium Hydro Flask", "Backpack",
+    ],
+    "spiral-agent": [
+        "Active AI", "Next Command", "Prompt Suggestions", "Suggested Code Banners",
+        "Shared Block Title Generation", "Commit & Pull Request Generation",
+        "Autodetect agent prompts in terminal input",
+        "Autodetect terminal commands in agent input",
+        "Enable '#' trigger for AI Command Search",
+        "Include agent-executed commands in history",
+        "Allow auto-approve to bypass command denylist",
+    ],
+    "spiral-agent-attribution": [
+        "Agent Attribution", "Enable agent attribution", 'Show "Use Agent" footer',
+        "Toolbar layout", "alice", "Show conversation history in tools panel",
+        "Agent thinking display", "Orchestration message display",
+        "Preferred layout when opening existing agent conversations", "Experimental",
+        "Computer use in Cloud Agents",
+    ],
+}
+
+
+def drop(content: Element, page: str) -> None:
+    for words in DROPPED.get(page, []):
+        gone = [kid for kid in content.kids
+                if isinstance(kid, Element) and trail_to(kid, words)]
+        if len(gone) != 1:
+            raise SystemExit(f"gen_settings: {page} has {len(gone)} parts saying {words!r}")
+        content.kids.remove(gone[0])
 
 
 def trail_to(element: Element, words: str) -> list[Element] | None:
     """The elements from `element` down to the one that says just `words`."""
-    if [k.strip() for k in element.kids if isinstance(k, str) and k.strip()] == [words]:
+    if [k.strip() for k in element.kids if isinstance(k, str) and k.strip()][:1] == [words]:
         return [element]
     for kid in element.kids:
         if isinstance(kid, Element) and (found := trail_to(kid, words)):
@@ -387,6 +482,9 @@ def trail_to(element: Element, words: str) -> list[Element] | None:
 def remove(root: Element, page: str) -> None:
     for words, around in REMOVED.get(page, []):
         trail = trail_to(root, words)
+        if trail and around is ROW:
+            rows = [at for at, one in enumerate(trail) if one.style.get("padding") == "11px 0"]
+            around = len(trail) - 1 - rows[-1] if rows else len(trail)
         if not trail or len(trail) < around + 2:
             raise SystemExit(f"gen_settings: {page} has no {words!r} to leave out")
         gone = trail[-1 - around]
@@ -405,10 +503,15 @@ def content_of(root: Element, style: dict[str, str]):
 
 def frames() -> list[Path]:
     """The settings frames, without the removed pages and those the app draws
-    by hand: the earlier
-    About page (about.html replaced it) and Keyboard shortcuts, whose rows
-    come from the bindings in force."""
-    by_hand = {"settings-about", "settings-keyboard-shortcuts"}
+    by hand: the earlier About page (about.html replaced it), Keyboard
+    shortcuts, whose rows come from the bindings in force, and the pages that
+    show what is on this computer: rules, MCP servers, profiles, the
+    providers' keys and what leaves the computer."""
+    by_hand = {
+        "settings-about", "settings-keyboard-shortcuts", "settings-knowledge",
+        "settings-mcp-servers", "settings-privacy", "settings-profiles",
+        "settings-spiral-agent-inference",
+    }
     return sorted(p for p in FRAMES.glob("settings-*.html") if p.stem not in by_hand | REMOVED_PAGES)
 
 
@@ -424,6 +527,7 @@ def generate() -> str:
             raise SystemExit(f"gen_settings: {path.name} has no content area")
         name = path.stem.removeprefix("settings-")
         remove(found[0], name)
+        drop(found[0], name)
         nodes = PageWriter(name).children(*found, False, 1)
         body = "".join(f"\n    {node}," for node in nodes)
         out.append(

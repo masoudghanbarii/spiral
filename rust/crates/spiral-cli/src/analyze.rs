@@ -249,6 +249,26 @@ pub(crate) fn analyze_pass(
         };
         if let Err(e) = signatures::validate_proposal(&proposal, factory) {
             counts.rejected += 1;
+            if let (false, Some(path)) = (dry_run, signatures::frozen_path(&proposal, factory)) {
+                let mut blocked =
+                    signatures::proposal_blocked_span(&proposal, path, now, factory_version);
+                blocked
+                    .attrs
+                    .insert("signature".into(), candidate.hash.clone().into());
+                // The same stop of the same signature is one fact, however
+                // many passes meet it.
+                let same = |old: &Span| {
+                    old.kind == blocked.kind
+                        && ["signature", "repo", "path"]
+                            .iter()
+                            .all(|key| old.attrs.get(*key) == blocked.attrs.get(*key))
+                };
+                if !spans.iter().any(same) {
+                    if let Err(e) = store.append(&blocked) {
+                        eprintln!("spiral analyze: could not append proposal_blocked span: {e}");
+                    }
+                }
+            }
             eprintln!(
                 "spiral analyze: rejected proposal for {}: {e}",
                 candidate.hash
@@ -306,11 +326,9 @@ pub(crate) fn analyze_pass(
 
     // The `analysis_run` fact - a dry run appends nothing.
     if !dry_run {
-        if let Err(e) = store.append(&signatures::analysis_run_span(
-            &counts,
-            now,
-            factory_version,
-        )) {
+        let mut ran = signatures::analysis_run_span(&counts, now, factory_version);
+        ran.attrs.insert("repos".into(), target_names.into());
+        if let Err(e) = store.append(&ran) {
             eprintln!("spiral analyze: could not append analysis_run span: {e}");
         }
     }
@@ -515,6 +533,26 @@ mod tests {
             "the improve key settled: {:?}",
             fleet
         );
+    }
+
+    #[test]
+    fn a_proposal_stopped_again_is_recorded_once() {
+        let store = fresh_store("blocked-once");
+        seed_failures(&store);
+        let gh = FakeGitHub::new();
+        let answer = ANSWER.replace("tests/verifier.rs", "factory/invariants.toml");
+        let agent = FakeAgentRunner::new().with_answer("m1", &answer);
+        let factory = factory(Mode::On);
+        for now in ["2026-12-10T12:00:00Z", "2026-12-11T12:00:00Z"] {
+            let counts = analyze_pass(&store, &gh, &agent, &factory, "fac0", now, false);
+            assert_eq!(counts.rejected, 1);
+        }
+        let fleet = store.fleet_spans();
+        let blocked = spiral_core::dashboard::PROPOSAL_BLOCKED;
+        assert_eq!(fleet.iter().filter(|span| span.kind == blocked).count(), 1);
+        let ran = fleet.iter().find(|span| span.kind == ANALYSIS_RUN);
+        let repos = ran.and_then(|span| span.attrs.get("repos"));
+        assert_eq!(repos, Some(&serde_json::json!(["octo/sp"])));
     }
 
     #[test]
