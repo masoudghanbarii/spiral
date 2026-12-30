@@ -62,6 +62,7 @@ fn versions(dir: &Path) -> Result<Vec<Version>, String> {
         dir,
         &[
             "log",
+            "--no-show-signature",
             "--diff-filter=d",
             "--format=%H%x09%ct%x09%s",
             "--",
