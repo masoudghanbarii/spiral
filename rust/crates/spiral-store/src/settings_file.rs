@@ -35,7 +35,11 @@ pub fn update(home: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> io::
     let text = serde_json::to_string_pretty(&fields).map_err(io::Error::from)?;
     // A symlinked settings file stays a link: the rename goes to its target.
     let path = home.join(FILE_NAME);
-    let path = fs::canonicalize(&path).unwrap_or(path);
+    // A link whose target is not there yet has no canonical path: follow
+    // it by hand.
+    let path = fs::canonicalize(&path)
+        .or_else(|_| fs::read_link(&path).map(|target| home.join(target)))
+        .unwrap_or(path);
     let staged = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut file = fs::File::create(&staged)?;
     if let Ok(old) = fs::metadata(&path) {
@@ -86,6 +90,18 @@ mod tests {
         let fields = read(home.path()).unwrap().unwrap();
         assert_eq!(fields.len(), 81, "every write and the unknown key");
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_with_no_target_yet_is_written_through() {
+        let home = home();
+        let target = home.path().join("dotfiles.json");
+        let link = home.path().join(FILE_NAME);
+        std::os::unix::fs::symlink("dotfiles.json", &link).unwrap();
+        update(home.path(), |_| {}).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "{}");
     }
 
     #[cfg(unix)]
