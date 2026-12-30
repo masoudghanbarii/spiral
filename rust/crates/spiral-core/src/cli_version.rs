@@ -59,11 +59,12 @@ fn versions(text: &str) -> impl Iterator<Item = ([u64; 3], String)> + '_ {
         })
 }
 
-/// Whether `resolved` is below `required`; false when either is unreadable.
+/// Whether `resolved` is below `required`; false when either is unreadable,
+/// or when `resolved` is a development build (`0.0.0-...`).
 #[must_use]
 pub fn older(resolved: &str, required: &str) -> bool {
     match (versions(resolved).next(), versions(required).next()) {
-        (Some((have, _)), Some((need, _))) => have < need,
+        (Some((have, _)), Some((need, _))) => have != [0, 0, 0] && have < need,
         _ => false,
     }
 }
@@ -189,13 +190,21 @@ impl Card {
     }
 }
 
-/// The card of the item's latest run, `None` once a later run started.
+/// The card of the item's latest run, `None` once a later run started or
+/// the item was parked for another reason. While it is `Some`, the parked
+/// item may be retried.
 #[must_use]
 pub fn card(spans: &[Span]) -> Option<Card> {
-    let span = spans
-        .iter()
-        .rev()
-        .find(|span| span.kind == UPDATE_KIND || span.kind == "run_started")?;
+    let span = spans.iter().rev().find(|span| {
+        [
+            UPDATE_KIND,
+            "run_started",
+            "parked",
+            "run_denied",
+            "plugin_denied",
+        ]
+        .contains(&span.kind.as_str())
+    })?;
     if span.kind != UPDATE_KIND {
         return None;
     }

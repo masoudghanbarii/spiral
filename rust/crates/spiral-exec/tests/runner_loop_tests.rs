@@ -8854,3 +8854,72 @@ fn a_version_refusal_parks_without_showing_the_providers_words() {
     assert!(said.contains("3.1.0 or newer"), "{said}");
     assert!(!said.contains("SECRETWORDS") && !said.contains("All models failed"));
 }
+
+#[test]
+fn a_cli_park_is_retried_into_a_new_run() {
+    use spiral_core::state::{fold, ItemState};
+    let gh = FakeGitHub::new();
+    let store = store("cli-retry");
+    let mut cfg = config(&["alpha"]);
+    let repo = format!("{}/{}", item().owner, item().repo);
+    cfg.min_cli_versions = BTreeMap::from([(repo, "2.0.0".to_string())]);
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_cli(old_cli());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let spans = store.read_item(&item()).spans;
+    let plan = spiral_core::retry::plan(&spans);
+    assert_eq!(plan.map(|plan| plan.of_run), Ok(7));
+    let ticket = Span::new(
+        span_id("test", "cli-retry"),
+        iso(Some(2000.0)).unwrap_or_default(),
+        Some(item()),
+        None,
+        Stage::Build,
+        spiral_core::retry::RETRY_KIND,
+        "test",
+        "test-factory",
+        Default::default(),
+    );
+    assert!(store.append(&ticket).is_ok());
+    let spans = store.read_item(&item()).spans;
+    assert_eq!(fold(&spans).state, Some(ItemState::Queued));
+
+    // The CLI was updated: the rerun launches.
+    cfg.min_cli_versions.clear();
+    let queue = JobQueue::new();
+    assert_eq!(reconcile_retries(&queue, &gh, &store, &cfg, 2001.0), 1);
+    let (queued, run) = queue.snapshot().remove(0);
+    let mut now = clock(&[2005.0]);
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    let spans = store.read_item(&item()).spans;
+    assert!(spans
+        .iter()
+        .any(|span| span.kind == "run_started" && span.run == Some(run)));
+    assert_eq!(agent.build_calls(), 1);
+    assert_eq!(spiral_core::cli_version::card(&spans), None);
+}

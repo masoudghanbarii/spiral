@@ -34,6 +34,8 @@ fn versions_compare_by_number() {
     assert!(older("1.9.0", "1.10.0"));
     assert!(!older("1.10.0", "1.10.0"));
     assert!(!older("unknown", "1.0.0"));
+    // A development build is never parked.
+    assert!(!older("0.0.0-main-202601010000", "1.0.0"));
 }
 
 #[test]
@@ -83,5 +85,22 @@ fn the_card_parks_the_item_expires_and_leaves_with_the_next_run() -> Tested {
     let mut started = span.clone();
     started.kind = "run_started".into();
     assert_eq!(card(&[span, started]), None);
+    Ok(())
+}
+
+#[test]
+fn another_park_ends_the_card_and_its_retry() -> Tested {
+    let item = ItemRef::parse("o/r#1")?;
+    let need = Need {
+        required: "1.2.0",
+        declared: None,
+        cli: None,
+    };
+    let span = update_span(&item, 1, &need, "2026-01-01T00:00:00Z", "v");
+    let mut parked = span.clone();
+    parked.kind = "parked".into();
+    let spans = [span, parked];
+    assert_eq!(card(&spans), None);
+    assert!(!spiral_core::retry::status(&spans).allowed);
     Ok(())
 }

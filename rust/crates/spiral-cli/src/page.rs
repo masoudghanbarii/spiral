@@ -422,7 +422,7 @@ const retryBusy=new Set();
 function retryCell(it){const r=it.retry||{};
  if(retryBusy.has(it.item))return pill('warn','retrying…');
  if(r.pending)return pill('warn','restarting…');
- if(it.state!=='failed')return '<span class="dim">-</span>';
+ if(it.state!=='failed'&&!(it.state==='parked'&&it.cli_update))return '<span class="dim">-</span>';
  return '<button type="button" class="rbtn" data-item="'+esc(it.item)+'"'+
  (r.allowed===false?' disabled':'')+
  ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run')+
