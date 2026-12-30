@@ -137,6 +137,9 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "settings-shortcuts" => open(cx, settings::TabPreview(SettingsTab::Shortcuts)),
         "settings-connect-github" => open(cx, settings::SheetPreview),
         "factory-busy" => open(cx, factory::BusyPreview),
+        // The page is gone (#4959, B3), but the frozen scripts/ci.sh still names
+        // it, so the name draws the Account tab until the owner drops it there.
+        "settings-billing-and-usage" => open(cx, settings::TabPreview(SettingsTab::Account)),
         _ => {
             if subject == "settings-about" {
                 return open(cx, settings::TabPreview(SettingsTab::About));

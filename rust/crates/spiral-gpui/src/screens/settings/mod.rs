@@ -113,12 +113,10 @@ enum Ink {
 #[derive(Clone, Copy)]
 enum Layout {
     Stack,
-    /// Centered in the page.
     /// A setting and its control, over a rule.
     SettingRow,
     /// A count and what it earns, over a rule.
     Tally,
-    /// Over a rule.
     Split,
     SplitCentered,
     Flow(f32),
