@@ -27,6 +27,7 @@ use super::{Hands, How, Trouble, Work};
 use crate::connect::http::{Request, Response};
 use crate::connect::Connector;
 use crate::harness;
+use crate::mcp::Delivery;
 
 /// How long one agent may work on one step.
 const LONGEST: Duration = Duration::from_secs(2 * 3600);
@@ -441,6 +442,15 @@ impl Desk<'_> {
             .agent(word, project, &harness::installed())
             .map_err(Trouble::for_good)?;
         let key = harness::key_of(self.hands.connector.vault(), &name).map_err(Trouble::failed)?;
+        let mcp = match may {
+            May::Write if !agent.mcp.is_empty() => {
+                let all = crate::mcp::servers(home).map_err(Trouble::for_good)?;
+                let vault = self.hands.connector.vault();
+                let given = Delivery::new(&agent.mcp, &all, vault);
+                Some(given.map_err(Trouble::for_good)?)
+            }
+            _ => None,
+        };
         let mut log = self.log()?;
         let prompt = format!("{}\n\n{prompt}", harness::host_note());
         let said = harness::run(harness::Job {
@@ -450,6 +460,7 @@ impl Desk<'_> {
             prompt: &prompt,
             session: None,
             key: key.as_deref(),
+            mcp: mcp.as_ref(),
             limit: LONGEST,
             log: &mut log,
             stop: self.work.stop,
@@ -533,6 +544,10 @@ impl Desk<'_> {
             ("summary", said.text.trim().to_string()),
         ] {
             out.values.insert(key.into(), value);
+        }
+        // The names alone; the run's trace keeps what a step put out.
+        if !said.mcp.is_empty() {
+            out.values.insert("mcp".into(), said.mcp.join(","));
         }
         Ok(out)
     }

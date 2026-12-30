@@ -45,7 +45,7 @@ fn attr_str(attrs: &serde_json::Map<String, Value>, key: &str) -> Option<String>
 
 /// A span-attrs' step label, when the attrs name one: its
 /// `failed_step`, then its `step`, then its `action`.
-fn step_of_attrs(attrs: &serde_json::Map<String, Value>) -> Option<String> {
+pub(crate) fn step_of_attrs(attrs: &serde_json::Map<String, Value>) -> Option<String> {
     attr_str(attrs, FAILED_STEP_ATTR)
         .or_else(|| attr_str(attrs, "step"))
         .or_else(|| attr_str(attrs, "action"))

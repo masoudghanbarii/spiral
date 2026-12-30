@@ -144,6 +144,7 @@ impl Desk<'_> {
             prompt: "",
             session: None,
             key: None,
+            mcp: None,
             limit: self.long(Duration::from_secs(minutes * 60)),
             log: &mut log,
             stop: self.work.stop,

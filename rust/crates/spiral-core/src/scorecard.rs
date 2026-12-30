@@ -262,6 +262,11 @@ pub struct Scorecard {
     /// The agent's last words on such a run, redacted and capped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,
+    /// The line that says why the newest failed action failed (issue
+    /// #4988), for a `real_failure`. It quotes the run's output, so it is
+    /// shown only to who may read the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_cause: Option<String>,
     /// Which step of the run failed (issue #212), for a `real_failure`:
     /// the finish's own `failed_step` attribute first, then the newest
     /// failed action's step, then the gate that stopped it
@@ -567,6 +572,7 @@ fn score_run(
         failure_reason: None,
         reason_class: None,
         last_reply: None,
+        failure_cause: None,
         failed_step: None,
         runner: None,
         owner: None,
@@ -951,6 +957,7 @@ fn score_run(
     };
     if card.outcome == Outcome::Failed {
         card.failed_step = crate::failed_step::failed_step(&run_spans);
+        card.failure_cause = crate::failure_cause::failure_cause(&run_spans);
     }
     if parked
         || matches!(

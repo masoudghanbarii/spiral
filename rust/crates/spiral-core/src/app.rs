@@ -1159,6 +1159,11 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         .reason_class
         .map(|class| format!(" · reason {}", class.as_str().replace('_', " ")))
         .unwrap_or_default();
+    let cause = card
+        .failure_cause
+        .as_deref()
+        .map(|words| format!("\ncause: {words}"))
+        .unwrap_or_default();
     let reply = card
         .last_reply
         .as_deref()
@@ -1194,7 +1199,7 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         });
     }
     format!(
-        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}{reason}{reply}",
+        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}{reason}{cause}{reply}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
         plural::count_phrase(card.ci_runs, "CI run", "CI runs"),
@@ -9657,6 +9662,7 @@ mod tests {
     fn fv_card(item: &str, factory: &str, finished_ts: &str, shipped: bool) -> Scorecard {
         Scorecard {
             last_reply: None,
+            failure_cause: None,
             reason_class: None,
             item: Some(item.parse().expect("a valid item ref")),
             run: 1,

@@ -3426,8 +3426,8 @@ pub fn scorecards_payload(home: &str) -> Value {
     scorecards_payload_for(home, None)
 }
 
-/// [`scorecards_payload`] for one caller. `last_reply` quotes a run's
-/// transcript, so a card keeps it only for a credential that may read that
+/// [`scorecards_payload`] for one caller. `last_reply` and `failure_cause`
+/// quote a run, so a card keeps them only for a credential that may read that
 /// item's runs.
 fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) -> Value {
     let home = if home.is_empty() {
@@ -3495,6 +3495,7 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
             });
             if !reads_run {
                 card.last_reply = None;
+                card.failure_cause = None;
             }
             serde_json::to_value(&card).unwrap_or_default()
         })
@@ -5893,6 +5894,7 @@ fn api_item_failure_log(options: &Options, item_text: &str, query: &str) -> Vec<
             "last_reply": stopped.as_ref().and_then(|card| card.last_reply.as_deref()),
             "failure_reason": view.failure_reason,
             "failed_step": view.failed_step,
+            "failure_cause": stopped.as_ref().and_then(|card| card.failure_cause.as_deref()),
             "failure_log": name,
             "log_slices": slices,
             "truncated": truncated,

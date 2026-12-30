@@ -1686,6 +1686,7 @@ fn factory_state(view: FactoryView) -> AppState {
 fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
     Scorecard {
         last_reply: None,
+        failure_cause: None,
         reason_class: None,
         item: Some(item(item_ref)),
         run: 1,
