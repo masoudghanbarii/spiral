@@ -6536,7 +6536,7 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
     }
     let mut options = make_options(None, None);
     options.home = home.clone();
-    let httpd = AgentDashboard::new("127.0.0.1", 0, options).map_err(|e| e.to_string())?;
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).map_err(|e| format!("{e:?}"))?;
     let port = httpd.listener.local_addr()?.port();
     std::thread::spawn(move || httpd.serve_forever());
 
