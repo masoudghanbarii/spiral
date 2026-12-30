@@ -5405,7 +5405,7 @@ fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> 
     if ended || runs.last() != Some(&run) {
         return answer(true, Vec::new());
     }
-    match unfinished_tool_calls(options, store.home(), run, item.issue) {
+    match unfinished_tool_calls(options, store.home(), &item, run) {
         Ok(calls) => answer(false, calls),
         Err(e) => json(
             502,
@@ -5419,26 +5419,25 @@ fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> 
 fn unfinished_tool_calls(
     options: &Options,
     home: &std::path::Path,
+    item: &ItemRef,
     run: u64,
-    issue: u64,
 ) -> Result<Vec<spiral_core::run_activity::UnfinishedCall>, String> {
-    // Where a run log is written live: the daemon's runs directory and
-    // `spiral run`'s own. The store's mirror is the last resort.
+    // Where a run log may be: the daemon's runs directory, `spiral run`'s
+    // own and the store's mirror.
     let daemon = Some(options.daemon_dir.clone())
         .filter(|dir| !dir.is_empty())
         .or_else(|| find_daemon_home(options))
         .map(|dir| PathBuf::from(dir).join(run_logs::RUNS));
-    let live = [
+    let dirs: Vec<PathBuf> = [
         Some(PathBuf::from(&options.logs_dir)).filter(|dir| !dir.as_os_str().is_empty()),
         daemon,
         Some(home.join("runs")),
         Some(home.join(run_logs::RUNS)),
-    ];
-    let Some(log) = live
-        .iter()
-        .flatten()
-        .find_map(|dir| run_logs::newest_run_log(dir, run, issue))
-    else {
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let Some(log) = run_logs::newest_run_log(&dirs, run, item.issue) else {
         return Ok(Vec::new());
     };
     let window = run_logs::anchored_tail(&log, None, READ_TAIL_BYTES)
@@ -5452,7 +5451,7 @@ fn unfinished_tool_calls(
     let info = agent.transcript_get(&base)?;
     let messages = agent.transcript_get(&format!("{base}/message?order=desc&limit=10"))?;
     Ok(spiral_core::run_activity::unfinished_calls(
-        &info, &messages,
+        item, &info, &messages,
     ))
 }
 

@@ -65,7 +65,7 @@ fn fixture(tag: &str) -> (PathBuf, TraceStore) {
         && std::fs::write(home.join("messages.json"), messages.to_string()).is_ok()
         && std::fs::write(
             home.join("session.json"),
-            r#"{"data":{"title":"agent widget"}}"#,
+            r#"{"data":{"title":"agent octo/widget #5310"}}"#,
         )
         .is_ok()
         && std::fs::write(&agent, script).is_ok()
@@ -161,7 +161,7 @@ fn a_mid_run_join_gets_the_unfinished_call_and_a_rejoin_gets_it_once() {
         joined["calls"],
         serde_json::json!([{"call_id": "live", "tool": "shell", "status": "running",
             "arguments": "{\"command\":\"cargo test [REDACTED]\"}",
-            "message_id": "msg_1", "title": "agent widget"}])
+            "message_id": "msg_1", "title": "agent octo/widget #5310"}])
     );
     assert_eq!(activity(port), joined, "a rejoin replays, never appends");
 
@@ -169,6 +169,32 @@ fn a_mid_run_join_gets_the_unfinished_call_and_a_rejoin_gets_it_once() {
     let after = activity(port);
     assert_eq!(after["ended"], true);
     assert_eq!(after["calls"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn another_repos_session_under_the_same_run_and_issue_shows_nothing() {
+    let (home, _store) = fixture("wrong-repo");
+    let title = r#"{"data":{"title":"agent octo/other #5310"}}"#;
+    assert!(std::fs::write(home.join("session.json"), title).is_ok());
+    let answer = activity(start_server(&home.to_string_lossy()));
+    assert_eq!(answer["calls"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn the_newest_log_wins_over_the_first_directory_that_has_one() {
+    let (home, _store) = fixture("newest");
+    // An older match in a directory looked at earlier, naming no session.
+    let stale = home.join("logs/runs/20261229T100000Z-run3-widget-i5310.log");
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+    let written = std::fs::create_dir_all(home.join("logs/runs")).is_ok()
+        && std::fs::File::create(&stale)
+            .and_then(|file| file.set_modified(old))
+            .is_ok();
+    assert!(written, "the stale log writes");
+    let answer = activity(start_server(&home.to_string_lossy()));
+    assert_eq!(answer["calls"][0]["call_id"], "live", "{answer}");
     let _ = std::fs::remove_dir_all(&home);
 }
 

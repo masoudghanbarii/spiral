@@ -445,7 +445,7 @@ async function loadTimeline(){const item=timelineItem;if(!item)return;
 let activityTimer=null;
 let activityFetch=0;
 function activityRow(c){const missing=c.context_missing?' · no '+c.context_missing.join(', '):'';
- return '<div><b>'+esc(c.tool)+'</b> <span class="dim">'+esc(c.status+' · '+(c.title||'')+' · '+c.message_id+missing)+
+ return '<div><b>'+esc(c.tool)+'</b> <span class="dim">'+esc(c.status+' · '+c.title+' · '+c.message_id+missing)+
   '</span><pre style="margin:2px 0;white-space:pre-wrap">'+esc(c.arguments)+'</pre></div>';}
 async function loadActivity(){const item=timelineItem;if(!item)return;const mine=++activityFetch;
  const box=document.getElementById('timelineCalls');let ended=false;

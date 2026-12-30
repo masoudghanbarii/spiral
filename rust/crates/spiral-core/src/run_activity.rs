@@ -10,7 +10,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::redact::redact;
+use crate::redact::{redact, redact_json};
+use crate::span::ItemRef;
 
 /// One tool call that has started and not ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -22,8 +23,8 @@ pub struct UnfinishedCall {
     /// The arguments so far, redacted: JSON, or the raw text still arriving.
     pub arguments: String,
     pub message_id: String,
-    /// The session's title; `None` is named in `context_missing`.
-    pub title: Option<String>,
+    /// The session's title, which names the work item.
+    pub title: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub context_missing: Vec<&'static str>,
 }
@@ -42,15 +43,19 @@ pub fn session_id<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> Option
 
 /// The unfinished calls in a session's messages (`GET
 /// /api/session/{id}/message`, newest first), oldest first. `session` is
-/// `GET /api/session/{id}`. A session that has gone idle has none.
-pub fn unfinished_calls(session: &Value, messages: &Value) -> Vec<UnfinishedCall> {
+/// `GET /api/session/{id}`. A session that has gone idle has none, and so has
+/// one not titled as the builder titles `item`'s: run and issue numbers
+/// repeat across repos, so a log's name does not prove whose session it is.
+pub fn unfinished_calls(item: &ItemRef, session: &Value, messages: &Value) -> Vec<UnfinishedCall> {
     let session = &session["data"];
     let time = |key: &str| session["time"][key].as_u64();
     if matches!((time("idle"), time("busy")), (Some(idle), Some(busy)) if idle >= busy) {
         return Vec::new();
     }
-    let title = session["title"].as_str().filter(|title| !title.is_empty());
-    let title = title.map(redact);
+    let title = format!("agent {}/{} #{}", item.owner, item.repo, item.issue);
+    if session["title"] != title.as_str() {
+        return Vec::new();
+    }
     let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
     let mut calls = Vec::new();
     for message in list(&messages["data"]).iter().rev() {
@@ -63,15 +68,18 @@ pub fn unfinished_calls(session: &Value, messages: &Value) -> Vec<UnfinishedCall
             }
             let arguments = match &state["input"] {
                 Value::Null => String::new(),
-                Value::String(raw) => redact(raw),
-                input => redact(&input.to_string()),
+                // Still arriving, so not JSON yet: an escape would glue its
+                // letter to a secret and hide it.
+                Value::String(raw) => redact(
+                    &raw.replace("\\n", " ")
+                        .replace("\\r", " ")
+                        .replace("\\t", " "),
+                ),
+                input => redact_json(input).to_string(),
             };
             let mut context_missing = Vec::new();
             if message_id.is_empty() {
                 context_missing.push("message_id");
-            }
-            if title.is_none() {
-                context_missing.push("title");
             }
             calls.push(UnfinishedCall {
                 call_id: part["id"].as_str().unwrap_or_default().to_string(),
@@ -108,10 +116,21 @@ mod tests {
         ]})
     }
 
+    fn item() -> ItemRef {
+        ItemRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            issue: 1,
+        }
+    }
+
+    fn session(time: Value) -> Value {
+        json!({"data": {"title": "agent o/r #1", "time": time}})
+    }
+
     #[test]
     fn only_unfinished_calls_with_their_arguments_oldest_first() {
-        let session = json!({"data": {"title": "agent o/r #1", "time": {"busy": 2}}});
-        let calls = unfinished_calls(&session, &messages());
+        let calls = unfinished_calls(&item(), &session(json!({"busy": 2})), &messages());
         let seen: Vec<_> = calls
             .iter()
             .map(|c| (c.call_id.as_str(), c.arguments.as_str()))
@@ -129,11 +148,38 @@ mod tests {
 
     #[test]
     fn missing_context_is_named_and_an_idle_session_has_no_calls() {
-        let untitled = json!({"data": {}});
-        let calls = unfinished_calls(&untitled, &messages());
-        assert_eq!(calls[0].context_missing, ["title"]);
-        let idle = json!({"data": {"time": {"busy": 2, "idle": 3}}});
-        assert!(unfinished_calls(&idle, &messages()).is_empty());
+        let unnamed = json!({"data": [{"content": messages()["data"][1]["content"]}]});
+        let calls = unfinished_calls(&item(), &session(json!({})), &unnamed);
+        assert_eq!(calls[0].context_missing, ["message_id"]);
+        let idle = session(json!({"busy": 2, "idle": 3}));
+        assert!(unfinished_calls(&item(), &idle, &messages()).is_empty());
+    }
+
+    #[test]
+    fn a_session_of_another_repo_or_of_none_has_no_calls() {
+        for title in [
+            json!("agent o/other #1"),
+            json!("agent o/r #12"),
+            Value::Null,
+        ] {
+            let session = json!({"data": {"title": title}});
+            assert!(unfinished_calls(&item(), &session, &messages()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_secret_behind_an_escape_is_redacted() {
+        let secret = "sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6";
+        for input in [
+            json!({"command": format!("a\n{secret}\t{secret}")}),
+            json!(format!(r#"{{"command": "a\n{secret}\r{secret}\t{secret}"#)),
+        ] {
+            let messages = json!({"data": [{"id": "m", "content": [{"type": "tool",
+                "state": {"status": "running", "input": input}}]}]});
+            let calls = unfinished_calls(&item(), &session(json!({})), &messages);
+            assert!(!calls[0].arguments.contains("Q1w2E3r4"), "{calls:?}");
+            assert!(calls[0].arguments.contains("[REDACTED]"), "{calls:?}");
+        }
     }
 
     #[test]
