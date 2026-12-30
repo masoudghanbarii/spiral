@@ -755,9 +755,15 @@ mod tests {
         let mut writer = pipeline.acquire("s", None).expect_writer().remove(0);
         pipeline.publish(KIND_SPAN, serde_json::json!({}), false);
         writer.drain(&mut Harness::new()).expect("drain");
-        let started = std::time::Instant::now();
-        pipeline.wait(writer.delivered(), Duration::from_millis(100));
-        assert!(started.elapsed() >= Duration::from_millis(100));
+        let (woke, parked) = std::sync::mpsc::channel();
+        let waiter = pipeline.clone();
+        let seen = writer.delivered();
+        std::thread::spawn(move || {
+            waiter.wait(seen, Duration::from_secs(5));
+            let _ = woke.send(());
+        });
+        assert!(parked.recv_timeout(Duration::from_millis(100)).is_err());
+        pipeline.close();
     }
 
     /// (a) Throughput: 1000 events with no boundaries go out in one
