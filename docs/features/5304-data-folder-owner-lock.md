@@ -1,6 +1,6 @@
 ---
 issue: 5304
-pr: 5304
+pr: 5332
 area: runs
 status: shipped
 date: 2026-12-30
