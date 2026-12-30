@@ -12,7 +12,7 @@ use spiral_core::serde_json::{self, Value};
 use spiral_core::span::ItemRef;
 
 /// New files shown beside the tracked changes.
-const MAX_NEW_FILES: usize = 50;
+pub const MAX_NEW_FILES: usize = 50;
 
 /// Where a repository declares its frozen paths.
 const DEFINITION: &str = "factory/factory.toml";
@@ -70,7 +70,7 @@ fn pulled_change(
         .transpose()
 }
 
-fn text(mut command: Command) -> Result<String, String> {
+pub(crate) fn text(mut command: Command) -> Result<String, String> {
     let output = run(&mut command)?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
@@ -88,7 +88,7 @@ fn run(command: &mut Command) -> Result<Output, String> {
     spiral_exec::branch_status::output_within(command, LIMIT)
 }
 
-fn git(dir: &Path, args: &[&str]) -> Command {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -115,25 +115,54 @@ fn worktree_change(dir: &Path) -> Result<Change, String> {
     })
     .unwrap_or_else(|_| "origin/main".to_string());
     let base = text(git(dir, &["merge-base", "HEAD", &default]))?;
+    let mut change = since(dir, base.trim())?.0;
+    change.latest = latest_written(dir, &change);
+    Ok(change)
+}
+
+/// What `dir`'s checkout holds that is not committed, staged or not, and new
+/// files too; and how many new files are past the ones shown.
+pub fn local_change(dir: &Path) -> Result<(Change, usize), String> {
+    let root = root(dir)?;
+    // Before the first commit, everything is compared with the empty tree.
+    let base = match text(git(&root, &["rev-parse", "--verify", "-q", "HEAD"])) {
+        Ok(_) => "HEAD".to_string(),
+        Err(_) => text(git(&root, &["hash-object", "-t", "tree", "/dev/null"]))?,
+    };
+    since(&root, base.trim())
+}
+
+/// The top of the checkout `dir` is in.
+pub fn root(dir: &Path) -> Result<std::path::PathBuf, String> {
+    let top = text(git(dir, &["rev-parse", "--show-toplevel"]))?;
+    Ok(top.trim_end_matches('\n').into())
+}
+
+/// The new files git does not ignore, from the top of the checkout.
+pub fn new_files(root: &Path) -> Result<Vec<String>, String> {
+    let new = text(git(root, &["ls-files", "--others", "--exclude-standard"]))?;
+    Ok(new.lines().map(str::to_string).collect())
+}
+
+fn since(dir: &Path, base: &str) -> Result<(Change, usize), String> {
     // The base's definition: a run cannot unfreeze a path it edits.
-    let definition = format!("{}:{DEFINITION}", base.trim());
+    let definition = format!("{base}:{DEFINITION}");
     let frozen = text(git(dir, &["show", &definition]))
         .map(|definition| frozen_paths(&definition))
         .unwrap_or_default();
     let mut args = PLAIN.to_vec();
-    args.push(base.trim());
+    args.push(base);
     let mut diff = text(git(dir, &args))?;
-    let new = text(git(dir, &["ls-files", "--others", "--exclude-standard"]))?;
-    for path in new.lines().take(MAX_NEW_FILES) {
+    let new = new_files(dir)?;
+    for path in new.iter().take(MAX_NEW_FILES) {
         let mut args = PLAIN.to_vec();
         args.extend(["--no-index", "--", "/dev/null", path]);
         // Exit code 1 only says that the two differ.
         diff.push_str(&String::from_utf8_lossy(&run(&mut git(dir, &args))?.stdout));
     }
     // The branch is the live read's to tell (`Reading::branch`).
-    let mut change = Change::guarded(None, None, &diff, Some(frozen));
-    change.latest = latest_written(dir, &change);
-    Ok(change)
+    let change = Change::guarded(None, None, &diff, Some(frozen));
+    Ok((change, new.len().saturating_sub(MAX_NEW_FILES)))
 }
 
 /// The card of the file written last; a deleted file has no time.
