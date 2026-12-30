@@ -257,3 +257,119 @@ fn short_claim_transactions_see_each_others_writes() {
         Some(300.0)
     );
 }
+
+fn asides(home: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(home.join("hooks"))? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("hooks.json.corrupt-") {
+            all.push(std::fs::read(entry.path())?);
+        }
+    }
+    Ok(all)
+}
+
+#[test]
+fn a_corrupt_ledger_is_moved_aside_before_a_write() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = HookStore::open(home.path())?;
+    let path = home.path().join("hooks/hooks.json");
+    std::fs::write(&path, b"{ broken \xff")?;
+    // A look alone leaves the file where it is.
+    assert_eq!(store.read(), HookLedger::new());
+    assert_eq!(std::fs::read(&path)?, b"{ broken \xff");
+    store.with_ledger(|_| ())?;
+    assert_eq!(asides(home.path())?, [b"{ broken \xff".to_vec()]);
+    assert_eq!(load_hook_ledger(home.path()), HookLedger::new());
+    Ok(())
+}
+
+#[test]
+fn an_empty_ledger_file_is_not_corrupt() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = HookStore::open(home.path())?;
+    std::fs::write(home.path().join("hooks/hooks.json"), b"")?;
+    store.with_ledger(|_| ())?;
+    assert!(asides(home.path())?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_ledger_that_cannot_be_read_refuses_the_write() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = HookStore::open(home.path())?;
+    let path = home.path().join("hooks/hooks.json");
+    let newer = br#"{"schema":99,"hooks":[]}"#;
+    std::fs::write(&path, newer)?;
+    assert!(store.with_ledger(|_| ()).is_err());
+    assert!(!store.record_delivery("acme/repo", 1.0));
+    assert_eq!(std::fs::read(&path)?, newer);
+    // Too large.
+    std::fs::File::create(&path)?.set_len((16 << 20) + 1)?;
+    assert!(store.with_ledger(|_| ()).is_err());
+    assert_eq!(std::fs::metadata(&path)?.len(), (16 << 20) + 1);
+    // A read that fails: a folder stands where the file should.
+    std::fs::remove_file(&path)?;
+    std::fs::create_dir(&path)?;
+    assert!(store.with_ledger(|_| ()).is_err());
+    assert!(path.is_dir());
+    assert!(asides(home.path())?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn only_the_newest_corrupt_copies_stay() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = HookStore::open(home.path())?;
+    for count in 0..8 {
+        std::fs::write(
+            home.path().join("hooks/hooks.json"),
+            format!("broken {count}"),
+        )?;
+        store.with_ledger(|_| ())?;
+    }
+    assert_eq!(asides(home.path())?.len(), 5);
+    Ok(())
+}
+
+#[test]
+fn writers_of_separate_stores_take_turns_over_a_corrupt_ledger() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let first = HookStore::open(home.path())?;
+    let second = HookStore::open(home.path())?;
+    std::fs::write(home.path().join("hooks/hooks.json"), b"broken")?;
+    let (entered, inside) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let other = scope.spawn(move || {
+            // The first writer is between its read and its save.
+            inside.recv().map_err(std::io::Error::other)?;
+            let out = second.with_ledger(|_| ());
+            let _ = done.send(());
+            out
+        });
+        first.with_ledger(|_| {
+            let _ = entered.send(());
+            let waited = finished.recv_timeout(std::time::Duration::from_millis(300));
+            assert!(waited.is_err(), "the second writer did not wait");
+        })?;
+        other
+            .join()
+            .map_err(|_| std::io::Error::other("fell over"))?
+    })?;
+    assert_eq!(asides(home.path())?, [b"broken".to_vec()]);
+    Ok(())
+}
+
+#[test]
+fn equal_corrupt_ledgers_of_one_second_are_both_kept() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = HookStore::open(home.path())?;
+    for _ in 0..2 {
+        std::fs::write(home.path().join("hooks/hooks.json"), b"broken")?;
+        store.with_ledger(|_| ())?;
+    }
+    assert_eq!(asides(home.path())?.len(), 2);
+    Ok(())
+}

@@ -543,7 +543,7 @@ impl Connector {
         let (_, auth) = known(id)?;
         let host = connection.host.as_deref();
         let app = self.app(id, host).unwrap_or_default();
-        let answer = self.post(
+        let answer = self.form_post(
             &auth.at(&auth.token, host),
             &[
                 ("client_id", &app),
@@ -552,20 +552,23 @@ impl Connector {
                 ("redirect_uri", &back()),
             ],
         );
-        let found = answer.and_then(|answer| match self.key_in(auth, &answer, id) {
-            Ok(found) => Ok(Some(found)),
-            Err(_) if refused(&answer) => Ok(None),
-            Err(why) => Err(why),
+        let found = renewed(answer).and_then(|answer| {
+            let found = self.key_in(auth, &answer, id);
+            found.map_err(|_| Failed::Malformed)
         });
+        self.log_refresh(id, found.as_ref().err().copied());
         let (mut next, until) = match found {
-            Ok(Some(found)) => found,
-            Ok(None) => {
+            Ok(found) => found,
+            Err(Failed::Rejected) => {
                 self.mark(id, false)?;
                 return Err(gone());
             }
             // Trouble at the service: the key still works for a while.
             Err(_) if connection.until.is_some_and(|until| until > now()) => return Ok(key),
-            Err(why) => return Err(why),
+            Err(why) => {
+                let why = why.word();
+                return Err(format!("The key of `{id}` was not renewed: {why}."));
+            }
         };
         next.refresh = next.refresh.or(key.refresh);
         self.vault.set(id, &next)?;
@@ -576,6 +579,19 @@ impl Connector {
         })
         .map_err(|error| error.to_string())?;
         Ok(next)
+    }
+
+    /// Write down how a key renewal ended. A log that does not take it does
+    /// not stop the renewal: its key is spent already.
+    fn log_refresh(&self, id: &str, failed: Option<Failed>) {
+        let one = connections::Refresh {
+            at: now(),
+            id: id.into(),
+            failed: failed.map(|why| why.word().into()),
+        };
+        if let Err(error) = connections::log_refresh(&self.home, &one) {
+            eprintln!("spiral: the key renewal of `{id}` was not logged: {error}");
+        }
     }
 
     /// Ask a connected service something. The address is the part behind its
@@ -645,9 +661,9 @@ impl Connector {
         self.http.send(&request)
     }
 
-    fn post(&self, url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
+    fn form_post(&self, url: &str, fields: &[(&str, &str)]) -> Result<Response, String> {
         let form_type = "application/x-www-form-urlencoded";
-        let answer = self.http.send(&Request {
+        self.http.send(&Request {
             method: "POST",
             url: url.into(),
             headers: vec![
@@ -655,7 +671,11 @@ impl Connector {
                 ("Content-Type".into(), form_type.into()),
             ],
             body: Some(form(fields)),
-        })?;
+        })
+    }
+
+    fn post(&self, url: &str, fields: &[(&str, &str)]) -> Result<Value, String> {
+        let answer = self.form_post(url, fields)?;
         match answer.status >= 500 || answer.status == 429 {
             true => Err("The service has a problem. Try again later.".into()),
             false => Ok(answer.json()),
@@ -705,6 +725,50 @@ fn refused(answer: &Value) -> bool {
     answer["error"]
         .as_str()
         .is_some_and(|why| !busy.contains(&why))
+}
+
+/// Why a key renewal failed. A closed set: nothing a service or `curl` wrote
+/// is kept with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failed {
+    Network,
+    Timeout,
+    Rejected,
+    Unavailable,
+    Malformed,
+    Unknown,
+}
+
+impl Failed {
+    fn word(self) -> &'static str {
+        match self {
+            Failed::Network => "network unreachable",
+            Failed::Timeout => "timeout",
+            Failed::Rejected => "rejected credential",
+            Failed::Unavailable => "service unavailable",
+            Failed::Malformed => "malformed response",
+            Failed::Unknown => "unknown",
+        }
+    }
+}
+
+/// The body of an answer that may hold the next key, or why it holds none.
+fn renewed(answer: Result<Response, String>) -> Result<Value, Failed> {
+    let answer = answer.map_err(|why| match why.as_str() {
+        http::UNREACHABLE | http::UNSAFE => Failed::Network,
+        http::SLOW => Failed::Timeout,
+        http::UNREADABLE => Failed::Malformed,
+        _ => Failed::Unknown,
+    })?;
+    if answer.status >= 500 || answer.status == 429 {
+        return Err(Failed::Unavailable);
+    }
+    let body = answer.json();
+    match body["error"].is_string() {
+        true if refused(&body) => Err(Failed::Rejected),
+        true => Err(Failed::Unavailable),
+        false => Ok(body),
+    }
 }
 
 /// Why a sign-in did not work, in a person's words. The service's own words

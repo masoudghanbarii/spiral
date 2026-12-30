@@ -246,6 +246,12 @@ impl Default for Grace {
 pub const GRACE_EXPIRED_REASON: &str =
     "grace period expired while waiting for dependent check registration.";
 
+/// The reason when the window closes with no check reported and none
+/// expected (issue #5244): there is no CI to wait for, and nothing was
+/// verified. It rides the `ci_absent` span.
+pub const NO_CHECKS_REASON: &str =
+    "no CI check was reported or expected within the grace window; nothing was verified.";
+
 /// The verdict one poll step returns (issue #233): what the daemon's
 /// CI-wait state does next. `ready` merges, `failed` and `expired` mark
 /// the run failed with their reason, the remaining three keep polling.
@@ -294,7 +300,8 @@ pub enum Verdict {
     Expired {
         /// The expected checks that never registered.
         missing: Vec<String>,
-        /// Always [`GRACE_EXPIRED_REASON`]; the names travel in `missing`.
+        /// [`GRACE_EXPIRED_REASON`], the names travelling in `missing`, or
+        /// [`NO_CHECKS_REASON`] when `missing` is empty.
         reason: String,
     },
 }
@@ -402,13 +409,23 @@ fn absent_step(grace: &Grace, carried_s: u64, interval_s: u64, missing: Vec<Stri
     let elapsed = carried_s.saturating_add(interval_s);
     if elapsed >= grace.budget_s {
         return Verdict::Expired {
+            reason: expiry(&missing).1.to_string(),
             missing,
-            reason: GRACE_EXPIRED_REASON.to_string(),
         };
     }
     Verdict::InGrace {
         missing,
         grace_elapsed_s: elapsed,
+    }
+}
+
+/// The span kind and reason of an expiry: nothing missing means no check
+/// was ever there to wait for (issue #5244).
+fn expiry(missing: &[String]) -> (&'static str, &'static str) {
+    if missing.is_empty() {
+        ("ci_absent", NO_CHECKS_REASON)
+    } else {
+        ("ci_grace_expired", GRACE_EXPIRED_REASON)
     }
 }
 
@@ -502,6 +519,8 @@ pub fn poll_span(
 /// `ci_grace_expired` - the failed run's record (issue #233 handoff 3):
 /// the window closed while the dependent check never registered, the
 /// names in `missing` and the [`GRACE_EXPIRED_REASON`] text in `reason`.
+/// With nothing missing the record is `ci_absent` and its reason
+/// [`NO_CHECKS_REASON`] (issue #5244).
 pub fn expired_span(
     item: Option<ItemRef>,
     run: Option<u64>,
@@ -509,9 +528,10 @@ pub fn expired_span(
     factory_version: &str,
     missing: &[String],
 ) -> Span {
+    let (kind, reason) = expiry(missing);
     let raw = match item {
-        Some(ref item) => format!("{item}|ci_grace_expired|{ts}"),
-        None => format!("ci_grace_expired|{ts}"),
+        Some(ref item) => format!("{item}|{kind}|{ts}"),
+        None => format!("{kind}|{ts}"),
     };
     Span::new(
         span_id("spiral", &raw),
@@ -519,13 +539,10 @@ pub fn expired_span(
         item,
         run,
         Stage::Verify,
-        "ci_grace_expired",
+        kind,
         "spiral",
         factory_version,
-        attrs(&[
-            ("reason", json!(GRACE_EXPIRED_REASON)),
-            ("missing", json!(missing)),
-        ]),
+        attrs(&[("reason", json!(reason)), ("missing", json!(missing))]),
     )
 }
 
@@ -827,6 +844,19 @@ mod tests {
         assert_eq!(span.kind, "ci_grace_expired");
         assert_eq!(span.attrs.get("reason"), Some(&json!(GRACE_EXPIRED_REASON)));
         assert_eq!(span.attrs.get("missing"), Some(&json!(["ci/verify"])));
+    }
+
+    #[test]
+    fn an_empty_rollup_expires_as_no_ci_and_never_as_ready() {
+        let rolled = poll(&[], &[]);
+        let first = evaluate(&Grace::new(60), 0, 30, &rolled);
+        assert_eq!(first.name(), "in_grace");
+        let last = evaluate(&Grace::new(60), 30, 30, &rolled);
+        assert!(last.is_failed());
+        assert_eq!(last.reason(), Some(NO_CHECKS_REASON));
+        let span = expired_span(None, Some(7), "2026-12-15T10:05:00Z", "abc", &[]);
+        assert_eq!(span.kind, "ci_absent");
+        assert_eq!(span.attrs.get("reason"), Some(&json!(NO_CHECKS_REASON)));
     }
 
     #[test]

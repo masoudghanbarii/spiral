@@ -394,7 +394,8 @@ impl Desk<'_> {
         let project = Path::new(&about.project);
         let name = (&*about.line, &*about.id);
         let (making, folder) = (self.work.making, self.work.folder);
-        Tree::of(making, folder, project, name, self.work.stop)
+        let lost = |why: &str| (self.work.note)(&about.code, "fetch", why);
+        Tree::of(making, folder, project, name, self.work.stop, &lost)
     }
 
     fn task<'b>(&'b self, instructions: &'b Option<String>) -> Task<'b> {

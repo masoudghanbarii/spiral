@@ -117,6 +117,10 @@ pub enum AppendStatus {
 pub struct ItemTrace {
     pub spans: Vec<Span>,
     pub parse_errors: usize,
+    /// Why the file could not be read (path and cause, issue #5002).
+    /// `None` for a file that was read or was never written: empty
+    /// `spans` with a fault says nothing about what was recorded.
+    pub fault: Option<String>,
 }
 
 /// The append-only JSONL trace store rooted at a home directory.
@@ -669,18 +673,22 @@ fn date_of(ts: &str) -> Result<&str, io::Error> {
     Ok(&ts[..10])
 }
 
-/// Read every line of one trace file into spans, or an empty trace when
-/// the file does not exist. Shared with the batch query layer (issue
+/// Read every line of one trace file into spans, an empty trace when the
+/// file does not exist, or a `fault` when it exists and cannot be read. Shared with the batch query layer (issue
 /// #179), which must keep the exact reader semantics.
 pub(crate) fn read_file(path: &Path) -> ItemTrace {
     let mut trace = ItemTrace::default();
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
-        // A never-written file is an empty item; any other read failure is
-        // treated the same way because this reader cannot fail on one file
-        // without stalling the fold (ADR-0001 D4). Appends and listing do
-        // surface real I/O errors.
-        Err(_) => return trace,
+        // A never-written file is an empty item. Any other failure is
+        // recorded on this item alone, so the fold still settles the rest
+        // (ADR-0001 D4).
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                trace.fault = Some(format!("{}: {e}", path.display()));
+            }
+            return trace;
+        }
     };
     for line in content.lines() {
         if line.is_empty() {
@@ -793,6 +801,19 @@ mod tests {
         assert!(super::check_home(Some("~/s"), Some("/u/a")).is_ok());
         assert!(super::check_home(Some("/s"), None).is_ok());
         assert!(super::check_home(None, None).is_ok());
+    }
+
+    #[test]
+    fn only_a_missing_file_reads_as_an_empty_item_without_a_fault() {
+        let dir = std::env::temp_dir();
+        let missing = super::read_file(&dir.join("spiral-no-such-trace.jsonl"));
+        assert_eq!(missing, super::ItemTrace::default());
+        // Reading a directory fails with something other than NotFound.
+        let unreadable = super::read_file(&dir);
+        assert!(unreadable.spans.is_empty());
+        assert!(unreadable
+            .fault
+            .is_some_and(|fault| fault.starts_with(&dir.display().to_string())));
     }
 
     use super::*;
