@@ -2499,7 +2499,8 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     for model in &factory.models.paused {
         if !factory.models.chain.contains(model) && !factory.models.verify.contains(model) {
             errors.push(format!(
-                "factory.toml: models.paused entry {model:?} is not a models.chain entry"
+                "factory.toml: models.paused entry {model:?} is not a models.chain or \
+                 models.verify entry"
             ));
         }
     }
