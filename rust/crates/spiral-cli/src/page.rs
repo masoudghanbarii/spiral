@@ -282,6 +282,11 @@ pillEl.textContent=n+' running';
 pillEl.setAttribute('title','live active-agent count · revision '+(d.revision==null?'-':d.revision));
 if(d.revision!=null)lastRunningRevision=d.revision;
 document.title='issue-agent · '+(n>0?n+' running':'idle');
+const held=new Map((d.owners||[]).map(o=>[o.item,o]));
+document.getElementById('inflight').innerHTML=(d.owners===null?'<div class="warnbar" role="alert">⚠ run ownership ledger unreadable - owners unknown</div>':'')+
+(!(d.agents||[]).length?'<span class="dim">none</span>':'<table><tr><th>item</th><th>phase</th><th>owner run</th><th>epoch</th><th>holder</th><th>claimed</th></tr>'+
+d.agents.map(a=>{const o=held.get(a.agent_id)||{};return '<tr><td>'+esc(a.agent_id)+'</td><td>'+esc(a.phase)+'</td><td>'+esc(o.run==null?'-':o.run)+'</td><td>'+
+esc(o.epoch==null?'-':o.epoch)+'</td><td class="dim">'+esc(o.holder||'-')+'</td><td>'+relTime(o.claimed_iso)+'</td></tr>';}).join('')+'</table>');
 }
 function supervisorCell(v){
 if(!v)return '<span class="dim">-</span>';

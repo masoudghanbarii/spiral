@@ -398,6 +398,50 @@ pub fn validate_proposal(
     Ok(())
 }
 
+/// The first path of `proposal` under a frozen one - the boundary no
+/// proposal may cross.
+pub fn frozen_path<'a>(
+    proposal: &'a Proposal,
+    factory: &crate::factory::Factory,
+) -> Option<&'a str> {
+    let mut paths = proposal.paths.iter();
+    paths
+        .find(|path| {
+            let mut frozen = factory.frozen.paths.iter();
+            frozen.any(|frozen| glob_match(frozen, path))
+        })
+        .map(String::as_str)
+}
+
+/// The fact that a proposal was stopped at the boundary (matrix W84): a
+/// fleet span with the target repository, the title and the path.
+pub fn proposal_blocked_span(
+    proposal: &Proposal,
+    path: &str,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), Value::from(proposal.target_repo.clone()));
+    attrs.insert(
+        "title".into(),
+        Value::from(crate::redact::redact(&proposal.title)),
+    );
+    attrs.insert("path".into(), Value::from(crate::redact::redact(path)));
+    let kind = crate::dashboard::PROPOSAL_BLOCKED;
+    Span::new(
+        crate::span::span_id("spiral", &format!("{kind}:{now}:{}", proposal.title)),
+        now.to_string(),
+        None,
+        None,
+        Stage::Improve,
+        kind,
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
 /// The improvement issue's body (issue #37): the `## Context` section
 /// (the signature, its count and hypothesis), `## Scope` (the proposed
 /// change), `## Acceptance criteria` as a task list, and the marker line

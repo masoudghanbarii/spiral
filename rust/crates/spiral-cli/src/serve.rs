@@ -2710,7 +2710,35 @@ fn running_agents_payload(options: &Options, now: f64) -> Value {
     }
     let snapshot = spiral_core::running::RunningAgentSource::new()
         .snapshot_with_revision(revision, now, &lifecycle, &states);
-    snapshot.to_json()
+    let mut body = snapshot.to_json();
+    if let Some(o) = body.as_object_mut() {
+        o.insert(
+            "owners".into(),
+            run_owners(&spiral_home(), &snapshot.agents),
+        );
+    }
+    body
+}
+
+/// Who holds each running item, read from the run ownership ledger (issue
+/// #4995). A read only: it never claims. A record outlives its run, so only
+/// running items are listed. `null` when the ledger cannot be read, which is
+/// not the same as nobody holding anything.
+fn run_owners(home: &Path, agents: &[spiral_core::running::RunningAgent]) -> Value {
+    let Ok(ledger) = spiral_store::run_ownership::OwnershipStore::new(home).load() else {
+        return Value::Null;
+    };
+    let owners = agents.iter().filter_map(|agent| {
+        let record = ledger.items.get(&agent.agent_id)?.record.as_ref()?;
+        Some(serde_json::json!({
+            "item": agent.agent_id,
+            "run": record.run,
+            "epoch": record.epoch,
+            "holder": record.holder,
+            "claimed_iso": lifecycle::iso(Some(record.claimed_at as f64)),
+        }))
+    });
+    Value::Array(owners.collect())
 }
 
 /// GET /api/workitems (ADR-0001 F4) - never crash the server on bad data.
@@ -15843,5 +15871,47 @@ mod fleet_finish_tests {
         assert!(cache.by_run(&home, &reader).contains_key(&2));
         assert_eq!(cache.reads, 2);
         std::fs::remove_dir_all(&home)
+    }
+}
+
+#[cfg(test)]
+mod run_owner_tests {
+    use super::*;
+
+    #[test]
+    fn owners_are_the_ledgers_records_of_running_items_only() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let ledger = spiral_store::run_ownership::OwnershipStore::new(home.path());
+        let item = |issue| spiral_core::span::ItemRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            issue,
+        };
+        ledger.claim(&item(1), "7", Some("worker-a"), None, 0)?;
+        ledger.claim(&item(2), "3", None, None, 0)?;
+        let running = [spiral_core::running::RunningAgent {
+            agent_id: item(1).to_string(),
+            run_id: 7,
+            started_at: None,
+            phase: "building".into(),
+            elapsed_s: None,
+        }];
+        let owners = run_owners(home.path(), &running);
+        assert_eq!(
+            owners,
+            serde_json::json!([{
+                "item": "o/r#1",
+                "run": "7",
+                "epoch": 1,
+                "holder": "worker-a",
+                "claimed_iso": "1970-01-01T00:00:00+00:00",
+            }])
+        );
+        // Reading claimed nothing.
+        assert_eq!(ledger.load()?.items.len(), 2);
+
+        std::fs::write(home.path().join("ownership/items.json"), "{")?;
+        assert_eq!(run_owners(home.path(), &running), Value::Null);
+        Ok(())
     }
 }

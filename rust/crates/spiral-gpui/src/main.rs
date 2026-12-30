@@ -37,6 +37,7 @@ use spiral_core::terminal_blocks::TerminalBlocks;
 use spiral_exec::connect::vault::Keychain;
 use spiral_exec::github::{GhCli, GitHub};
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
 use spiral_gpui::agent::{self, Heard, Reply};
 use spiral_gpui::caret::{Blink, Typing};
@@ -49,6 +50,7 @@ use spiral_gpui::kit::loader;
 use spiral_gpui::layout::{self, Panel, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use spiral_gpui::menus::{native, Command, MenuCommand};
 use spiral_gpui::rename::{self, Renaming, Target};
+use spiral_gpui::screens::dashboard::Tab;
 use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
 use spiral_gpui::screens::fleet::fleet;
@@ -78,6 +80,8 @@ use spiral_store::trace::spiral_home;
 
 use spiral_gpui::look::px;
 use spiral_gpui::look::{self, Look};
+use spiral_gpui::prefs::{self, Choice, Switch};
+use spiral_gpui::syntax::{self, Mark};
 use spiral_gpui::tabs::TabOrder;
 use spiral_gpui::theme::{
     ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD,
@@ -92,6 +96,7 @@ const SCROLL_STEP: f32 = 80.0;
 /// How often the agent's reply is taken in.
 const LISTEN_EVERY: Duration = Duration::from_millis(100);
 
+mod dashboard_acts;
 mod factory_acts;
 
 /// How often the factory file is read again while its canvas shows.
@@ -175,6 +180,8 @@ enum Screen {
     Templates,
     /// A list of agents or skills.
     Library,
+    /// What the project's runs have recorded.
+    Dashboard,
 }
 
 impl Screen {
@@ -362,8 +369,18 @@ struct Shell {
     overlay: Option<Panel>,
     /// The logo's menu is open.
     logo_menu: bool,
+    /// Where the person's shell looks for commands, once it has said.
+    on_path: Option<Vec<PathBuf>>,
+    /// The shell `on_path` is of; none until the window has started.
+    path_shell: Option<std::ffi::OsString>,
+    /// Posts a notification on the desktop.
+    post_notice: fn(&str),
+    /// The bells the Terminal's commands have rung.
+    bells: usize,
     /// What of the sessions goes to disk.
     keeper: shell_history::Keeper,
+    /// The project's Dashboard, its filter and what it read.
+    dashboard: dashboard_acts::Shown,
     /// The list of agents or skills last opened.
     library: shell_library::Shown,
     /// What the open search looks through.
@@ -639,10 +656,95 @@ impl Shell {
         };
         shell.restore_drafts();
         shell.follow_folders(cx);
+        // A file that does not read is said once, by the line below.
+        let _ = spiral_gpui::agent_prefs::load(&shell.home);
         if let Some(why) = look::load(&shell.home) {
             shell.toast = Some((why, "It is left as it is."));
         }
+        shell.post_notice = desktop_notice;
+        shell.start_as_chosen(cx);
         shell
+    }
+
+    /// What the chosen settings ask of a window that has just opened.
+    fn start_as_chosen(&mut self, cx: &mut Context<Self>) {
+        cx.set_quit_mode(settings_window::quit_mode());
+        let version = option_env!("SPIRAL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
+        if prefs::updated(&self.home, version) && prefs::on(Switch::Changelog) {
+            let title = format!("Spiral was updated to {version}");
+            self.toast = Some((title, "Help > View Latest Changelog says what is new."));
+        }
+        self.start_mode();
+        self.find_path(cx);
+    }
+
+    /// Ask the chosen shell where it looks for commands, once for each shell.
+    fn find_path(&mut self, cx: &mut Context<Self>) {
+        let shell = agent::shell();
+        if self.path_shell.as_ref() == Some(&shell) {
+            return;
+        }
+        self.path_shell = Some(shell.clone());
+        // Unknown until it answers: no command is underlined by the old one.
+        self.on_path = None;
+        cx.spawn(async move |this, cx| {
+            let asked = shell.clone();
+            let dirs = cx
+                .background_executor()
+                .spawn(async move { agent::path_of(&asked) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.path_shell.as_ref() == Some(&shell) {
+                    this.on_path = dirs;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Show the Terminal where new sessions are chosen to begin in it.
+    fn start_mode(&mut self) {
+        if prefs::picked(Choice::Mode) == "terminal" {
+            (self.screen, self.session) = (Screen::Terminal, Screen::Terminal);
+            self.field = self.own_field();
+        }
+    }
+
+    /// The colors of the command line, and the underline under a command
+    /// that is nowhere to be found.
+    fn command_marks(&self) -> Vec<(std::ops::Range<usize>, Mark)> {
+        let dir = self.terminal_folder();
+        let known = |word: &str| match (word.contains('/'), &dir, &self.on_path) {
+            (true, Some(dir), _) => dir.join(word).exists(),
+            (false, _, Some(path)) => path.iter().any(|at| at.join(word).is_file()),
+            _ => true,
+        };
+        let underline = prefs::on(Switch::Underline);
+        let known = underline.then_some(&known as &dyn Fn(&str) -> bool);
+        syntax::marks(&self.command_line, prefs::on(Switch::Highlight), known)
+    }
+
+    /// An agent's reply or a command has ended: say so where asked.
+    /// `seen` is whether the session it ended in is on screen.
+    fn finished(&mut self, title: &str, in_app: bool, seen: bool, cx: &mut Context<Self>) {
+        if in_app && !seen && prefs::on(Switch::AgentNotices) {
+            self.toast = Some((title.into(), "Its session has what it said."));
+        }
+        if cx.active_window().is_none() && prefs::on(Switch::DesktopNotices) {
+            (self.post_notice)(title);
+        }
+    }
+
+    /// Ring for a command's output that asks for the bell.
+    fn ring(&mut self, lines: &[String], cx: &mut Context<Self>) {
+        if !prefs::on(Switch::Bell) || !lines.iter().any(|line| line.contains('\x07')) {
+            return;
+        }
+        self.bells += 1;
+        if let Some(window) = cx.windows().first() {
+            let _ = window.update(cx, |_, window, _| window.play_system_bell());
+        }
     }
 
     /// Read the projects' folders and the working tree of the one the window
@@ -750,7 +852,7 @@ impl Shell {
             self.read_history();
         }
         self.place_history();
-        if first && self.talk.is_empty() {
+        if first && self.talk.is_empty() && prefs::on(Switch::Restore) {
             self.restore_agent();
         }
         (first || (nowhere && self.state.desk.place.is_some())) && self.restore_prompt()
@@ -1039,6 +1141,9 @@ impl Shell {
         if self.talk.is_empty() && self.talk.agent().is_none() {
             self.restore_agent();
         }
+        if self.talk.is_empty() && self.blocks.is_empty() {
+            self.start_mode();
+        }
         self.keep(|kept| kept.project = Some(key.to_string()));
         self.refresh_talk(cx);
         self.refresh_blocks(cx);
@@ -1234,8 +1339,13 @@ impl Shell {
             left_panel: true,
             overlay: None,
             logo_menu: false,
+            on_path: None,
+            path_shell: None,
+            post_notice: |_| {},
+            bells: 0,
             keeper: Default::default(),
             library: Default::default(),
+            dashboard: Default::default(),
             found: Default::default(),
             user_home: (!cfg!(test))
                 .then(|| std::env::var_os("HOME").map(Into::into))
@@ -1378,6 +1488,8 @@ impl Shell {
         cx.notify();
         match action {
             ShellAction::Session(act) => self.session_act(act, window, cx),
+            // Only the Settings window draws these.
+            ShellAction::Prefs(_) | ShellAction::Listed(_) | ShellAction::Key(_) => {}
             ShellAction::PickRow(at) => self.pick_row(at, window, cx),
             ShellAction::Find(act) => self.act_on_find(act, cx),
             ShellAction::JumpToBottom(card) => self.jump_to_bottom(card, cx),
@@ -1440,6 +1552,9 @@ impl Shell {
             }
             ShellAction::OpenLibrary(kind) => self.open_library(kind, window, cx),
             ShellAction::Library(act) => self.library_act(act, window, cx),
+            ShellAction::ProjectTab(tab) => self.open_tab(tab, window, cx),
+            ShellAction::Dashboard(act) => self.dashboard_act(act, cx),
+            ShellAction::RefreshDashboard => self.read_dashboard(false, cx),
             ShellAction::UseTemplate(own, name) => self.use_template(own, &name, window, cx),
             ShellAction::KeepTemplate => self.keep_template(window, cx),
             ShellAction::Factory(act) => self.act_on_factory(act, cx),
@@ -1491,6 +1606,11 @@ impl Shell {
             ShellAction::OpenSettings
             | ShellAction::SearchSettings
             | ShellAction::Connectors(_) => open_settings(None, cx),
+            ShellAction::MiddlePaste => {
+                self.field = Some(Field::Command);
+                window.focus(&self.root_focus, cx);
+                self.edit_command(Command::Paste, cx);
+            }
             ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
             ShellAction::StopReply => self.stop_reply(cx),
             ShellAction::CloseNotice => self.conversation_notice = None,
@@ -2594,7 +2714,7 @@ impl Shell {
     fn may_close(&mut self, how: Closing, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.flush_history();
         let runs = self.live_runs();
-        if runs == 0 {
+        if runs == 0 || !prefs::on(Switch::WarnQuit) {
             return true;
         }
         if self.asking_to_close {
@@ -3152,6 +3272,10 @@ impl Shell {
         ];
         if let Some(place) = &self.state.desk.place {
             pages.push((
+                "Open project dashboard".into(),
+                ShellAction::ProjectTab(Tab::Dashboard),
+            ));
+            pages.push((
                 "Open project agents".into(),
                 ShellAction::OpenLibrary(Kind::Agents(place.clone())),
             ));
@@ -3182,9 +3306,12 @@ impl Shell {
         if work.is_none() && self.state.desk.place.is_some() {
             return None;
         }
+        let home = || std::env::var_os("HOME").map(PathBuf::from);
+        let chosen = || home().filter(|_| prefs::picked(Choice::Folder) == "home");
         self.blocks
             .folder()
             .map(Into::into)
+            .or_else(chosen)
             .or(work)
             .or_else(|| std::env::var_os("HOME").map(Into::into))
     }
@@ -3293,10 +3420,12 @@ impl Shell {
                             Heard::Ended(result) => ended = Some(result),
                         }
                     }
+                    this.ring(&lines, cx);
                     this.blocks.hear(turn, &lines, now_millis());
                     if let Some(result) = ended {
                         this.blocks.end(turn, result, now_millis());
                         this.command = None;
+                        this.finished("The command has finished", false, false, cx);
                     }
                     this.refresh_blocks(cx);
                     this.command.is_some()
@@ -3411,7 +3540,9 @@ impl Shell {
             }
             _ if self.command_line.is_empty()
                 && !command
-                && matches!(keys.key_char.as_deref(), Some("/" | "?")) =>
+                && (keys.key_char.as_deref() == Some("?")
+                    || keys.key_char.as_deref() == Some("/")
+                        && prefs::on(Switch::SlashCommands)) =>
             {
                 self.open_palette(window, cx)
             }
@@ -3453,6 +3584,13 @@ impl Shell {
     ) {
         if fresh && !self.prompt.trim().is_empty() {
             self.start_session();
+        }
+        // Settings can say that a new prompt stops the reply under way.
+        if spiral_gpui::agent_prefs::current().interrupt
+            && !self.prompt.trim().is_empty()
+            && self.talk.replying()
+        {
+            self.stop_reply(cx);
         }
         let Some(ask) = self.talk.ask(&self.prompt, false, self.now_secs()) else {
             self.say(
@@ -3540,6 +3678,8 @@ impl Shell {
                     }
                 }
                 if !going {
+                    let seen = id == this.talk_id && this.screen == Screen::NewConversation;
+                    this.finished("The agent has answered", true, seen, cx);
                     this.replies.remove(&id);
                     // The sidebar says when any conversation is done.
                     cx.notify();
@@ -3921,6 +4061,10 @@ impl Shell {
             text,
             active: self.field == Some(field),
             caret_dark: self.blink.dark(),
+            marks: match field {
+                Field::Command => self.command_marks(),
+                _ => Vec::new(),
+            },
         }
     }
 
@@ -4069,7 +4213,9 @@ impl Shell {
             Screen::Terminal => context::TERMINAL,
             Screen::Factory | Screen::FactoryFile => context::FACTORY,
             Screen::Fleet => context::WORK,
-            Screen::Overview | Screen::Templates | Screen::Library => context::OTHER,
+            Screen::Overview | Screen::Templates | Screen::Library | Screen::Dashboard => {
+                context::OTHER
+            }
         };
         let chord = keys_in_force::chord(&event.keystroke);
         let Some(id) = keys_in_force::keymap(cx).action_for(&chord, place) else {
@@ -4865,7 +5011,11 @@ impl Shell {
 /// background executor beside every ingest tick - both are cheap file
 /// reads and writes.
 fn poll_handoff() -> HandoffPoll {
-    let paths = notify::HandoffPaths::new(&spiral_home());
+    poll_handoff_in(&spiral_home())
+}
+
+fn poll_handoff_in(home: &std::path::Path) -> HandoffPoll {
+    let paths = notify::HandoffPaths::new(home);
     // The marker is only refreshed when this process claimed it -
     // `startup_handoff` in `main` is the only claimant, and a
     // forwarded launch exits before the window opens.
@@ -5411,6 +5561,10 @@ impl Render for Shell {
         // Whatever changed the prompt, what shows is what is saved.
         self.keep_drafts();
         self.note_screen();
+        // Settings may have named another shell.
+        if self.path_shell.is_some() {
+            self.find_path(cx);
+        }
         if !self.focused_once {
             window.focus(&self.root_focus, cx);
             self.focused_once = true;
@@ -5749,7 +5903,8 @@ impl Render for Shell {
                     | Screen::Overview
                     | Screen::Factory
                     | Screen::Templates
-                    | Screen::Library => None,
+                    | Screen::Library
+                    | Screen::Dashboard => None,
                     Screen::FactoryFile => self.tree.as_ref().filter(|tree| tree.git).map(|tree| {
                         TitleBarStatus::Diff {
                             added: tree.added,
@@ -5766,132 +5921,146 @@ impl Render for Shell {
             .child(
                 beside(
                     sidebar,
-                    match self.screen {
-                        Screen::NewConversation => {
-                            new_agent_conversation(&conversation, &self.talk_scroll, &on)
-                                .into_any_element()
-                        }
-                        Screen::Terminal => terminal(
-                            &terminal::View {
-                                hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
-                                tree: self.terminal_tree().cloned(),
-                                prompt: search(Field::Command),
-                                healthy: self.stream(),
-                                blocks: self.blocks_view.clone(),
-                                running: self.blocks.running(),
-                                find: self.find_view(),
-                            },
-                            &self.blocks_scroll,
-                            &on,
-                        )
-                        .into_any_element(),
-                        Screen::Overview => {
-                            fleet(&core_desk::overview(&self.state), blank, &on).into_any_element()
-                        }
-                        Screen::Factory => match &line {
-                            Some((view, flow, file)) => {
-                                factory(view, flow, file, &on).into_any_element()
+                    self.under_tabs(
+                        &on,
+                        match self.screen {
+                            Screen::NewConversation => {
+                                new_agent_conversation(&conversation, &self.talk_scroll, &on)
+                                    .into_any_element()
                             }
-                            // The project went away under it.
-                            None => div().into_any_element(),
-                        },
-                        Screen::Templates => {
-                            templates::templates(&self.templates_view(), &on).into_any_element()
-                        }
-                        Screen::Library => spiral_gpui::screens::library::library(
-                            &self.library.view,
-                            &self.library.scroll,
-                            &on,
-                        )
-                        .into_any_element(),
-                        Screen::FactoryFile => match &file {
-                            Some((view, page)) => factory_yaml(view, page, &on).into_any_element(),
-                            None => div().into_any_element(),
-                        },
-                        Screen::Fleet => div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .flex_1()
-                                    .min_h(px(0.0))
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .h_full()
-                                            .debug_selector(|| "primary".into())
-                                            .track_focus(&self.work_focus)
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.field = None;
-                                                    window.focus(&this.work_focus, cx)
-                                                }),
-                                            )
-                                            .child(match &self.pane_view {
-                                                Some(view) => pane_panel(
-                                                    view.clone(),
-                                                    &self.pane_scroll,
-                                                    close_pane,
-                                                    open_on_github,
-                                                    follow_latest,
-                                                )
-                                                .into_any_element(),
-                                                None => work_items_panel(
-                                                    WorkItems {
-                                                        hints: keys_in_force::Hints::of(
-                                                            &keys_in_force::keymap(cx),
-                                                        ),
-                                                        rows: self.rows.clone(),
-                                                        selected: self.state.selected.as_ref(),
-                                                        stage: self.state.desk.stage.label(),
-                                                        sort: self.state.desk.sort.label(),
-                                                        agent: self.state.desk.agent.as_deref(),
-                                                        archived: self.archived_chip(),
-                                                        blank,
-                                                        assigning,
-                                                        scroll: &self.list_scroll,
-                                                    },
-                                                    assign_label,
-                                                    on_assign,
-                                                    &on,
-                                                )
-                                                .into_any_element(),
-                                            })
-                                            .when(work_focused, |zone| zone.child(focus_ring())),
-                                    )
-                                    .children(docked_inspector),
-                            )
-                            // What a desk action came to, in its own row (issue
-                            // #3949): a strip under the list and the Inspector,
-                            // never a column between them, and gone once its time
-                            // has passed.
-                            .when_some(
-                                self.notice
-                                    .as_ref()
-                                    .map(|(ok, text, _)| (*ok, text.clone())),
-                                |body, (ok, text)| {
-                                    body.child(
-                                        div()
-                                            .border_t_1()
-                                            .border_color(rgb(BORDER))
-                                            .py(px(8.0))
-                                            .px(px(18.0))
-                                            .font_family(FONT_UI)
-                                            .text_size(px(BODY_SIZE))
-                                            .text_color(rgb(if ok { TEXT } else { GOLD400 }))
-                                            .child(text),
-                                    )
+                            Screen::Terminal => terminal(
+                                &terminal::View {
+                                    hints: keys_in_force::Hints::of(&keys_in_force::keymap(cx)),
+                                    tree: self.terminal_tree().cloned(),
+                                    prompt: search(Field::Command),
+                                    healthy: self.stream(),
+                                    blocks: self.blocks_view.clone(),
+                                    running: self.blocks.running(),
+                                    find: self.find_view(),
                                 },
+                                &self.blocks_scroll,
+                                &on,
                             )
                             .into_any_element(),
-                    },
+                            Screen::Overview => {
+                                fleet(&core_desk::overview(&self.state), blank, &on)
+                                    .into_any_element()
+                            }
+                            Screen::Factory => match &line {
+                                Some((view, flow, file)) => {
+                                    factory(view, flow, file, &on).into_any_element()
+                                }
+                                // The project went away under it.
+                                None => div().into_any_element(),
+                            },
+                            Screen::Templates => {
+                                templates::templates(&self.templates_view(), &on).into_any_element()
+                            }
+                            Screen::Library => spiral_gpui::screens::library::library(
+                                &self.library.view,
+                                &self.library.scroll,
+                                &on,
+                            )
+                            .into_any_element(),
+                            Screen::FactoryFile => match &file {
+                                Some((view, page)) => {
+                                    factory_yaml(view, page, &on).into_any_element()
+                                }
+                                None => div().into_any_element(),
+                            },
+                            Screen::Fleet => div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_1()
+                                        .min_h(px(0.0))
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .h_full()
+                                                .debug_selector(|| "primary".into())
+                                                .track_focus(&self.work_focus)
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _, window, cx| {
+                                                        this.field = None;
+                                                        window.focus(&this.work_focus, cx)
+                                                    }),
+                                                )
+                                                .child(match &self.pane_view {
+                                                    Some(view) => pane_panel(
+                                                        view.clone(),
+                                                        &self.pane_scroll,
+                                                        close_pane,
+                                                        open_on_github,
+                                                        follow_latest,
+                                                    )
+                                                    .into_any_element(),
+                                                    None => work_items_panel(
+                                                        WorkItems {
+                                                            hints: keys_in_force::Hints::of(
+                                                                &keys_in_force::keymap(cx),
+                                                            ),
+                                                            rows: self.rows.clone(),
+                                                            selected: self.state.selected.as_ref(),
+                                                            stage: self.state.desk.stage.label(),
+                                                            sort: self.state.desk.sort.label(),
+                                                            agent: self.state.desk.agent.as_deref(),
+                                                            archived: self.archived_chip(),
+                                                            blank,
+                                                            assigning,
+                                                            scroll: &self.list_scroll,
+                                                        },
+                                                        assign_label,
+                                                        on_assign,
+                                                        &on,
+                                                    )
+                                                    .into_any_element(),
+                                                })
+                                                .when(work_focused, |zone| {
+                                                    zone.child(focus_ring())
+                                                }),
+                                        )
+                                        .children(docked_inspector),
+                                )
+                                // What a desk action came to, in its own row (issue
+                                // #3949): a strip under the list and the Inspector,
+                                // never a column between them, and gone once its time
+                                // has passed.
+                                .when_some(
+                                    self.notice
+                                        .as_ref()
+                                        .map(|(ok, text, _)| (*ok, text.clone())),
+                                    |body, (ok, text)| {
+                                        body.child(
+                                            div()
+                                                .border_t_1()
+                                                .border_color(rgb(BORDER))
+                                                .py(px(8.0))
+                                                .px(px(18.0))
+                                                .font_family(FONT_UI)
+                                                .text_size(px(BODY_SIZE))
+                                                .text_color(rgb(if ok { TEXT } else { GOLD400 }))
+                                                .child(text),
+                                        )
+                                    },
+                                )
+                                .into_any_element(),
+                            Screen::Dashboard => spiral_gpui::screens::dashboard::dashboard(
+                                &self.dashboard.view,
+                                &self.dashboard.scroll,
+                                &on,
+                            )
+                            .into_any_element(),
+                        },
+                    ),
                 )
                 .children(docked_changes)
                 .relative()
@@ -6011,6 +6180,17 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                // ⌃1 to ⌃5 are the project's tabs.
+                let held = event.keystroke.modifiers;
+                if held.control && !held.platform && !held.alt && !held.shift {
+                    let digit = key.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                    let tab = digit.and_then(|at| Tab::ALL.get(at).copied());
+                    if let (Some(tab), Some(_)) = (tab, this.tabbed()) {
+                        this.open_tab(tab, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 // The person's bindings go first (issue #4692).
                 if this.shortcut(event, window, cx) {
                     cx.stop_propagation();
@@ -6040,6 +6220,9 @@ impl Render for Shell {
                     }
                     (_, Screen::Factory | Screen::FactoryFile) => {
                         this.factory_key(event, window, cx)
+                    }
+                    (_, Screen::Dashboard) => {
+                        this.field.is_none() && this.dashboard_key(event, window, cx)
                     }
                     (_, Screen::Library) => {
                         this.field.is_none() && this.library_key(event, window, cx)
@@ -6156,6 +6339,7 @@ impl Render for Shell {
                         caret: edit.map_or(0, |edit| edit.caret.min(length)),
                         anchor: edit.map_or(0, |edit| edit.anchor.min(length)),
                         caret_dark: self.blink.dark(),
+                        marks: Vec::new(),
                     },
                     self.palette_selected,
                     &entries,
@@ -6331,13 +6515,15 @@ fn run_in_main(command: Command, cx: &mut App) {
         }
         return;
     }
+    if command == Command::Quit {
+        return quit(cx);
+    }
     // These concern the whole app or a page on the web, not the main window.
     let stays = matches!(
         command,
         Command::Hide
             | Command::HideOthers
             | Command::ShowAll
-            | Command::Quit
             | Command::Front
             | Command::Changelog
             | Command::Documentation
@@ -6353,10 +6539,27 @@ fn run_in_main(command: Command, cx: &mut App) {
     }
 }
 
+/// Post a notification through macOS, the words passed as an argument so
+/// that none of them is read as script.
+fn desktop_notice(words: &str) {
+    let script = [
+        "-e",
+        "on run argv",
+        "-e",
+        "display notification (item 1 of argv) with title \"Spiral\"",
+        "-e",
+        "end run",
+    ];
+    let mut command = std::process::Command::new("/usr/bin/osascript");
+    if let Ok(mut child) = command.args(script).arg(words).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 /// Settings goes with the main window: alone, it would keep the app running
 /// with no way back to its work.
-fn close_settings_with_main(cx: &mut App) {
-    cx.on_window_closed(|cx, closed| {
+fn close_settings_with_main(home: PathBuf, cx: &mut App) {
+    cx.on_window_closed(move |cx, closed| {
         let windows = cx.default_global::<Windows>();
         let main = windows.main.map(|window| window.window_id());
         if main != Some(closed) {
@@ -6366,19 +6569,86 @@ fn close_settings_with_main(cx: &mut App) {
         if let Some(settings) = windows.settings.take() {
             let _ = settings.update(cx, |_, window, _| window.remove_window());
         }
+        // An app that stays goes on answering second launches and clicks.
+        if !prefs::on(Switch::QuitOnClose) {
+            listen_without_window(home.clone(), open_main_window, cx);
+        }
     })
     .detach();
 }
 
+/// With no window, keep the instance marker fresh, so a second launch hands
+/// over to this app and starts no other, and open the window again for what
+/// is asked of it. It ends when there is a window.
+fn listen_without_window(
+    home: PathBuf,
+    open: fn(&mut App, Option<NotificationPayload>),
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(Duration::from_secs(2)).await;
+        let back = cx.update(|cx| {
+            let windows = cx.default_global::<Windows>();
+            windows.main.is_some() || windows.main_opening
+        });
+        if back {
+            return;
+        }
+        let from = home.clone();
+        let asked = cx
+            .background_executor()
+            .spawn(async move { poll_handoff_in(&from) })
+            .await;
+        let payload = match asked {
+            HandoffPoll::None => continue,
+            HandoffPoll::Focus => None,
+            HandoffPoll::Payload(payload) => Some(payload),
+        };
+        cx.update(|cx| open(cx, payload));
+        return;
+    })
+    .detach();
+}
+
+/// Quit as the main window would, asking where it asks; with none, at once.
+fn quit(cx: &mut App) {
+    cx.defer(|cx| {
+        let main = cx.default_global::<Windows>().main;
+        let asked = main.is_some_and(|main| {
+            main.update(cx, |shell, window, cx| {
+                shell.run_menu(Command::Quit, window, cx);
+            })
+            .is_ok()
+        });
+        if !asked {
+            cx.quit();
+        }
+    });
+}
+
+/// ⌘Q with no window in front, or none at all, still ends the app.
+fn answer_quit(cx: &mut App) {
+    cx.on_action(|action: &MenuCommand, cx| {
+        if action.0 == Command::Quit {
+            quit(cx);
+        }
+    });
+}
+
 /// Open the settings file, or say why not.
 fn open_settings_file(cx: &mut App) -> Option<(&'static str, &'static str)> {
-    let file = spiral_home().join("settings.json");
+    let home = spiral_home();
+    let explained = prefs::explain(&home);
+    let file = home.join("settings.json");
+    // A file that does not read is opened too: that is where to put it right.
     if file.is_file() {
         cx.open_with_system(&file);
         return None;
     }
+    let why = explained.err().unwrap_or_default();
+    eprintln!("spiral-gpui: {why}");
     Some((
-        "There is no settings file yet",
+        "The settings file could not be made",
         "Spiral keeps it in its home folder, as settings.json.",
     ))
 }
@@ -6460,7 +6730,8 @@ fn main() {
             t.colors.accent = rgb(GOLD400).into();
             t.colors.accent_foreground = rgb(ON_GOLD).into();
         }
-        close_settings_with_main(cx);
+        close_settings_with_main(spiral_home(), cx);
+        answer_quit(cx);
         open_main_window(cx, payload);
     });
 }
@@ -6554,6 +6825,9 @@ mod tests {
     use spiral_core::span::{span_id, ItemRef, Span, Stage};
     use spiral_core::state::{ItemState, ItemView};
     use spiral_gpui::layout::{Panel, COMPACT_BELOW, NARROW_BELOW, PRIMARY_MIN};
+    use spiral_gpui::look;
+    use spiral_gpui::prefs::{self, Choice, Switch};
+    use spiral_gpui::syntax::Mark;
     use spiral_store::trace::TraceStore;
 
     /// A window over three items of a repository no issue agent knows. The
@@ -6739,6 +7013,64 @@ mod tests {
             assert_eq!(shell.own_sessions().len(), 1);
         });
         assert!(std::fs::remove_dir_all(dir).is_ok());
+    }
+
+    #[gpui::test]
+    fn the_settings_say_what_a_prompt_does_during_a_reply(cx: &mut TestAppContext) {
+        use spiral_gpui::agent_prefs;
+        use std::os::unix::fs::PermissionsExt;
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let dir = std::env::temp_dir().join(format!("spiral-busy-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let program = dir.join("agent");
+        assert!(std::fs::write(&program, "#!/bin/sh\nsleep 30\n").is_ok());
+        assert!(std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).is_ok());
+        let ask = |words: &str, cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.prompt = words.into();
+                shell.ask(&program, &dir, false, cx);
+                shell.prompt.clone()
+            })
+        };
+        assert_eq!(ask("one", cx), "");
+        // As drawn, the words wait in the field.
+        assert_eq!(ask("two", cx), "two");
+        assert!(agent_prefs::change(&dir, |prefs| prefs.interrupt = true).is_ok());
+        assert_eq!(ask("two", cx), "");
+        shell.update(cx, |shell, cx| {
+            assert!(shell.talk.replying(), "the second prompt is at work");
+            shell.stop_reply(cx);
+        });
+        assert!(agent_prefs::change(&dir, |prefs| prefs.interrupt = false).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn hints_tips_and_the_changelog_card_can_be_put_away(cx: &mut TestAppContext) {
+        use spiral_gpui::agent_prefs;
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        cx.run_until_parked();
+        let pieces = ["prompt-hints", "agent-tips", "latest-updates-card"];
+        for piece in pieces {
+            assert!(cx.debug_bounds(piece).is_some(), "{piece}");
+        }
+        let home = std::env::temp_dir().join(format!("spiral-quiet-{}", std::process::id()));
+        assert!(agent_prefs::change(&home, |prefs| {
+            prefs.hints = false;
+            prefs.tips = false;
+            prefs.changelog = false;
+        })
+        .is_ok());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        for piece in pieces {
+            assert!(cx.debug_bounds(piece).is_none(), "{piece}");
+        }
+        assert!(agent_prefs::change(&home, |prefs| *prefs = agent_prefs::Prefs::DEFAULT).is_ok());
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[gpui::test]
@@ -7334,7 +7666,8 @@ mod tests {
     fn settings_sends_the_main_windows_commands_there_and_closes_with_it(cx: &mut TestAppContext) {
         use spiral_gpui::menus::Command;
         cx.update(gpui_component::init);
-        cx.update(super::close_settings_with_main);
+        let home = std::env::temp_dir().join(format!("spiral-closed-{}", std::process::id()));
+        cx.update(|cx| super::close_settings_with_main(home, cx));
         let main = cx.add_window(|_, cx| Shell::idle(cx));
         cx.update(|cx| {
             cx.default_global::<super::Windows>().main = Some(main);
@@ -9211,7 +9544,12 @@ mod tests {
         cx.simulate_keystrokes("cmd-z cmd-z");
         assert_eq!(text(&shell, cx), written);
         // The mouse: a click in "version: 1", then a drag over one line.
-        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        // The project's tabs stand over the file.
+        let tabs = cx
+            .debug_bounds("project-tabs")
+            .map(|bounds| bounds.size.height);
+        let tabs = tabs.unwrap_or_default();
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y) + tabs);
         let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
         cx.simulate_keystrokes("cmd-up");
         cx.simulate_mouse_down(at(343.0, 212.0), left, none);
@@ -9839,5 +10177,304 @@ mod tests {
             assert!(cx.debug_bounds(tip).is_some(), "{tip}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A window on the Terminal, its settings in a home of its own.
+    fn terminal_window(cx: &mut TestAppContext) -> (gpui::Entity<Shell>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update_in(cx, |shell, window, cx| {
+            let _ = std::fs::remove_dir_all(&shell.home);
+            assert_eq!(look::load(&shell.home), None);
+            shell.show(Screen::Terminal, window, cx);
+        });
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn switch(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext, one: Switch, on: bool) {
+        shell.update(cx, |shell, cx| {
+            assert_eq!(prefs::set(&shell.home, one, on), Ok(()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_command_line_obeys_its_settings(cx: &mut TestAppContext) {
+        let (shell, cx) = terminal_window(cx);
+        shell.update(cx, |shell, _| {
+            shell.on_path = Some(vec!["/bin".into()]);
+            shell.command_line = "ls -a; nosuch".into();
+            let marks: Vec<Mark> = shell.command_marks().into_iter().map(|one| one.1).collect();
+            assert_eq!(
+                marks,
+                [Mark::Command, Mark::Flag, Mark::Operator, Mark::Unknown]
+            );
+        });
+        switch(&shell, cx, Switch::Highlight, false);
+        switch(&shell, cx, Switch::Underline, false);
+        shell.update(cx, |shell, _| {
+            assert!(shell.command_marks().is_empty());
+            shell.command_line.clear();
+        });
+        // A slash is typed while the commands do not answer it.
+        switch(&shell, cx, Switch::SlashCommands, false);
+        cx.simulate_keystrokes("/");
+        shell.update(cx, |shell, _| {
+            assert!(!shell.palette_open);
+            assert_eq!(shell.command_line, "/");
+            shell.command_line.clear();
+        });
+        switch(&shell, cx, Switch::SlashCommands, true);
+        cx.simulate_keystrokes("/");
+        shell.read_with(cx, |shell, _| assert!(shell.palette_open));
+    }
+
+    #[gpui::test]
+    fn a_middle_click_pastes_while_that_is_on(cx: &mut TestAppContext) {
+        let (shell, cx) = terminal_window(cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("make".into()));
+        let click = |cx: &mut VisualTestContext| {
+            let line = cx.debug_bounds("prompt-line");
+            assert!(line.is_some());
+            if let Some(line) = line {
+                let middle = gpui::MouseButton::Middle;
+                cx.simulate_mouse_down(line.center(), middle, Modifiers::default());
+                cx.run_until_parked();
+            }
+        };
+        switch(&shell, cx, Switch::MiddlePaste, false);
+        click(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.command_line, ""));
+        switch(&shell, cx, Switch::MiddlePaste, true);
+        click(cx);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.command_line, "make"));
+    }
+
+    #[gpui::test]
+    fn the_terminal_shows_help_and_the_command_being_read(cx: &mut TestAppContext) {
+        let (shell, cx) = terminal_window(cx);
+        assert!(cx.debug_bounds("terminal-help").is_some());
+        switch(&shell, cx, Switch::HelpBlock, false);
+        assert!(cx.debug_bounds("terminal-help").is_none());
+        shell.update(cx, |shell, cx| {
+            ran(shell, 2, 200);
+            shell.refresh_blocks(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("sticky-header").is_none(),
+            "nothing left yet"
+        );
+        shell.update(cx, |shell, cx| {
+            shell.blocks_scroll.scroll_by(600.0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sticky-header").is_some());
+        switch(&shell, cx, Switch::StickyHeader, false);
+        assert!(cx.debug_bounds("sticky-header").is_none());
+    }
+
+    static POSTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    #[gpui::test]
+    fn ends_and_bells_are_told_as_chosen(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering;
+        let (shell, cx) = terminal_window(cx);
+        let rung = ["done\x07".to_string()];
+        shell.update(cx, |shell, cx| {
+            shell.ring(&rung, cx);
+            assert_eq!(shell.bells, 0, "off until chosen");
+        });
+        switch(&shell, cx, Switch::Bell, true);
+        shell.update(cx, |shell, cx| {
+            shell.ring(&["quiet".to_string()], cx);
+            shell.ring(&rung, cx);
+            assert_eq!(shell.bells, 1);
+        });
+        shell.update(cx, |shell, cx| {
+            shell.post_notice = |_| {
+                POSTED.fetch_add(1, Ordering::Relaxed);
+            };
+            shell.finished("done", true, false, cx);
+            assert!(shell.toast.take().is_some());
+        });
+        switch(&shell, cx, Switch::AgentNotices, false);
+        switch(&shell, cx, Switch::DesktopNotices, true);
+        cx.deactivate_window();
+        shell.update(cx, |shell, cx| {
+            shell.finished("done", true, false, cx);
+            assert!(shell.toast.is_none());
+        });
+        assert_eq!(POSTED.load(Ordering::Relaxed), 1);
+    }
+
+    #[gpui::test]
+    fn the_start_and_the_close_obey_their_settings(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (shell, cx) = terminal_window(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            // A new version is said once, and new sessions begin where chosen.
+            let file = shell.home.join("settings.json");
+            assert!(std::fs::create_dir_all(&shell.home).is_ok());
+            let kept = r#"{"last_seen_version": "0.0.0", "default_session_mode": "terminal"}"#;
+            assert!(std::fs::write(file, kept).is_ok());
+            assert_eq!(look::load(&shell.home), None);
+            shell.show(Screen::NewConversation, window, cx);
+            shell.start_as_chosen(cx);
+            assert_eq!(shell.screen, Screen::Terminal);
+            let said = shell.toast.take().map(|toast| toast.0);
+            assert!(said.is_some_and(|said| said.starts_with("Spiral was updated")));
+            shell.start_as_chosen(cx);
+            assert!(shell.toast.is_none());
+            // The home folder is where the Terminal begins when chosen.
+            assert_eq!(prefs::pick(&shell.home, Choice::Folder, 2), Ok(()));
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            assert_eq!(shell.terminal_folder(), home);
+            // The chosen shell runs the commands.
+            assert_eq!(prefs::pick(&shell.home, Choice::Shell, 2), Ok(()));
+            assert_eq!(spiral_gpui::agent::shell(), "/bin/bash");
+            // A run under way is asked about only while the warning is on.
+            let run = spiral_gpui::agent::run("sleep 5", &std::env::temp_dir());
+            shell.command = run.ok();
+            assert!(shell.command.is_some());
+            assert_eq!(prefs::set(&shell.home, Switch::WarnQuit, false), Ok(()));
+            assert!(shell.may_close(super::Closing::Quit, window, cx));
+            assert_eq!(prefs::set(&shell.home, Switch::WarnQuit, true), Ok(()));
+            assert!(!shell.may_close(super::Closing::Quit, window, cx));
+            shell.command = None;
+        });
+    }
+
+    #[gpui::test]
+    fn another_shell_is_asked_for_its_commands(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (shell, cx) = terminal_window(cx);
+        shell.update(cx, |shell, cx| {
+            assert_eq!(prefs::pick(&shell.home, Choice::Shell, 3), Ok(()));
+            shell.find_path(cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            assert_eq!(shell.path_shell.as_deref(), Some("/bin/sh".as_ref()));
+            assert!(shell.on_path.is_some());
+            assert_eq!(prefs::pick(&shell.home, Choice::Shell, 2), Ok(()));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.path_shell.as_deref(), Some("/bin/bash".as_ref()));
+        });
+    }
+
+    #[gpui::test]
+    fn quitting_from_behind_still_asks_about_a_run(cx: &mut TestAppContext) {
+        use spiral_gpui::menus::{Command, MenuCommand};
+        cx.executor().allow_parking();
+        cx.update(gpui_component::init);
+        cx.update(super::answer_quit);
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let main = cx.update(|window, _| window.window_handle().downcast::<Shell>());
+        cx.update(|_, cx| cx.default_global::<super::Windows>().main = main);
+        shell.update(cx, |shell, _| {
+            shell.command = spiral_gpui::agent::run("sleep 5", &std::env::temp_dir()).ok();
+            assert!(shell.command.is_some());
+        });
+        cx.deactivate_window();
+        cx.update(|_, cx| cx.dispatch_action(&MenuCommand(Command::Quit)));
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| {
+            assert!(shell.asking_to_close, "the run is asked about");
+            shell.command = None;
+        });
+    }
+
+    #[gpui::test]
+    fn an_app_without_a_window_answers_a_second_launch(cx: &mut TestAppContext) {
+        use spiral_gpui::notify;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OPENED: AtomicUsize = AtomicUsize::new(0);
+        cx.executor().allow_parking();
+        let home = std::env::temp_dir().join(format!("spiral-windowless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let paths = notify::HandoffPaths::new(&home);
+        assert!(notify::heartbeat(&paths).is_ok());
+        cx.update(|cx| {
+            let open = |_: &mut gpui::App, _: Option<super::NotificationPayload>| {
+                OPENED.fetch_add(1, Ordering::Relaxed);
+            };
+            super::listen_without_window(home.clone(), open, cx);
+        });
+        let tick = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(super::Duration::from_secs(2));
+            cx.run_until_parked();
+        };
+        tick(cx);
+        assert_eq!(OPENED.load(Ordering::Relaxed), 0);
+        assert!(notify::request_focus(&paths).is_ok());
+        tick(cx);
+        assert_eq!(OPENED.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn sessions_come_back_only_while_restoring_is_on(cx: &mut TestAppContext) {
+        use spiral_core::projects::ProjectFolder;
+        let (shell, cx) = terminal_window(cx);
+        let enter = |shell: &mut Shell| {
+            let folder = ProjectFolder {
+                path: shell.home.to_string_lossy().into_owned(),
+                branch: None,
+                skills: 0,
+                missing: false,
+            };
+            shell.state.desk.place = Some("o/a".into());
+            shell.state.desk.folders.insert("o/a".into(), folder);
+        };
+        let reopen = |shell: &mut Shell| {
+            shell.blocks = Default::default();
+            shell.history.clear();
+            shell.keeper = Default::default();
+            shell.read_history();
+            shell.place_history();
+        };
+        shell.update(cx, |shell, _| {
+            assert!(std::fs::create_dir_all(&shell.home).is_ok());
+            enter(shell);
+            shell.read_history();
+            ran(shell, 2, 1);
+            shell.history.push("first".into());
+            shell.talk.ask("fix the port", false, 1);
+            shell.flush_history();
+            shell.talk = Default::default();
+            reopen(shell);
+            assert!(!shell.blocks.is_empty());
+            assert_eq!(prefs::set(&shell.home, Switch::Restore, false), Ok(()));
+            reopen(shell);
+            assert!(shell.blocks.is_empty() && shell.history.is_empty());
+            // Closing does not write the empty window over what was kept.
+            shell.flush_history();
+            // Nor does new work, typed or run, while it is not put back.
+            shell.command_line = "l".into();
+            shell.flush_history();
+            reopen(shell);
+            shell.command_line.clear();
+            shell.history.push("later".into());
+            assert!(shell.blocks.start("later", None, 2).is_some());
+            shell.flush_history();
+            assert_eq!(prefs::set(&shell.home, Switch::Restore, true), Ok(()));
+            shell.talk = Default::default();
+            shell.parked.clear();
+            reopen(shell);
+            let said: Vec<String> = shell.blocks.cards(9).into_iter().map(|c| c.title).collect();
+            assert_eq!(said.len(), 3, "{said:?}");
+            assert_eq!(said.last().map(String::as_str), Some("later"));
+            assert_eq!(shell.history.last().map(String::as_str), Some("later"));
+            assert!(shell.history.len() > 1);
+            assert_eq!(shell.command_line, "l");
+            assert_eq!(shell.talk.title(), Some("fix the port"));
+        });
     }
 }

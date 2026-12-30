@@ -398,6 +398,31 @@ impl Tree {
         std::fs::write(self.sent_note(), self.head()?).map_err(|error| error.to_string())
     }
 
+    /// A push reported as failed, such as one cut off at its time limit, may
+    /// still have arrived. The server is asked what the branch is at: where it
+    /// is this work's commit, the push did not fail (issue #5147).
+    pub fn landed(
+        &self,
+        pushed: Result<(), String>,
+        url: &str,
+        config: &[(String, String)],
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let Err(why) = pushed else { return Ok(()) };
+        let name = format!("refs/heads/{}", self.branch);
+        let there = git_far(&self.dir, &["ls-remote", url, &name], config, stop);
+        match (there, self.head()) {
+            (Ok(there), Ok(head))
+                if there
+                    .lines()
+                    .any(|line| line.split_once('\t') == Some((&head, &name))) =>
+            {
+                Ok(())
+            }
+            _ => Err(why),
+        }
+    }
+
     /// An agent may have amended or dropped commits that are out already. The
     /// branch is not rewritten: what it made comes on top of them.
     pub fn onward(&self, message: &str) -> Result<(), String> {

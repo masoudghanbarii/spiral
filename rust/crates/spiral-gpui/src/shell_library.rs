@@ -17,6 +17,13 @@ pub(super) struct Shown {
     pub scroll: gpui::ScrollHandle,
 }
 
+impl Shown {
+    /// The list last opened.
+    pub(super) fn kind(&self) -> Option<&Kind> {
+        self.kind.as_ref()
+    }
+}
+
 impl Shell {
     fn added_folders(&self) -> Vec<(String, PathBuf)> {
         self.state
