@@ -401,6 +401,10 @@ pub struct Scorecard {
     /// tracking carry. `0` for a run that never had a desktop.
     #[serde(default)]
     pub desktop_boot_seconds: f64,
+    /// The run's tokens and decode speed (issue #5292), from its
+    /// `model_turns` spans. `None` when the agent reported no turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throughput: Option<crate::throughput::Throughput>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -570,7 +574,10 @@ fn score_run(
         desktop_boot_seconds: 0.0,
         principal: None,
         environment: None,
+        throughput: None,
     };
+    let mut turns = Vec::new();
+    let mut rolled_back = false;
     let mut started: Option<(String, f64)> = None; // the earliest run_started
     let mut finished: Option<(String, f64, bool)> = None; // ts, epoch, status == "success"
                                                           // The finish's own `attrs.status` spelling (issue #217): the
@@ -799,11 +806,17 @@ fn score_run(
                     }
                 }
             }
+            // One attempt's model turns (issue #5292), summed below.
+            crate::throughput::MODEL_TURNS_KIND => {
+                turns.extend(crate::throughput::turns_of_span(span))
+            }
+            "rolled_back" => rolled_back = true,
             // Kinds not listed (any future dialect) touch no field.
             _ => {}
         }
     }
 
+    card.throughput = crate::throughput::rollup(&turns, rolled_back);
     card.first_pass_ci = first_conclusion_success;
     card.time_to_green_s = time_to_green.filter(|seconds| seconds.is_finite());
     // The context-usage readings (issue #295): the peak across every

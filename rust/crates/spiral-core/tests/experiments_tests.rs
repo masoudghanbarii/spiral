@@ -85,6 +85,7 @@ fn card(
         desktop_boot_seconds: 0.0,
         principal: None,
         environment: None,
+        throughput: None,
     }
 }
 

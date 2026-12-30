@@ -1727,6 +1727,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         desktop_boot_seconds: 0.0,
         principal: None,
         environment: None,
+        throughput: None,
     }
 }
 
