@@ -339,7 +339,7 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
 }
 
 fn row_of(session: &Session, items_show: bool) -> SessionRow {
-    let (glyph, status, color) = state_parts(session.state);
+    let (glyph, status, color) = state_parts(session.state, session.usage_limit);
     SessionRow {
         glyph: glyph.into(),
         // The sidebar's live dot is one gold darker than the lists'.
@@ -362,6 +362,7 @@ pub(crate) fn preview() -> View {
             issue,
         },
         state: Some(state),
+        usage_limit: false,
         selected: issue == 131,
     };
     let closed = |name: &str, sessions: Vec<Session>| Project {

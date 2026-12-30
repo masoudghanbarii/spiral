@@ -26,7 +26,7 @@ struct Row {
 }
 
 fn row_of(row: &OverviewRow) -> Row {
-    let (glyph, _, color) = state_parts(row.agent.state);
+    let (glyph, _, color) = state_parts(row.agent.state, row.agent.usage_limit);
     let item = row.agent.item.as_ref();
     let detail: Vec<String> = [
         row.title.clone(),
