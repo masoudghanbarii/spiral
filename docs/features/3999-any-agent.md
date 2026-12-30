@@ -17,7 +17,9 @@ Spiral gives no agent a connector's key. A writing Claude Code gets the servers 
 read the keys of those servers, as can each started server.
 
 While an agent has servers or a key of yours, the repository's own settings and hooks
-do not load. Claude Code still reads its `CLAUDE.md`; OpenCode, with a key named by
-`key-env`, reads neither its project configuration nor its `AGENTS.md`. An agent that
+do not load. Claude Code still reads its `CLAUDE.md`. OpenCode, with a key named by
+`key-env`, does not read its project configuration; the `AGENTS.md` files up to the
+repository's root are named to it as instructions, except a link that leads out of
+the repository. An agent that
 may run commands runs as you, so it can do what any program of yours can, and a
 command it runs sees its environment.

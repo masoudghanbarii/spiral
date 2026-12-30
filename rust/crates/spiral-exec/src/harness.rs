@@ -9,6 +9,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use spiral_core::failure_cause::select;
 use spiral_core::harness::{Agent, May, Program, Roster, Said};
 use spiral_core::redact::redact;
@@ -138,8 +139,56 @@ pub fn command(
         }
     }
     command.envs(agent.env(may).iter().copied());
-    give(&mut command, agent, may, dir, key, mcp);
+    // What the person set, unless it stays out of the agent's environment.
+    let own = std::env::var(OPENCODE_CONFIG)
+        .ok()
+        .filter(|value| !agent.foreign(OPENCODE_CONFIG, value));
+    give(&mut command, agent, may, dir, key, mcp, own.as_deref());
     Ok(command)
+}
+
+const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// The `AGENTS.md` files from `dir` up to the repository's root, outermost
+/// first. A repository chooses where a link of its own points, so one that
+/// leads out of it is left out. So is a path OpenCode would not take as it
+/// stands: it reads `*`, `?`, `[` as a pattern and `{` as a variable.
+fn instructions(dir: &Path) -> Vec<String> {
+    let Ok(dir) = dir.canonicalize() else {
+        return Vec::new();
+    };
+    let root = dir.ancestors().find(|at| at.join(".git").exists());
+    let root = root.unwrap_or(&dir);
+    let below = dir.ancestors().take_while(|at| at.starts_with(root));
+    let mut found: Vec<String> = below
+        .filter_map(|at| at.join("AGENTS.md").canonicalize().ok())
+        .filter(|file| file.starts_with(root) && file.is_file())
+        .filter_map(|file| file.to_str().map(String::from))
+        .filter(|file| !file.contains(['*', '?', '[', '{']))
+        .collect();
+    found.reverse();
+    found
+}
+
+/// The person's OpenCode configuration with `files` among its instructions.
+/// `None` where there is nothing to add, or theirs cannot be read as JSON and
+/// so stays as it is.
+fn instructed(own: Option<&str>, files: Vec<String>) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut config: Value = match own.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => serde_json::from_str(text).ok()?,
+        None => Value::Object(Default::default()),
+    };
+    let listed = config
+        .as_object_mut()?
+        .entry("instructions")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    listed
+        .as_array_mut()?
+        .extend(files.into_iter().map(Value::String));
+    Some(config.to_string())
 }
 
 /// Put in what Spiral gives of its own: the person's key and the servers.
@@ -152,6 +201,7 @@ fn give(
     dir: &Path,
     key: Option<&str>,
     mcp: Option<&Delivery>,
+    own: Option<&str>,
 ) {
     let key = key.zip(agent.key_env());
     let mcp = mcp.filter(|given| !given.names.is_empty());
@@ -165,11 +215,15 @@ fn give(
                     .arg(dir)
                     .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
             }
-            // Its plugins and servers. Its AGENTS.md goes with them.
+            // Its plugins and servers. Its AGENTS.md goes with them, so
+            // those files are named again.
             Program::OpenCode => {
                 command
                     .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
                     .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1");
+                if let Some(config) = instructed(own, instructions(dir)) {
+                    command.env(OPENCODE_CONFIG, config);
+                }
             }
             // Codex reads a repository's settings only if the person trusts
             // it, and a custom command is the person's own.
@@ -390,7 +444,15 @@ mod tests {
         if program == Program::OpenCode {
             agent.key_env = Some("OWN_AGENT_KEY".into());
         }
-        give(&mut command, &agent, may, Path::new("/work"), key, None);
+        give(
+            &mut command,
+            &agent,
+            may,
+            Path::new("/work"),
+            key,
+            None,
+            None,
+        );
         let words = command.get_args().map(|word| word.to_string_lossy().into());
         let names = command
             .get_envs()
@@ -436,6 +498,7 @@ mod tests {
             Path::new("/work"),
             None,
             Some(&servers),
+            None,
         );
         let words: Vec<_> = command.get_args().collect();
         assert_eq!(
@@ -456,6 +519,60 @@ mod tests {
         let (words, names) = given(Program::Claude, May::Read, Some("sesame"));
         assert!(words.is_empty());
         assert_eq!(names, ["ANTHROPIC_API_KEY"]);
+    }
+
+    #[test]
+    fn a_keyed_opencode_is_told_its_agents_files() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let base = home.path().canonicalize()?;
+        let repo = base.join("repo");
+        let deep = repo.join("a/b");
+        std::fs::create_dir_all(&deep)?;
+        std::fs::create_dir(repo.join(".git"))?;
+        // Above the repository, and so none of its own.
+        std::fs::write(base.join("AGENTS.md"), "outside")?;
+        std::fs::write(repo.join("AGENTS.md"), "root")?;
+        std::os::unix::fs::symlink(base.join("AGENTS.md"), repo.join("a/AGENTS.md"))?;
+        std::fs::write(deep.join("AGENTS.md"), "deep")?;
+        let found = instructions(&deep);
+        let named = |path: &Path| path.join("AGENTS.md").display().to_string();
+        assert_eq!(found, [named(&repo), named(&deep)]);
+
+        // A link whose target OpenCode would expand.
+        std::fs::remove_file(deep.join("AGENTS.md"))?;
+        std::fs::write(deep.join("*"), "star")?;
+        std::os::unix::fs::symlink("*", deep.join("AGENTS.md"))?;
+        assert_eq!(instructions(&deep), [named(&repo)]);
+
+        let own = r#"{"model":"a/b","instructions":["mine.md"]}"#;
+        let config = instructed(Some(own), vec!["/r/AGENTS.md".into()]);
+        let config: Value = serde_json::from_str(&config.unwrap_or_default())?;
+        assert_eq!(config["model"], "a/b");
+        assert_eq!(
+            config["instructions"],
+            serde_json::json!(["mine.md", "/r/AGENTS.md"])
+        );
+        assert_eq!(instructed(Some("// mine"), vec!["x".into()]), None);
+        assert_eq!(instructed(Some(own), Vec::new()), None);
+
+        let mut command = Command::new("agent");
+        let mut agent = Agent::of(Program::OpenCode);
+        agent.key_env = Some("OWN_AGENT_KEY".into());
+        give(
+            &mut command,
+            &agent,
+            May::Write,
+            &repo,
+            Some("sesame"),
+            None,
+            None,
+        );
+        let set = command
+            .get_envs()
+            .find(|(name, _)| *name == OPENCODE_CONFIG)
+            .and_then(|(_, value)| value?.to_str());
+        assert_eq!(set, instructed(None, vec![named(&repo)]).as_deref());
+        Ok(())
     }
 
     #[test]
