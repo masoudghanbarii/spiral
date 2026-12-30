@@ -607,14 +607,16 @@ mod tests {
     }
 
     #[test]
-    fn a_temp_home_takes_its_backups_with_it() {
+    fn a_temp_home_takes_its_backups_with_it() -> io::Result<()> {
         let home = TempHome::new();
-        let root = home.path().parent().map(Path::to_path_buf).expect("root");
+        let root = home.path().parent().map(Path::to_path_buf);
+        let root = root.ok_or_else(|| io::Error::other("no root"))?;
         assert_ne!(root, std::env::temp_dir(), "a root of its own");
         write(&backup_path(home.path()).join("left.json"), "{}");
         assert!(sibling_backup(home.path()).is_some());
         drop(home);
         assert!(!root.exists(), "nothing is left for a later run");
+        Ok(())
     }
 
     // ---- pitfall 1: a stale schema is caught and the process starts ----
