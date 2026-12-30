@@ -2,6 +2,7 @@
 //! same words for GitHub and GitLab; each asks its own API.
 
 use serde_json::{json, Value};
+use spiral_core::ci_poll::{ending, Ending};
 use spiral_core::factory_line::work::Checks;
 use spiral_core::factory_line::work::{judged, title};
 
@@ -51,6 +52,55 @@ pub enum For {
 }
 
 const DRAFT: &str = "Draft: ";
+
+/// The connector and scope a rerun needs.
+pub(super) const RERUN: (&str, &str) = ("github-actions", "github-actions");
+
+/// One check of a commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub name: String,
+    pub ending: Ending,
+    /// A check run's id: a new attempt has a new one.
+    pub id: Option<u64>,
+    /// The Actions workflow run it is a job of; what has none cannot be
+    /// started again from here.
+    pub workflow: Option<u64>,
+}
+
+impl Checked {
+    fn new(name: String, word: &str) -> Checked {
+        Checked {
+            name,
+            ending: ending(word),
+            id: None,
+            workflow: None,
+        }
+    }
+}
+
+/// `.../actions/runs/<run>/job/<job>`, for a check of GitHub Actions only.
+fn workflow_of(check: &Value) -> Option<u64> {
+    if check["app"]["slug"].as_str() != Some("github-actions") {
+        return None;
+    }
+    let url = check["details_url"].as_str()?;
+    let after = url.split_once("/actions/runs/")?.1;
+    after.split('/').next()?.parse().ok()
+}
+
+/// How the checks of a commit stand, taken together.
+pub fn stand(checks: &[Checked]) -> Checks {
+    let each = checks.iter().map(|one| {
+        let passed = match one.ending {
+            Ending::Passed | Ending::Neutral => Some(true),
+            Ending::Failed => Some(false),
+            Ending::Running => None,
+        };
+        (one.name.clone(), passed)
+    });
+    judged(&each.collect::<Vec<_>>())
+}
 
 impl<'a> Code<'a> {
     /// `None` where the step has no code home. A step that names another home
@@ -318,37 +368,36 @@ impl<'a> Code<'a> {
         }
     }
 
-    /// How the checks of a commit stand.
-    pub fn checks(&self, commit: &str) -> Result<Checks, Trouble> {
+    /// The checks of a commit.
+    pub fn checks(&self, commit: &str) -> Result<Vec<Checked>, Trouble> {
         let what = "read the checks";
-        let mut all: Vec<(String, Option<bool>)> = Vec::new();
+        let mut all: Vec<Checked> = Vec::new();
         if !self.hub() {
             let path = format!("/pipelines?sha={}&per_page=1", part(commit));
             let found = self.found(For::Checks, what, &path)?;
             let one = &found[0];
-            let passed = match one["status"].as_str() {
-                None => return Ok(Checks::None),
-                Some("success" | "skipped") => Some(true),
-                Some("failed" | "canceled") => Some(false),
-                Some(_) => None,
+            let Some(status) = one["status"].as_str() else {
+                return Ok(all);
             };
-            all.push((format!("pipeline {}", one["id"]), passed));
-            return Ok(judged(&all));
+            all.push(Checked::new(format!("pipeline {}", one["id"]), status));
+            return Ok(all);
         }
         for page in 1..=10 {
             let path = format!("/commits/{commit}/check-runs?per_page=100&page={page}");
             let found = self.found(For::Checks, what, &path)?;
             let runs = found["check_runs"].as_array().cloned().unwrap_or_default();
             all.extend(runs.iter().map(|one| {
-                let name = one["name"].as_str().unwrap_or("a check").to_string();
-                let passed = match one["status"].as_str() {
-                    Some("completed") => Some(matches!(
-                        one["conclusion"].as_str(),
-                        Some("success" | "neutral" | "skipped")
-                    )),
-                    _ => None,
+                let name = one["name"].as_str().unwrap_or("a check");
+                let word = match one["status"].as_str() {
+                    // Ended with no word of how is no pass.
+                    Some("completed") => one["conclusion"].as_str().unwrap_or("unknown"),
+                    _ => "pending",
                 };
-                (name, passed)
+                Checked {
+                    id: one["id"].as_u64(),
+                    workflow: workflow_of(one),
+                    ..Checked::new(name.to_string(), word)
+                }
             }));
             if runs.len() < 100 {
                 break;
@@ -359,14 +408,25 @@ impl<'a> Code<'a> {
         let found = self.found(For::Checks, what, &path)?;
         for one in found["statuses"].as_array().into_iter().flatten() {
             let name = one["context"].as_str().unwrap_or("a check").to_string();
-            let passed = match one["state"].as_str() {
-                Some("success") => Some(true),
-                Some("pending") | None => None,
-                Some(_) => Some(false),
-            };
-            all.push((name, passed));
+            all.push(Checked::new(
+                name,
+                one["state"].as_str().unwrap_or("pending"),
+            ));
         }
-        Ok(judged(&all))
+        Ok(all)
+    }
+
+    /// Whether this project may start workflows again.
+    pub fn may_rerun(&self) -> bool {
+        self.hub() && self.desk.may(RERUN.0, RERUN.1).is_ok()
+    }
+
+    /// Ask for the failed jobs of one workflow run again.
+    pub fn rerun(&self, workflow: u64) -> Result<(), Trouble> {
+        let path = format!("{}/actions/runs/{workflow}/rerun-failed-jobs", self.at);
+        let what = format!("rerun the failed jobs of workflow run {workflow}");
+        let sent = self.desk.send(RERUN, &what, "POST", &path, json!({}));
+        sent.map(drop).map_err(|(_, trouble)| trouble)
     }
 
     /// What people said to the pull request as it stands: `Some(true)` when

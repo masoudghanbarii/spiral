@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 use std::time::Duration;
 
 use spiral_core::branch_status::BranchStatus;
+use spiral_core::ci_poll::{ending, Ending};
 use spiral_core::run_diff::{frozen_paths, Change, CheckState, PullFacts};
 use spiral_core::serde_json::{self, Value};
 use spiral_core::span::ItemRef;
@@ -266,10 +267,10 @@ fn parse_pull(json: &str) -> Option<(Option<String>, PullFacts)> {
             let name = word(check, "name").or_else(|| word(check, "context"))?;
             // A check run has a conclusion once it ended; a status a state.
             let ended = word(check, "conclusion").or_else(|| word(check, "state"));
-            let state = match ended.as_deref() {
-                Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => CheckState::Passed,
-                None | Some("PENDING" | "EXPECTED") => CheckState::Running,
-                Some(_) => CheckState::Failed,
+            let state = match ending(ended.as_deref().unwrap_or("")) {
+                Ending::Passed | Ending::Neutral => CheckState::Passed,
+                Ending::Running => CheckState::Running,
+                Ending::Failed => CheckState::Failed,
             };
             Some((name, state))
         })

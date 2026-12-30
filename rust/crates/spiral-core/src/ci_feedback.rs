@@ -37,6 +37,7 @@
 //! edges (`spiral-exec`'s GitHub reader, the CLI's `spiral ci
 //! feedback`).
 
+use crate::ci_poll::{ending, Ending};
 use crate::span::{span_id, ItemRef, Span, Stage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -204,9 +205,7 @@ fn attr_u64(attrs: &Map<String, Value>, key: &str) -> Option<u64> {
 }
 
 /// The newest failing `ci_completed` fact of the item's spans, the
-/// decision's subject. A `failure` conclusion is the red gate; the
-/// other non-success spellings (`timed_out`, `cancelled`) ride the same
-/// feedback: the checks did not pass, the revise round asks why.
+/// decision's subject. Which conclusions fail is [`ending`]'s to say.
 pub fn failing_ci(spans: &[Span]) -> Option<&Span> {
     spans.iter().rev().find(|span| {
         span.kind == "ci_completed"
@@ -214,7 +213,7 @@ pub fn failing_ci(spans: &[Span]) -> Option<&Span> {
                 .attrs
                 .get("conclusion")
                 .and_then(Value::as_str)
-                .is_some_and(|conclusion| conclusion != "success" && !conclusion.is_empty())
+                .is_some_and(|conclusion| ending(conclusion) == Ending::Failed)
     })
 }
 
