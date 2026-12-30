@@ -852,6 +852,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // span's own words, kept by the span loop and attached only while
     // the state it folded to still stands.
     let mut park_note: Option<String> = None;
+    // Parked for an agent CLI update, the one park a retry resumes.
+    let mut cli_parked = false;
     // The turn rows (issue #4684): every tool or subagent observation
     // this stream carries, open until its own observation settles -
     // what the finalization reads as its outstanding set at the
@@ -1571,10 +1573,18 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             "deploy_healthy" => state = Some(ItemState::Live),
             "rolled_back" => state = Some(ItemState::RolledBack),
             "parked" => {
+                cli_parked = false;
                 // The park's status note (issue #186): the newest park's
                 // own words, folded with the state move - a re-park
                 // replaces the earlier note wholesale, so the view
                 // speaks the present truth.
+                state = Some(ItemState::Parked);
+                park_note = park_note_of(span);
+            }
+            // An agent CLI too old for the run (issue #5060): waits for
+            // the operator's update, never a failure.
+            crate::cli_version::UPDATE_KIND => {
+                cli_parked = true;
                 state = Some(ItemState::Parked);
                 park_note = park_note_of(span);
             }
@@ -1585,6 +1595,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // (:detail prose, or the stable `reason` code) are this
             // park's status note (issue #186).
             "run_denied" => {
+                cli_parked = false;
                 state = Some(ItemState::Parked);
                 park_note = park_note_of(span);
             }
@@ -1596,6 +1607,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // operator's dashboard shows the denied item and *why*
             // nothing ever queued for it.
             "plugin_denied" => {
+                cli_parked = false;
                 state = Some(ItemState::Parked);
                 park_note = park_note_of(span);
             }
@@ -1648,7 +1660,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 // item moves - the appended span is a new record linked
                 // to the same work item, and every span of the failed
                 // run stays readable in place (the store is append-only).
-                if state == Some(ItemState::Failed) {
+                // An item parked for an agent CLI update (issue #5060)
+                // moves too: the retry is how it resumes.
+                if state == Some(ItemState::Failed)
+                    || cli_parked && state == Some(ItemState::Parked)
+                {
                     state = Some(ItemState::Queued);
                 }
             }

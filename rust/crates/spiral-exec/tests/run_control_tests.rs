@@ -26,8 +26,9 @@ const REPO: &str = "octo/widget";
 /// `session` makes runs report a provider session.
 const STUB: &str = r#"#!/bin/bash
 dir="$(cd "$(dirname "$0")" && pwd)"
-# A transcript read (`api get`) is not a build.
+# A transcript read (`api get`) and a version probe are not builds.
 [ "$1" = api ] && { echo '{"data":[]}'; exit 0; }
+[ "$1" = --version ] && { echo 1.0.0; exit 0; }
 printf '%s\n' "$*" | tr '\n' ' ' >> "$dir/argv.log"
 printf '\n' >> "$dir/argv.log"
 [ -f "$dir/session" ] && printf '{"sessionID":"ses_stub1"}\n'
@@ -349,6 +350,7 @@ fn base_config() -> RunnerConfig {
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
         credit_ledger_home: None,
         usage_windows: Vec::new(),
     }

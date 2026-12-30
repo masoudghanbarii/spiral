@@ -2776,6 +2776,7 @@ fn api_workitems(options: &Options, credential: &RequestCredential, query: &str)
     if let Some(wanted) = &status_filter {
         filter_status(&mut payload, wanted);
     }
+    recheck_cli_updates(&mut payload, &options.factory_root_path());
     // The scoped field gate (issue #124): the optional task and
     // role/creator fields ship only to callers holding the field scope.
     gate_provenance(&mut payload, credential);
@@ -2784,6 +2785,35 @@ fn api_workitems(options: &Options, credential: &RequestCredential, query: &str)
         payload.to_string().as_bytes(),
         "application/json; charset=utf-8",
     )
+}
+
+/// A card offered against an older minimum is withdrawn (issue #5060).
+/// An unloadable factory leaves the cards as they are.
+fn recheck_cli_updates(payload: &mut Value, root: &std::path::Path) {
+    let Some(rows) = payload.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut factory = None;
+    for row in rows {
+        let repo = row
+            .get("item")
+            .and_then(Value::as_str)
+            .and_then(|item| item.split_once('#'))
+            .map(|(repo, _)| repo.to_string());
+        let (Some(repo), Some(slot)) = (repo, row.get_mut("cli_update")) else {
+            continue;
+        };
+        let loaded =
+            factory.get_or_insert_with(|| spiral_store::factory_files::load_factory(root).ok());
+        let Some((factory, _, _)) = loaded else {
+            return;
+        };
+        if let Ok(mut card) = serde_json::from_value::<spiral_core::cli_version::Card>(slot.clone())
+        {
+            card.recheck(factory.agent_settings(&repo).min_cli_version.as_deref());
+            *slot = serde_json::to_value(card).unwrap_or(Value::Null);
+        }
+    }
 }
 
 /// The `?status=` filter of the work-items read (issue #189): the parsed
@@ -3118,6 +3148,15 @@ pub fn workitems_payload(home: &str) -> Value {
             );
             // The raised needs-you flag (issue #5176): its own field,
             // never part of `state`; null when nothing is raised.
+            // The CLI update card (issue #5060).
+            if view.state == Some(ItemState::Parked) {
+                if let Some(card) = spiral_core::cli_version::card(spans) {
+                    obj.insert(
+                        "cli_update".into(),
+                        serde_json::to_value(card).unwrap_or(Value::Null),
+                    );
+                }
+            }
             obj.insert(
                 "needs_you".into(),
                 serde_json::to_value(spiral_core::needs_you::fold(spans)).unwrap_or(Value::Null),
@@ -7030,6 +7069,116 @@ fn api_activity(options: &Options, query: &str) -> Vec<u8> {
         200,
         serde_json::json!({"schema": 1, "entries": entries, "truncated": truncated}),
     )
+}
+
+/// The user-state namespace of the inbox's read marks (issue #5049).
+const INBOX_NS: &str = "inbox";
+/// The most marks one request may set.
+const INBOX_MARKS: usize = 500;
+
+fn inbox_json(code: u16, value: Value) -> Vec<u8> {
+    send(
+        code,
+        value.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The one query behind the badge and the list: the feed as `user` sees
+/// it.
+fn read_inbox(options: &Options, user: &str) -> Result<spiral_core::inbox::Inbox, (u16, String)> {
+    let home = resolve_home(options);
+    let store = spiral_store::user_state::UserStateStore::open(&home)
+        .map_err(|e| (500, format!("user state: {e}")))?;
+    let read = store
+        .read_namespace(user, INBOX_NS)
+        .map_err(|e| (500, format!("user state: {e}")))?
+        .into_iter()
+        .map(|entry| entry.key)
+        .collect();
+    let batch = TraceStoreReader::open(&home)
+        .read_all_items()
+        .map_err(|e| (500, format!("trace store: {e}")))?;
+    let (spans, _) = batch.into_spans();
+    let repos = std::fs::read_to_string(home.join("local.toml"))
+        .ok()
+        .and_then(|text| spiral_core::runner::runner_home_config(&text))
+        .map(|config| config.repos)
+        .unwrap_or_default();
+    let detached = |item: &ItemRef| {
+        repos
+            .get(&format!("{}/{}", item.owner, item.repo))
+            .is_some_and(|path| !std::path::Path::new(path).exists())
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs_f64())
+        .unwrap_or_default();
+    Ok(spiral_core::inbox::inbox(&spans, now, &read, &detached))
+}
+
+/// GET /api/inbox (issue #5049): `{"entries": [...], "unread": N}`.
+fn api_inbox(options: &Options, credential: Option<&RequestCredential>) -> Vec<u8> {
+    let Some(credential) = credential else {
+        return inbox_json(500, serde_json::json!({"error": "authorization_state"}));
+    };
+    match read_inbox(options, &credential.id) {
+        Ok(inbox) => inbox_json(200, serde_json::to_value(inbox).unwrap_or_default()),
+        Err((code, message)) => inbox_json(
+            code,
+            serde_json::json!({"error": "inbox", "message": message}),
+        ),
+    }
+}
+
+/// POST /api/inbox/read `{"ids": [...]}` (issue #5049): marks listed
+/// entries read and answers the feed that follows. Ids the feed does not
+/// list are ignored.
+fn api_inbox_read(
+    options: &Options,
+    credential: Option<&RequestCredential>,
+    request: &Request,
+) -> Vec<u8> {
+    let Some(credential) = credential else {
+        return inbox_json(500, serde_json::json!({"error": "authorization_state"}));
+    };
+    let ids = serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .and_then(|body| body.get("ids").cloned())
+        .and_then(|ids| serde_json::from_value::<Vec<String>>(ids).ok())
+        .filter(|ids| ids.len() <= INBOX_MARKS);
+    let Some(ids) = ids else {
+        return inbox_json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": format!("ids must be at most {INBOX_MARKS} strings")}),
+        );
+    };
+    let mark = || -> Result<(), (u16, String)> {
+        let listed = read_inbox(options, &credential.id)?;
+        let home = resolve_home(options);
+        let store = spiral_store::user_state::UserStateStore::open(&home)
+            .map_err(|e| (500, format!("user state: {e}")))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or_default();
+        for entry in listed.entries.iter().filter(|entry| !entry.read) {
+            if ids.contains(&entry.id) {
+                store
+                    .upsert(&credential.id, INBOX_NS, &entry.id, true.into(), None, now)
+                    .map_err(|e| (503, format!("user state: {e}")))?;
+            }
+        }
+        Ok(())
+    };
+    match mark() {
+        Ok(()) => api_inbox(options, Some(credential)),
+        Err((code, message)) => inbox_json(
+            code,
+            serde_json::json!({"error": "inbox", "message": message}),
+        ),
+    }
 }
 
 /// Percent-decode a request-target fragment (the dashboard sends the item
@@ -13101,7 +13250,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 56] = [
+pub const DASHBOARD_SCOPES: [&str; 58] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -13231,6 +13380,9 @@ pub const DASHBOARD_SCOPES: [&str; 56] = [
     // The outbox console (issue #1594): the dashboard lists the owner
     // notification outbox state and its delivery history.
     "read:outbox",
+    // The unread activity feed and its read marks (issue #5049).
+    "read:inbox",
+    "write:inbox",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -13335,6 +13487,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The attention-event log (issue #298): the watcher's record,
         // newest first (?limit= names the tail's length).
         ("GET", "/api/notifications") => resource_route("notifications"), // issue #298
+        // The unread activity feed and its badge count (issue #5049).
+        ("GET", "/api/inbox") => resource_route("inbox"),
         // The desktop-control channel's poll (issue #1695): a read of
         // the queued commands.
         ("GET", "/api/desktop/commands") => resource_route("desktop"),
@@ -13389,6 +13543,16 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     return Some(RoutePermission {
                         action: "write",
                         resource: "user_state",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The inbox's read marks (issue #5049).
+                if path == "/api/inbox/read" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "inbox",
                         item: None,
                         stream: false,
                         field_scope: false,
@@ -15388,7 +15552,9 @@ fn handle_conn(
         // compare-and-swap write inside the caller's own namespace -
         // the identity names the user, the body names the key, value
         // and the CAS token.
-        else if path == "/api/user_state" {
+        else if path == "/api/inbox/read" {
+            api_inbox_read(options, credential.as_ref(), &request)
+        } else if path == "/api/user_state" {
             match credential {
                 Some(ref credential) => api_user_state_upsert(options, &credential.id, &request),
                 None => send(
@@ -15528,6 +15694,8 @@ fn handle_conn(
         api_memory(options, &query) // issue #342
     } else if path == "/api/notifications" {
         api_notifications(options, &query) // issue #298
+    } else if path == "/api/inbox" {
+        api_inbox(options, credential.as_ref()) // issue #5049
     } else if path == "/api/activity" {
         api_activity(options, &query) // issue #5183
     } else if path == "/api/actions" {

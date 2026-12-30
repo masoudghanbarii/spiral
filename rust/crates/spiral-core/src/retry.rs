@@ -4,7 +4,7 @@
 //!
 //!   - [`plan`], the pure check: the item's spans say whether a retry may
 //!     start, and why not when it may not - a run still in flight
-//!     (collision), an item not in the failed state, or a failed run
+//!     (collision), an item neither failed nor parked for a CLI update, or a run
 //!     whose root `run_started` span is gone (the restart signal would
 //!     fail silently);
 //!   - [`RetryStatus`], the button state: whether a retry is allowed
@@ -171,6 +171,21 @@ pub fn plan(spans: &[Span]) -> Result<RetryPlan, Rejection> {
             reason: "the work item's trace is empty - no stored root event".to_string(),
         });
     }
+    // A park for an agent CLI update (issue #5060) is retried too. Its
+    // run is over, though its finish is fleet-level and not in this trace,
+    // and no run has started since or there would be no card.
+    if fold(spans).state == Some(ItemState::Parked) && crate::cli_version::card(spans).is_some() {
+        let park = spans
+            .iter()
+            .rev()
+            .find(|span| span.kind == crate::cli_version::UPDATE_KIND);
+        if let Some((Some(of_run), ts)) = park.map(|span| (span.run, span.ts.clone())) {
+            return Ok(RetryPlan {
+                of_run,
+                failed_ts: Some(ts),
+            });
+        }
+    }
     // Every run number the spans carry, with each run's status.
     let statuses = run_statuses(spans);
     // Pitfall: a retry colliding with an in-flight attempt. Any run the
@@ -276,7 +291,10 @@ pub fn status(spans: &[Span]) -> RetryStatus {
         }
         None => (None, false),
     };
-    let of_run = last_failed_run(spans);
+    let of_run = plan(spans)
+        .ok()
+        .map(|plan| plan.of_run)
+        .or_else(|| last_failed_run(spans));
     match rejection {
         None => RetryStatus {
             allowed: true,

@@ -311,6 +311,8 @@ pub struct RunnerConfig {
     /// that credits may be scoped to. Empty (no windows declared) means all
     /// credits are all-scope by default.
     pub usage_windows: Vec<String>,
+    /// Each repository's minimum agent CLI version (issue #5060).
+    pub min_cli_versions: BTreeMap<String, String>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -2293,6 +2295,9 @@ pub fn run_one(
     // carries a follow-up names it on the `run_started` span, so the
     // timeline shows what context the attempt received - read the same
     // material the prompt renders, never the raw payload again.
+    // The CLI this run resolved and the factory's minimum (issue #5060).
+    let cli = agent.cli_info();
+    let min_cli = config.min_cli_versions.get(&repo_full).cloned();
     let mut started = run_started_span(
         item,
         run,
@@ -2308,6 +2313,18 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    if let Some(cli) = cli.as_ref() {
+        started.attrs.insert("cli_path".into(), json!(cli.path));
+        started
+            .attrs
+            .insert("cli_version".into(), json!(cli.version));
+        started
+            .attrs
+            .insert("cli_ownership".into(), json!(cli.ownership));
+    }
+    if let Some(min) = min_cli.as_deref() {
+        started.attrs.insert("min_cli_version".into(), json!(min));
+    }
     // Held until this function returns: while it is, no other runner on
     // this home may answer for the run (issue #4678).
     let owner_lock = run_control::own(store, item, run);
@@ -3066,7 +3083,15 @@ pub fn run_one(
             true
         })
     };
-    while let Some(model) = next_model(&config.chain, attempts) {
+    // A CLI below the factory's minimum is never launched; a refusal a
+    // model makes is read off each failed attempt.
+    let mut update_needed = min_cli.clone().filter(|min| {
+        cli.as_ref()
+            .and_then(|cli| cli.version.as_deref())
+            .is_some_and(|have| spiral_core::cli_version::older(have, min))
+    });
+    let outdated = update_needed.is_some();
+    while let Some(model) = next_model(&config.chain, attempts).filter(|_| !outdated) {
         if stop_signal.requested() {
             operator_stop = Some(true);
             break;
@@ -3610,6 +3635,13 @@ pub fn run_one(
             {
                 quota_signal = Some(signal);
             }
+            if let Some(required) = attempt_log
+                .as_deref()
+                .and_then(attempt_transcript_tail)
+                .and_then(|tail| spiral_core::cli_version::refusal(&tail))
+            {
+                update_needed = Some(required);
+            }
         }
         if attempts < config.chain.len() {
             let next =
@@ -3646,6 +3678,12 @@ pub fn run_one(
     }
 
     let t_end = now();
+    let update_needed =
+        update_needed.filter(|_| started.is_none() && operator_stop.is_none() && lost.is_none());
+    if update_needed.is_some() {
+        // Waiting out a quota window would not update the CLI.
+        quota_signal = None;
+    }
     // The quota pause's decision (issue #158): a line's-end-of-walk
     // move - only a chain that ended with nothing started and a live
     // quota signal may pause. The lineage numbers through the resume
@@ -3889,7 +3927,7 @@ pub fn run_one(
                     // is the honest finish spelling: a stop that was
                     // not the agent's failure.)
                     "interrupted"
-                } else if was_killed {
+                } else if was_killed || update_needed.is_some() {
                     "interrupted"
                 } else {
                     "failed"
@@ -4287,6 +4325,26 @@ pub fn run_one(
                 ),
             );
         }
+        (None, _, _) if update_needed.is_some() => {
+            let note = spiral_core::cli_version::note(
+                update_needed.as_deref().unwrap_or_default(),
+                cli.as_ref().and_then(|cli| cli.version.as_deref()),
+            );
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    "none",
+                    &format!(
+                        "The run is parked, not failed (issue #5060). {note} \
+                         The dashboard's work item names the steps."
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
         (None, _, _) => {
             let attempts_text = tried
                 .iter()
@@ -4611,6 +4669,18 @@ pub fn run_one(
                 }
             }
         }
+    }
+    // After the finish: the park is the item's last word (issue #5060).
+    if let Some(required) = update_needed.as_deref() {
+        let need = spiral_core::cli_version::Need {
+            required,
+            declared: min_cli.as_deref(),
+            cli: cli.as_ref(),
+        };
+        append(
+            store,
+            &spiral_core::cli_version::update_span(item, run, &need, &ts, version),
+        );
     }
     // The quota pause's own trail (issue #158), the mirror of the
     // checkpoint pause's: one `quota_wait` span - the fold's one-gate

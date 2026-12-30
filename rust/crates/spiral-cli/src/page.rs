@@ -56,6 +56,7 @@ timeline{font-size:11px}
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
+<h2>Inbox <span id="inboxBadge" class="pill dim">0</span></h2><div class="panel" id="inbox"></div>
 <h2>Activity search</h2><div class="panel"><input id="activityQuery" type="search" aria-label="search activity" placeholder="search the activity lists" style="width:100%">
 <div id="activityHits" style="max-height:300px;overflow:auto"></div></div>
 <h2>Work items</h2>
@@ -421,7 +422,7 @@ const retryBusy=new Set();
 function retryCell(it){const r=it.retry||{};
  if(retryBusy.has(it.item))return pill('warn','retrying…');
  if(r.pending)return pill('warn','restarting…');
- if(it.state!=='failed')return '<span class="dim">-</span>';
+ if(it.state!=='failed'&&!(it.state==='parked'&&it.cli_update))return '<span class="dim">-</span>';
  return '<button type="button" class="rbtn" data-item="'+esc(it.item)+'"'+
  (r.allowed===false?' disabled':'')+
  ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run')+
@@ -674,7 +675,7 @@ const items=d.items||[];
 lastItems=items;renderTimelineControls();if(timelineItem)loadTimeline();
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+cliUpdateNote(it)+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+relTime(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>'+
@@ -888,6 +889,17 @@ if(!cols[stage].length)out+='<span class="dim">-</span>';
 out+='</td>';});
 out+='</tr></table><div class="dim" style="padding:4px 8px 0">a stage column header opens that stage\'s run history (issue #103); task cards carry run context</div>';
 document.getElementById('board').innerHTML=out;}
+function renderInbox(d){const badge=document.getElementById('inboxBadge');
+badge.textContent=d.unread;badge.className='pill '+(d.unread?'warn':'dim');
+const unread=d.entries.filter(function(x){return !x.read;}).map(function(x){return x.id;});
+let rows=d.entries.map(function(x){return '<tr'+(x.read?' class="dim"':'')+'><td><code>'+esc(x.item)+'</code></td><td>'+esc(x.kind.replace(/_/g,' '))+(x.detached?' '+pill('dim','detached'):'')+'</td><td>'+relTime(x.since)+'</td><td>'+(x.read?'read':'<button type="button" data-inbox-read="'+esc(x.id)+'">mark read</button>')+'</td></tr>';}).join('');
+document.getElementById('inbox').innerHTML=rows?(unread.length?'<button type="button" data-inbox-read="'+esc(unread.slice(0,500).join(' '))+'">mark all read</button>':'')+'<table>'+rows+'</table>':'<span class="dim">nothing needs attention</span>';}
+function pollInbox(){return latest('inbox',()=>getJson('/api/inbox'),renderInbox,panelFailed('inbox','inbox'));}
+async function markInboxRead(ids){try{const res=await fetch('/api/inbox/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
+ if(!res.ok)throw new Error('HTTP '+res.status);await pollInbox();}
+ catch(e){panelFailed('inbox','mark read')(e);}}
+function cliUpdateNote(it){const c=it&&it.cli_update;if(!c)return '';
+ return '<div class="warnbar">agent CLI update: needs '+esc(c.required)+', resolved '+esc(c.resolved||'unknown')+' ('+(c.ownership==='app'?'app-managed':'your own install')+')<ol>'+c.steps.map(function(s){return '<li>'+esc(s)+'</li>';}).join('')+'</ol></div>';}
 function pollItems(){return latest('workitems',()=>getJson('/api/workitems'),renderItems,panelFailed('workitems','work items'));}
 // The outcome pill (issue #217): the class comes from the card's own
 // `classification` when the API spells one - `failure` bad, `success`
@@ -1024,6 +1036,9 @@ poll();
 // (issue #260/#1709): poll() calls pollRunning() each tick, so one timer
 // arms every read and no second interval runs.
 pollItems();setInterval(pollItems,5000);
+pollInbox();setInterval(pollInbox,5000);
+document.getElementById('inbox').addEventListener('click',function(e){
+ const ids=e.target&&e.target.getAttribute('data-inbox-read');if(ids)markInboxRead(ids.split(' '));});
 initStageEvents();
 initFailLogEvents();
 initRetryEvents();

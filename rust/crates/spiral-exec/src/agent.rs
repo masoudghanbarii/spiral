@@ -290,6 +290,11 @@ pub trait AgentRunner {
     /// never `run_build` never set it.
     fn set_builder_context(&self, _context: BuilderContext) {}
 
+    /// The CLI a run would launch (issue #5060); `None` when unknown.
+    fn cli_info(&self) -> Option<CliInfo> {
+        None
+    }
+
     /// The empty-run gate's commit count (issue #177): how many
     /// commits the run's worktree holds beyond the checkout's base.
     /// The run's worktrees are named `<worktree>` (rerun and collision
@@ -419,6 +424,8 @@ const MAX_TRANSCRIPT_PAGES: usize = 50;
 /// How long one transcript read may take.
 const TRANSCRIPT_LIMIT: Duration = Duration::from_secs(10);
 
+use spiral_core::cli_version::CliInfo;
+
 /// The `opencode` CLI implementation of [`AgentRunner`] (issue #29).
 #[derive(Debug)]
 pub struct OpenCodeRunner {
@@ -514,7 +521,57 @@ impl OpenCodeRunner {
     }
 }
 
+/// How long `--version` and a version manager's `which` may take.
+const VERSION_LIMIT: Duration = Duration::from_secs(10);
+
+/// The binary behind a command name: found on `PATH`, a version-manager
+/// shim asked for its target, then every link followed.
+fn real_binary(binary: &str, path_var: &std::ffi::OsStr) -> Option<PathBuf> {
+    let found = if binary.contains('/') {
+        PathBuf::from(binary)
+    } else {
+        std::env::split_paths(path_var)
+            .map(|dir| dir.join(binary))
+            .find(|path| path.is_file())?
+    };
+    let shown = found.to_string_lossy();
+    let manager = [("/mise/shims/", "mise"), ("/.asdf/shims/", "asdf")]
+        .into_iter()
+        .find_map(|(mark, manager)| shown.contains(mark).then_some(manager));
+    let target = manager.and_then(|manager| {
+        let mut cmd = Command::new(manager);
+        cmd.arg("which").arg(found.file_name()?);
+        let out = crate::branch_status::output_within(&mut cmd, VERSION_LIMIT).ok()?;
+        out.status
+            .success()
+            .then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+    });
+    std::fs::canonicalize(target.unwrap_or(found)).ok()
+}
+
 impl AgentRunner for OpenCodeRunner {
+    fn cli_info(&self) -> Option<CliInfo> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let real = real_binary(&self.binary, &path)?;
+        // Asked of the configured command, so a shim picks as a run would.
+        let mut cmd = Command::new(&self.binary);
+        cmd.arg("--version");
+        crate::credproxy::strip_credential_env(&mut cmd);
+        let version = crate::branch_status::output_within(&mut cmd, VERSION_LIMIT)
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| {
+                spiral_core::cli_version::version_in(&String::from_utf8_lossy(&out.stdout))
+            });
+        let home = self.home.as_ref().map(|home| home.to_string_lossy());
+        let path = real.to_string_lossy().into_owned();
+        Some(CliInfo {
+            ownership: spiral_core::cli_version::ownership(&path, home.as_deref().unwrap_or("")),
+            path,
+            version,
+        })
+    }
+
     /// Newest page first, back to the first message older than
     /// `since_ms`. A child session's turns are not in the answer.
     fn model_turns(&self, session: &str, since_ms: u64) -> Result<Vec<Turn>, String> {
@@ -1936,6 +1993,7 @@ pub struct BuilderCall {
 /// assert which model was invoked how often.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FakeAgentRunner {
+    cli: Option<CliInfo>,
     answers: std::collections::BTreeMap<String, String>,
     errors: std::collections::BTreeMap<String, AgentError>,
     fallthrough: Option<String>,
@@ -2013,6 +2071,12 @@ impl FakeAgentRunner {
     /// Configure the answer of one model.
     pub fn with_answer(mut self, model: &str, text: &str) -> Self {
         self.answers.insert(model.into(), text.into());
+        self
+    }
+
+    /// The CLI [`AgentRunner::cli_info`] answers (issue #5060).
+    pub fn with_cli(mut self, cli: CliInfo) -> Self {
+        self.cli = Some(cli);
         self
     }
 
@@ -2161,6 +2225,10 @@ impl FakeAgentRunner {
 }
 
 impl AgentRunner for FakeAgentRunner {
+    fn cli_info(&self) -> Option<CliInfo> {
+        self.cli.clone()
+    }
+
     fn complete(&self, _prompt: &str, model: &str, _timeout_s: u64) -> Result<String, AgentError> {
         self.calls.set(self.calls.get() + 1);
         if let Some(error) = self.errors.get(model) {
@@ -3359,5 +3427,24 @@ mod tests {
         }
         let out = read_capped(Broken, 128);
         assert!(out.is_empty());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod cli_tests {
+    #[test]
+    fn a_linked_binary_is_attributed_to_its_real_target() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let real = dir.path().join("Cellar");
+        std::fs::create_dir(&real)?;
+        std::fs::write(real.join("opencode"), "")?;
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin)?;
+        std::os::unix::fs::symlink(real.join("opencode"), bin.join("opencode"))?;
+        assert_eq!(
+            super::real_binary("opencode", bin.as_os_str()),
+            Some(std::fs::canonicalize(real.join("opencode"))?)
+        );
+        Ok(())
     }
 }
