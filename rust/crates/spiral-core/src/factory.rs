@@ -269,6 +269,10 @@ pub struct AgentSettings {
     /// carries). Absent leaves the run level-free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    /// The oldest agent CLI the runs accept (issue #5060), as
+    /// `major.minor.patch`. Absent means any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cli_version: Option<String>,
     /// The context runs execute in (issue #185). Absent is
     /// [`RunContext::Worktree`] - the pre-#185 posture, the runner's
     /// own worktree.
@@ -308,6 +312,7 @@ impl AgentSettings {
         self.timeout.is_none()
             && self.additional_instructions.is_none()
             && self.thinking_level.is_none()
+            && self.min_cli_version.is_none()
             && self.run_context.is_none()
             && self.skip_setup_commands.is_none()
             && self.skip_repository_checkout.is_none()
@@ -333,6 +338,10 @@ impl AgentSettings {
                 .thinking_level
                 .clone()
                 .or_else(|| base.thinking_level.clone()),
+            min_cli_version: over
+                .min_cli_version
+                .clone()
+                .or_else(|| base.min_cli_version.clone()),
             run_context: over.run_context.or(base.run_context),
             skip_setup_commands: over.skip_setup_commands.or(base.skip_setup_commands),
             skip_repository_checkout: over
@@ -1938,6 +1947,14 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
             errors.push(format!(
                 "factory.toml: {prefix}.timeout is 0s - declare a timeout greater than 0 \
                  or drop the field"
+            ));
+        }
+    }
+    if let Some(version) = agent.min_cli_version.as_deref() {
+        if crate::cli_version::version_in(version).as_deref() != Some(version) {
+            errors.push(format!(
+                "factory.toml: {prefix}.min_cli_version is {version:?} - write it as \
+                 major.minor.patch"
             ));
         }
     }

@@ -1538,6 +1538,12 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 state = Some(ItemState::Parked);
                 park_note = park_note_of(span);
             }
+            // An agent CLI too old for the run (issue #5060): waits for
+            // the operator's update, never a failure.
+            crate::cli_version::UPDATE_KIND => {
+                state = Some(ItemState::Parked);
+                park_note = park_note_of(span);
+            }
             // The dispatch-time denial (issue #208): a queued run
             // refused before it started - the owner's authority lapsed
             // mid queue, or the fleet's access said no - parks the
