@@ -356,8 +356,10 @@ fn verdict_object(text: &str) -> Result<Value, &'static str> {
         });
         let Some((end, value)) = parsed else {
             invalid |= end.is_some();
-            // It opens as a verdict, so it cannot be passed over as prose.
-            unreadable |= slice[1..].trim_start().starts_with("\"results\"");
+            // It opens as a verdict and judges something, so it cannot be
+            // passed over as prose.
+            unreadable |=
+                slice[1..].trim_start().starts_with("\"results\"") && slice.contains("\"pass\"");
             continue;
         };
         next = end + 1;
@@ -389,8 +391,8 @@ fn verdict_object(text: &str) -> Result<Value, &'static str> {
 /// prose or a fenced code block; [`verdict_object`] digs it out. With
 /// an empty `criteria` list there is nothing to check: `Skipped`. An
 /// unreadable output - no JSON object, invalid JSON, two differing
-/// verdicts, a repeated key, a missing or duplicated index, an index outside `criteria` - is `Error`, with the
-/// problem named in the note. A criterion left without a result is named in
+/// verdicts, a repeated key, a missing or duplicated index, an index
+/// outside `criteria` - is `Error`, with the problem named in the note. A criterion left without a result is named in
 /// the note too: any answered failure still gives `Fail`, otherwise it is
 /// `Error`. With every criterion answered, all passing gives `Pass`,
 /// anything else `Fail`.

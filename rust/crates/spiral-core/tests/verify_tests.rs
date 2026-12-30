@@ -615,6 +615,9 @@ fn ambiguous_output_is_an_error() {
         read(&format!("I read {{the diff}}. {pass}")).0,
         Overall::Pass
     );
+    let shape = r#"{"results": [...]}"#;
+    let prose = format!("The shape is {shape}. {pass}");
+    assert_eq!(read(&prose).0, Overall::Pass);
 }
 
 /// Issue #4949: a pass already stored over part of its criteria reads back

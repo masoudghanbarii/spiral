@@ -752,6 +752,30 @@ fn an_error_verdict_repeats_the_verifier_until_the_budget() {
     assert_eq!(park, "verifier unavailable");
 }
 
+/// Issue #4949: a stored partial pass reads as an error, but its verifier
+/// key is settled, so it parks rather than waiting on a retry that is
+/// filtered out.
+#[test]
+fn a_stored_partial_pass_parks_when_its_verifier_key_is_settled() {
+    let mut span = verdict_span_of(29, SHA, Overall::Pass, "2026-12-11T00:00:01Z");
+    span.attrs.insert("results".into(), json!([]));
+    let key = format!("verify:{REPO}:{SHA}");
+    let actions = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[key.as_str()]),
+        &[span],
+        &empty_factory(),
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::Park { note, .. } if note == "verifier unavailable"
+        )),
+        "{actions:?}"
+    );
+    assert!(actions.iter().all(|action| action.key() != key));
+}
+
 #[test]
 fn an_abandoned_verifier_key_parks_with_the_unavailable_note() {
     let view = verifying_pr(29, SHA, 5);
