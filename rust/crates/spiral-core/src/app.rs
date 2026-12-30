@@ -1087,7 +1087,7 @@ pub fn scorecard_line(card: &Scorecard) -> String {
     let speed = card
         .throughput
         .and_then(|t| t.tokens_per_second)
-        .map(|rate| format!(" · {rate:.0} tok/s"))
+        .map(|rate| format!(" · {rate:.0} tok/s incl. thinking"))
         .unwrap_or_default();
     let duration = card
         .duration_s
@@ -7825,7 +7825,7 @@ mod tests {
             tokens_per_second: Some(41.6),
             ..Default::default()
         });
-        assert!(scorecard_line(&metered).contains(" · 42 tok/s · ctx "));
+        assert!(scorecard_line(&metered).contains(" · 42 tok/s incl. thinking · ctx "));
         // A recorded run with no compaction names the zero honestly.
         metered.compaction_count = 0;
         assert!(scorecard_line(&metered).contains(" · no compaction"));

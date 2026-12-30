@@ -1,9 +1,9 @@
 //! spiral_core::throughput - token counts and decode speed of a run
 //! (issue #5292), from what the agent's transcript reports per model turn:
-//! the provider's token counts and the window from the first streamed
-//! token, or the end of the reasoning when that is later, to the end of
-//! the stream. Tools run after that window closes, so they never enter it.
-//! Nothing is estimated from text.
+//! the provider's token counts and the window between the first streamed
+//! token and the end of the stream. The speed is of generated tokens,
+//! thinking included, since the window holds both. Tools run after the
+//! window closes, so they never enter it. Nothing is estimated from text.
 //!
 //! The scorecard is the one reader of these figures; every surface paints
 //! the scorecard's.
@@ -30,9 +30,8 @@ pub struct Turn {
     /// Its token counts; `output` leaves reasoning out.
     #[serde(flatten)]
     pub usage: TokenBuckets,
-    /// Unix milliseconds the output began: the first streamed token, or
-    /// the end of the last reasoning part when later; absent when the
-    /// agent reported no first token.
+    /// Unix milliseconds of the first streamed token; absent when the
+    /// agent reported none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_ms: Option<u64>,
     /// Unix milliseconds the stream ended.
@@ -49,8 +48,8 @@ pub struct Throughput {
     /// Seconds the model streamed, overlaps counted once; only the
     /// windows the rate is read from.
     pub generation_s: f64,
-    /// Non-reasoning output tokens per second of those windows; `null`
-    /// when there is too little to time.
+    /// Generated tokens (output and reasoning) per second of those
+    /// windows; `null` when there is too little to time.
     pub tokens_per_second: Option<f64>,
 }
 
@@ -75,25 +74,11 @@ pub fn turns_of(messages: &[Value], since_ms: u64) -> Vec<Turn> {
                     output: count("/output"),
                     reasoning: count("/reasoning"),
                 },
-                // Reasoning is not in the numerator, so its time is not
-                // in the window.
-                start_ms: message["time"]["firstToken"]
-                    .as_u64()
-                    .map(|first| reasoning_end(message).map_or(first, |end| first.max(end))),
+                start_ms: message["time"]["firstToken"].as_u64(),
                 end_ms: message["time"]["streamed"].as_u64(),
             })
         })
         .collect()
-}
-
-/// When the last reasoning part of a message completed.
-fn reasoning_end(message: &Value) -> Option<u64> {
-    message["content"]
-        .as_array()?
-        .iter()
-        .filter(|part| part["type"] == "reasoning")
-        .filter_map(|part| part["time"]["completed"].as_u64())
-        .max()
 }
 
 /// The turns a [`MODEL_TURNS_KIND`] span carries; none when unreadable.
@@ -111,7 +96,7 @@ pub fn rollup(turns: &[Turn], rolled_back: bool) -> Option<Throughput> {
         return None;
     }
     let mut total = Throughput::default();
-    let mut timed_output = 0_u64;
+    let mut timed_tokens = 0_u64;
     let mut windows = Vec::new();
     for turn in turns {
         let usage = &mut total.usage;
@@ -121,7 +106,9 @@ pub fn rollup(turns: &[Turn], rolled_back: bool) -> Option<Throughput> {
         usage.reasoning = usage.reasoning.saturating_add(turn.usage.reasoning);
         if let (Some(start), Some(end)) = (turn.start_ms, turn.end_ms) {
             if end.saturating_sub(start) >= MIN_WINDOW_MS {
-                timed_output = timed_output.saturating_add(turn.usage.output);
+                timed_tokens = timed_tokens
+                    .saturating_add(turn.usage.output)
+                    .saturating_add(turn.usage.reasoning);
                 windows.push((start, end));
             }
         }
@@ -135,7 +122,7 @@ pub fn rollup(turns: &[Turn], rolled_back: bool) -> Option<Throughput> {
     }
     total.generation_s = generation_ms as f64 / 1000.0;
     total.tokens_per_second = (!rolled_back && generation_ms >= MIN_GENERATION_MS)
-        .then(|| timed_output as f64 / total.generation_s);
+        .then(|| timed_tokens as f64 / total.generation_s);
     Some(total)
 }
 
@@ -188,26 +175,9 @@ mod tests {
                 reasoning: 53,
             }
         );
-        // Neither the tool's time nor the reasoning tokens enter.
+        // The tool's time does not enter; the thinking tokens do.
         assert_eq!(total.generation_s, 2.0);
-        assert_eq!(total.tokens_per_second, Some(20.0));
-    }
-
-    #[test]
-    fn the_window_opens_when_the_reasoning_ends() {
-        let message = |reasoned: u64| {
-            json!({"type": "assistant",
-                "time": {"created": 0, "firstToken": 1_000, "streamed": 5_000},
-                "content": [
-                    {"type": "reasoning", "time": {"completed": 1_500}},
-                    {"type": "reasoning", "time": {"completed": reasoned}},
-                    {"type": "text", "text": "ok"}],
-                "tokens": {"output": 60, "reasoning": 90}})
-        };
-        assert_eq!(rate(&turns_of(&[message(3_000)], 0)), Some(30.0));
-        // Under the floor once the reasoning is out: no rate from it.
-        let late = turns_of(&[message(4_950)], 0);
-        assert_eq!(rollup(&late, false).map(|t| t.generation_s), Some(0.0));
+        assert_eq!(total.tokens_per_second, Some(46.5));
     }
 
     #[test]

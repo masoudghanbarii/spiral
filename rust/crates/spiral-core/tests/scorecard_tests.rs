@@ -2071,10 +2071,10 @@ fn throughput_comes_from_the_runs_own_model_turns() {
     let cards = scorecards(&spans);
     let first = cards[0].throughput.expect("run 1 reported a turn");
     assert_eq!(first.usage.output, 60);
-    assert_eq!(first.tokens_per_second, Some(30.0));
+    assert_eq!(first.tokens_per_second, Some(34.5));
     assert_eq!(cards[1].throughput, None);
     let json = serde_json::to_value(&cards[0]).expect("serialises");
-    assert_eq!(json["throughput"]["tokens_per_second"], 30.0);
+    assert_eq!(json["throughput"]["tokens_per_second"], 34.5);
 
     // The merged run is run 1; the rollback comes later, names no run
     // and falls in run 2's window.
@@ -2093,5 +2093,5 @@ fn throughput_comes_from_the_runs_own_model_turns() {
     assert_eq!(undone.usage.output, 60);
     assert_eq!(undone.tokens_per_second, None);
     let after = cards[1].throughput.expect("run 2 reported a turn");
-    assert_eq!(after.tokens_per_second, Some(30.0));
+    assert_eq!(after.tokens_per_second, Some(34.5));
 }
