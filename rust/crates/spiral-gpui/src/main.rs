@@ -2864,7 +2864,8 @@ impl Shell {
                 self.act_on_factory(act, cx);
             }
             Id::DeleteBlock if self.screen == Screen::Factory && self.field.is_none() => {
-                let Some(line) = self.factory() else {
+                // With a wire in hand the key is the wire's, not the card's.
+                let Some(line) = self.factory().filter(|line| line.armed.is_none()) else {
                     return false;
                 };
                 let done = line.draft.remove().map(|_| ());
@@ -6540,9 +6541,22 @@ mod tests {
         shell.update(cx, |shell, _| {
             assert!(shell.factory().is_some_and(|line| line.armed.is_some()));
         });
-        // The step itself: refused, and the line stays.
         cx.simulate_keystrokes("escape");
         assert_eq!(text(cx), first);
+        // With a wire in hand, backspace and delete act on it, never the card.
+        let held = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                let line = shell.factory().map(|line| line.draft.line().clone());
+                line.is_some_and(|line| line.step("build").is_some())
+            })
+        };
+        for key in ["backspace", "delete"] {
+            cx.simulate_keystrokes("w");
+            cx.simulate_keystrokes(key);
+            assert!(held(cx), "{key} took the card out");
+        }
+        cx.simulate_keystrokes("escape");
+        let first = text(cx);
         // By mouse: the port, then a card.
         let port = cx.debug_bounds("port-build.made-next");
         assert!(port.is_some(), "the card has its port");
