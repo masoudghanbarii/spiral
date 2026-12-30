@@ -82,6 +82,16 @@ impl BatchTraces {
         self.traces.values().map(|trace| trace.parse_errors).sum()
     }
 
+    /// The items whose trace file exists and could not be read (issue
+    /// #5002), in item order. Read this before [`BatchTraces::into_spans`].
+    pub fn unreadable(&self) -> Vec<ItemRef> {
+        self.traces
+            .iter()
+            .filter(|(_, trace)| trace.fault.is_some())
+            .map(|(item, _)| item.clone())
+            .collect()
+    }
+
     /// The fetch consumed into per-item span lists (the shape the pure
     /// folds read), with the summed parse-error count.
     pub fn into_spans(self) -> (BTreeMap<ItemRef, Vec<spiral_core::span::Span>>, usize) {

@@ -233,7 +233,10 @@ fn the_infrastructure_403_and_the_api_403_classify_differently() {
         page_err.class_name() == Some("infrastructure_block"),
         "{page_err:?}"
     );
-    assert!(api_err.class_name() == Some("auth_error"), "{api_err:?}");
+    assert!(
+        api_err.class_name() == Some("permission_denied"),
+        "{api_err:?}"
+    );
     assert_ne!(
         page_err.class_name(),
         api_err.class_name(),
@@ -490,12 +493,12 @@ fn an_error_body_that_echoes_the_token_surfaces_sanitized() {
         "no body fragment (not even a sanitized one) rides the error: {displayed}"
     );
     assert!(
-        err.class_name() == Some("auth_error"),
-        "a 403 with an API's JSON answer is an application-level auth error"
+        err.class_name() == Some("permission_denied"),
+        "a 403 with an API's JSON answer is an application-level permission refusal"
     );
     assert!(displayed.contains("HTTP 403"), "{displayed}");
     assert!(
-        displayed.contains("auth error"),
+        displayed.contains("permission denied"),
         "the classification is the diagnosis now: {displayed}"
     );
     let _ = fake; // the transport's records are request-side only
