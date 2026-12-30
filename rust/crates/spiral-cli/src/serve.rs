@@ -6635,27 +6635,30 @@ fn read_worktree_diff(
         .args(["status", "--porcelain", "--untracked-files=all"])
         .output()
         .map_err(|e| format!("git status failed to spawn: {e}"))?;
-    let mut files: Vec<Value> = if status.status.success() {
-        String::from_utf8_lossy(&status.stdout)
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .map(|line| {
-                // Porcelain v1: the XY status is columns 0..3, the path
-                // follows (with rename arrows kept whole).
-                let path = line
-                    .get(3..)
-                    .unwrap_or("")
-                    .trim_start()
-                    .rsplit(" -> ")
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                serde_json::json!({ "status": line.get(0..2).unwrap_or("??"), "path": path })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // A failed read is not a clean tree (issue #5196).
+    if !status.status.success() {
+        return Err(format!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&status.stderr).trim()
+        ));
+    }
+    let mut files: Vec<Value> = String::from_utf8_lossy(&status.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            // Porcelain v1: the XY status is columns 0..3, the path
+            // follows (with rename arrows kept whole).
+            let path = line
+                .get(3..)
+                .unwrap_or("")
+                .trim_start()
+                .rsplit(" -> ")
+                .next()
+                .unwrap_or("")
+                .to_string();
+            serde_json::json!({ "status": line.get(0..2).unwrap_or("??"), "path": path })
+        })
+        .collect();
     files.truncate(DIFF_MAX_FILES);
     // The raw scan (pitfall 1): the worktree as it is *now*, stamped
     // against the previous scan. The scan's own snapshot is returned so
