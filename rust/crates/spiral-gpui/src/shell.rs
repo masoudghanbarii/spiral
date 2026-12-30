@@ -135,6 +135,8 @@ pub enum Field {
     Palette,
     /// The name being given to a work item or a step.
     Rename,
+    /// A field of a factory card's open settings.
+    Setting,
 }
 
 /// Where the painters send their [`ShellAction`]s.
