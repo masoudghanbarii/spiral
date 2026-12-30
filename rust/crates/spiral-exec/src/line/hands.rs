@@ -6,12 +6,13 @@
 //! so [`Desk::once`] leaves a mark before it goes out: a run that was cut off
 //! in between fails there, and does not say it twice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use spiral_core::ci_poll::Ending;
 use spiral_core::connectors::grants::{blocked, lacking, Need};
 use spiral_core::connectors::{manifest, manifests, Connections};
 use spiral_core::factory_line::engine::{Outcome, State, Turn};
@@ -20,7 +21,7 @@ use spiral_core::harness::{May, Said};
 use spiral_store::connections;
 use spiral_store::line_runs::About;
 
-use super::code::{Code, For, Pull};
+use super::code::{stand, Checked, Code, For, Pull, RERUN};
 use super::guard::{Holds, Mark};
 use super::tree::{put_away, Tree};
 use super::{Hands, How, Trouble, Work};
@@ -37,6 +38,34 @@ const NO_CHECKS: Duration = Duration::from_secs(180);
 const SETTLED: Duration = Duration::from_secs(30);
 /// How many versions a release looks through for a free one.
 const VERSIONS: usize = 20;
+
+/// The checks asked for again.
+struct Rerun {
+    ids: BTreeSet<u64>,
+    names: BTreeSet<String>,
+    asked: Instant,
+}
+
+impl Rerun {
+    /// Whether the list does not show the new attempt yet: an old id is
+    /// still there, or a check that was asked for is missing.
+    fn not_yet_seen(&self, listed: &[Checked]) -> bool {
+        let old = |one: &Checked| one.id.is_some_and(|id| self.ids.contains(&id));
+        listed.iter().any(old)
+            || !self
+                .names
+                .iter()
+                .all(|name| listed.iter().any(|one| &one.name == name))
+    }
+}
+
+fn said(trouble: Trouble) -> String {
+    match trouble {
+        Trouble::Failed { why, .. } => why,
+        Trouble::Blocked(lacks) => lacks.join(", "),
+        Trouble::Stopped => "stopped".into(),
+    }
+}
 
 /// The hands that do real work.
 pub struct Real {
@@ -113,11 +142,13 @@ impl Hands for Real {
         }
         let code = Code::of(&desk)?;
         match fact {
-            "ci-green" | "tests-green" => Ok(match desk.settled(&code, &commit)? {
-                Checks::Green => Some((true, by)),
-                Checks::Red(_) => Some((false, by)),
-                Checks::Pending | Checks::None => None,
-            }),
+            "ci-green" | "tests-green" => Ok(
+                match desk.settled(&commit, stand(&code.checks(&commit)?))? {
+                    Checks::Green => Some((true, by)),
+                    Checks::Red(_) => Some((false, by)),
+                    Checks::Pending | Checks::None => None,
+                },
+            ),
             "review-approved" | "changes-requested" => {
                 let tree = desk.tree()?;
                 let Some(pull) = code.pull(For::Pull, &tree.branch)? else {
@@ -690,8 +721,7 @@ impl Desk<'_> {
     }
 
     /// How the checks stand, green only once they have been so for a while.
-    fn settled(&self, code: &Code, commit: &str) -> Result<Checks, Trouble> {
-        let checks = code.checks(commit)?;
+    fn settled(&self, commit: &str, checks: Checks) -> Result<Checks, Trouble> {
         let mut green = self
             .hands
             .green
@@ -713,8 +743,17 @@ impl Desk<'_> {
         let code = Code::of(self)?;
         let begun = Instant::now();
         let mut wait = 10;
+        let mut again: Option<Rerun> = None;
         loop {
-            let stands = self.settled(&code, &commit)?;
+            let listed = code.checks(&commit)?;
+            let held = again.as_ref().is_some_and(|again| {
+                again.not_yet_seen(&listed) && again.asked.elapsed() <= self.long(NO_CHECKS)
+            });
+            let stands = match held {
+                // GitHub still shows the attempt that was asked for again.
+                true => Checks::Pending,
+                false => self.settled(&commit, stand(&listed))?,
+            };
             // Read on every look, the first too: a branch that conflicts
             // may get no check at all.
             let (conflict, unread) = match self.conflict(&code, &commit)? {
@@ -742,7 +781,18 @@ impl Desk<'_> {
                 }
                 Checks::Red(names) => {
                     let why = format!("These checks failed: {}.", names.join(", "));
-                    return Err(also(why));
+                    // Once a step, and only where it can turn the gate green.
+                    let may = again.is_none() && conflict.is_none() && code.may_rerun();
+                    let running = listed.iter().any(|one| one.ending == Ending::Running);
+                    match may {
+                        // A workflow that still runs refuses a rerun.
+                        true if running && begun.elapsed() <= self.long(CHECKS) => {}
+                        true => match self.rerun(&code, &listed)? {
+                            (Some(asked), _) => again = Some(asked),
+                            (None, kept) => return Err(also(format!("{why} {kept}"))),
+                        },
+                        false => return Err(also(why)),
+                    }
                 }
                 Checks::None if begun.elapsed() > self.long(NO_CHECKS) => {
                     let why = format!("No check ran for {commit}. Without one nothing is green.");
@@ -756,6 +806,51 @@ impl Desk<'_> {
             self.pause(wait)?;
             wait = (wait * 3 / 2).min(60);
         }
+    }
+
+    /// Ask once for every failed workflow again, saying of each failed
+    /// check what was decided. `None`, and why, when a failure would stand
+    /// all the same.
+    fn rerun(&self, code: &Code, listed: &[Checked]) -> Result<(Option<Rerun>, String), Trouble> {
+        let failed = || listed.iter().filter(|one| one.ending == Ending::Failed);
+        let workflows: BTreeSet<u64> = failed().filter_map(|one| one.workflow).collect();
+        let mut refusals = BTreeMap::new();
+        for workflow in workflows {
+            match code.rerun(workflow) {
+                Ok(()) => {}
+                Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                // One refusal leaves the others to be asked for.
+                Err(why) => {
+                    refusals.insert(workflow, said(why));
+                }
+            }
+        }
+        let mut kept = Vec::new();
+        for one in failed() {
+            let why = match one.workflow {
+                None => "not a GitHub Actions job".to_string(),
+                Some(workflow) => match refusals.get(&workflow) {
+                    Some(why) => why.clone(),
+                    None => {
+                        let what = format!("rerun asked for check `{}`", one.name);
+                        (self.work.note)(RERUN.0, RERUN.1, &what);
+                        continue;
+                    }
+                },
+            };
+            let what = format!("check `{}` was not rerun: {why}", one.name);
+            (self.work.note)(RERUN.0, RERUN.1, &what);
+            kept.push(what);
+        }
+        if !kept.is_empty() {
+            return Ok((None, format!("The {}.", kept.join("; the "))));
+        }
+        let asked = Rerun {
+            ids: failed().filter_map(|one| one.id).collect(),
+            names: failed().map(|one| one.name.clone()).collect(),
+            asked: Instant::now(),
+        };
+        Ok((Some(asked), String::new()))
     }
 
     /// Whether the run's pull request conflicts at `commit`.

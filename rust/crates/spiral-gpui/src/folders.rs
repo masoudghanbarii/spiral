@@ -7,8 +7,8 @@ use std::process::Command;
 
 use spiral_core::factory_line::work;
 use spiral_core::projects::ProjectFolder;
-use spiral_core::serde_json;
 
+use crate::folder_store::{self, Removal};
 use crate::library::SKILL_DIRS as SKILLS;
 
 /// The folders found, by project, and the first one added.
@@ -18,35 +18,27 @@ pub struct Folders {
     pub home: Option<String>,
 }
 
-/// The list of the folders a person added, in Spiral's home.
-const ADDED: &str = "projects.json";
-
 /// A folder a person added, and the project it was then: what it goes by
 /// while it cannot be read.
 pub type Added = (PathBuf, String);
 
 /// The folders added, oldest first. Nothing added is no error.
 pub fn added(spiral_home: &Path) -> Result<Vec<Added>, String> {
-    let file = spiral_home.join(ADDED);
-    let text = match std::fs::read(&file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("{}: {error}", file.display())),
-    };
-    serde_json::from_slice(&text).map_err(|error| format!("{}: {error}", file.display()))
+    Ok(folder_store::load(spiral_home)?.folders)
 }
 
 /// Add `folder` to the list, once. Two folders of one project cannot both
 /// stand in it, or work meant for one could run in the other. A list that
 /// does not read is left as it is.
 pub fn add(spiral_home: &Path, folder: &Path, known: &[String]) -> Result<(), String> {
-    let mut all = added(spiral_home)?;
-    if all.iter().any(|(path, _)| path == folder) {
+    let _held = folder_store::lock(spiral_home)?;
+    let mut list = folder_store::load(spiral_home)?;
+    if list.folders.iter().any(|(path, _)| path == folder) {
         return Ok(());
     }
     let key =
         key_of(folder, known).ok_or_else(|| format!("{} is not a folder", folder.display()))?;
-    let taken = all.iter().find(|(path, kept)| {
+    let taken = list.folders.iter().find(|(path, kept)| {
         key_of(path, known)
             .as_deref()
             .unwrap_or(kept)
@@ -55,25 +47,24 @@ pub fn add(spiral_home: &Path, folder: &Path, known: &[String]) -> Result<(), St
     if let Some((path, _)) = taken {
         return Err(format!("{key} is already added, from {}", path.display()));
     }
-    all.push((folder.to_path_buf(), key));
-    keep(spiral_home, &all)
+    list.folders.push((folder.to_path_buf(), key));
+    folder_store::save(spiral_home, &list)
 }
 
-/// Take `folder` off the list. The folder itself is not touched.
-pub fn remove(spiral_home: &Path, folder: &Path) -> Result<(), String> {
-    let mut all = added(spiral_home)?;
-    all.retain(|(path, _)| path != folder);
-    keep(spiral_home, &all)
-}
-
-fn keep(spiral_home: &Path, all: &[Added]) -> Result<(), String> {
-    let said = |error: std::io::Error| error.to_string();
-    let text = serde_json::to_vec_pretty(all).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(spiral_home).map_err(said)?;
-    // Whole or not at all.
-    let part = spiral_home.join(format!("{ADDED}.part"));
-    std::fs::write(&part, text).map_err(said)?;
-    std::fs::rename(&part, spiral_home.join(ADDED)).map_err(said)
+/// Take `folder` off the list, saying why. The folder itself is not touched.
+pub fn remove(spiral_home: &Path, folder: &Path, reason: Removal) -> Result<(), String> {
+    let _held = folder_store::lock(spiral_home)?;
+    let mut list = folder_store::load(spiral_home)?;
+    let (gone, kept): (Vec<Added>, Vec<Added>) = list
+        .folders
+        .into_iter()
+        .partition(|(path, _)| path == folder);
+    if gone.is_empty() {
+        return Ok(());
+    }
+    folder_store::record(spiral_home, &gone, reason)?;
+    list.folders = kept;
+    folder_store::save(spiral_home, &list)
 }
 
 /// The project a folder is: its repository, or its name without one. The work
@@ -323,11 +314,11 @@ mod tests {
             &["remote", "add", "origin", "git@github.com:O/Spiral.git"],
         );
         assert!(add(&list, &clash, &known).is_err(), "one folder a project");
-        assert_eq!(remove(&list, &spiral), Ok(()));
-        assert_eq!(remove(&list, &work.join("nyx")), Ok(()));
+        assert_eq!(remove(&list, &spiral, Removal::Person), Ok(()));
+        assert_eq!(remove(&list, &work.join("nyx"), Removal::Person), Ok(()));
         assert_eq!(added(&list), Ok(Vec::new()), "taken off");
         assert!(spiral.is_dir(), "the folder stays");
-        std::fs::write(list.join(ADDED), "nonsense")?;
+        std::fs::write(list.join("projects.json"), "nonsense")?;
         assert!(added(&list).is_err() && add(&list, &work, &known).is_err());
         git(&work, &["init", "-b", "main"]);
         git(

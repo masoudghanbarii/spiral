@@ -45,6 +45,7 @@ use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECON
 use spiral_gpui::drafts;
 use spiral_gpui::factory_file;
 use spiral_gpui::fields;
+use spiral_gpui::folder_store::Removal;
 use spiral_gpui::folders;
 use spiral_gpui::kit::loader;
 use spiral_gpui::layout::{self, Panel, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -812,8 +813,10 @@ impl Shell {
                 let folders = match folders {
                     Ok(folders) => folders,
                     Err(why) => {
-                        this.toast =
-                            Some((why, "Put the list of projects right; it is left as it is."));
+                        this.toast = Some((
+                            why,
+                            "It is left as it is. Earlier lists are in projects-backups.",
+                        ));
                         cx.notify();
                         return false;
                     }
@@ -1028,7 +1031,7 @@ impl Shell {
         }
         self.remove_armed = None;
         let folder = std::path::PathBuf::from(&folder.path);
-        if let Err(why) = folders::remove(&self.home, &folder) {
+        if let Err(why) = folders::remove(&self.home, &folder, Removal::Person) {
             self.toast = Some((why, "The project was not removed."));
             return;
         }

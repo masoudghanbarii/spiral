@@ -11,6 +11,7 @@ pub mod drafts;
 pub mod factory_file;
 pub mod factory_panel;
 pub mod fields;
+pub mod folder_store;
 pub mod folders;
 pub mod fonts;
 pub mod gallery;
