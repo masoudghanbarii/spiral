@@ -2930,14 +2930,17 @@ pub fn workitems_payload(home: &str) -> Value {
     let trace_reads = batch.stats.store_ops;
     // Items whose history exists and could not be read (issue #5002):
     // named, never passed off as empty. The path and cause stay in the log.
-    let unreadable: Vec<String> = batch.unreadable().iter().map(ToString::to_string).collect();
-    if !unreadable.is_empty() {
-        eprintln!(
-            "workitems attempt {}: unreadable trace for {}",
-            attempt.as_str(),
-            unreadable.join(", ")
-        );
-    }
+    let unreadable: Vec<String> = batch
+        .unreadable()
+        .into_iter()
+        .map(|(item, fault)| {
+            eprintln!(
+                "workitems attempt {}: unreadable trace for {item}: {fault}",
+                attempt.as_str()
+            );
+            item.to_string()
+        })
+        .collect();
     let (spans_by_item, parse_errors) = batch.into_spans();
     // The trigger rules table (issue #141): loaded once, the same read
     // the manual-run endpoint makes - every row's `manual_run` field

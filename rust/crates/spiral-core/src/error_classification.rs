@@ -371,7 +371,12 @@ pub fn classify(
         match status {
             429 => ErrorClass::RateLimited,
             // A throttle answered as 403 is neither sign-in nor permission.
-            403 if quota_marker_in(&text).is_some() => ErrorClass::RateLimited,
+            403 if text.contains("rate limit")
+                || text.contains("rate_limit")
+                || quota_marker_in(&text).is_some() =>
+            {
+                ErrorClass::RateLimited
+            }
             401 => ErrorClass::AuthenticationFailed,
             400 | 403 if token_rejected => ErrorClass::AuthenticationFailed,
             403 => ErrorClass::PermissionDenied,

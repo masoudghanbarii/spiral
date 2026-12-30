@@ -230,6 +230,12 @@ fn a_permission_refusal_and_a_throttle_are_not_sign_in_failures() {
     let denied = classify(403, None, br#"{"error":"insufficient_scope"}"#, None);
     assert_eq!(denied.class, ErrorClass::PermissionDenied);
     assert!(!denied.message.contains("re-authentication"), "{denied:?}");
-    let throttled = classify(403, None, br#"{"message":"API rate limit exceeded"}"#, None);
-    assert_eq!(throttled.class, ErrorClass::RateLimited);
+    for body in [
+        r#"{"message":"API rate limit exceeded"}"#,
+        r#"{"message":"You have exceeded a secondary rate limit."}"#,
+        r#"{"error":"rate_limit_exceeded"}"#,
+    ] {
+        let throttled = classify(403, None, body.as_bytes(), None);
+        assert_eq!(throttled.class, ErrorClass::RateLimited, "{body}");
+    }
 }

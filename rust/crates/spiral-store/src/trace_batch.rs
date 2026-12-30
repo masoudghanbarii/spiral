@@ -83,12 +83,12 @@ impl BatchTraces {
     }
 
     /// The items whose trace file exists and could not be read (issue
-    /// #5002), in item order. Read this before [`BatchTraces::into_spans`].
-    pub fn unreadable(&self) -> Vec<ItemRef> {
+    /// #5002), in item order, each with its [`ItemTrace::fault`]. Read
+    /// this before [`BatchTraces::into_spans`].
+    pub fn unreadable(&self) -> Vec<(ItemRef, String)> {
         self.traces
             .iter()
-            .filter(|(_, trace)| trace.fault.is_some())
-            .map(|(item, _)| item.clone())
+            .filter_map(|(item, trace)| Some((item.clone(), trace.fault.clone()?)))
             .collect()
     }
 
