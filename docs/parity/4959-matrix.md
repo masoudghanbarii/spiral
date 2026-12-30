@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 97 | 2 blocked, 12 fake, 29 missing, 1 removed, 53 unverified |
-| **Total** | **555** | 10 blocked, 203 fake, 111 missing, 5 removed, 226 unverified |
+| D. Main window controls | 97 | 2 blocked, 7 fake, 29 missing, 1 removed, 58 unverified |
+| **Total** | **555** | 10 blocked, 198 fake, 111 missing, 5 removed, 231 unverified |
 
 ## Slices and acceptance scripts
 
@@ -536,7 +536,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 |---|---|---|---|---|---|---|---|
 | W1 | Title bar > search box | Searches sessions, agents, files | work items only | spiral-gpui | ---- | missing | S2 |
 | W2 | Title bar > stream state | Says whether the agent stream is live | issue agent store | spiral-gpui | ---- | unverified | S4, B4 |
-| W3 | Title bar > diff counter | Opens the changes sidebar | git, read only | none | ---- | fake | S2 |
+| W3 | Title bar > diff counter | Opens the changes sidebar | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
 | W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | removed | B3: no server, left out |
 | W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | memory | spiral-gpui | -K-- | unverified | S0: Backspace clicked through; mouse buttons and tooltip not |
@@ -554,15 +554,15 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | spiral-gpui | ---- | missing | S1: reproduce |
 | W21 | Conversation > prompt line, send | Sends to the agent, reply streams | memory only | spiral-gpui | ---- | unverified | S2: persist |
 | W22 | Conversation > stop reply | Stops the agent | process | spiral-gpui | ---- | unverified | S2 |
-| W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | ---- | unverified | S2 |
+| W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | TK-- | unverified | S2 |
 | W24 | Conversation > close notice | Dismisses it | memory | none | ---- | unverified | S2 |
 | W25 | Conversation > Latest updates, View changelog | Shows real release notes or is absent | browser | none | ---- | unverified | S2 |
 | W26 | Conversation > Out of credits, Buy, Add credits | Real balance or absent | none | none | ---- | fake | S2: remove |
-| W27 | Prompt bar > agent button | Opens a picker of agents | ~/.spiral agents | none | ---- | fake | S2 |
+| W27 | Prompt bar > agent button | Opens a picker of agents (⇧⌘M, palette) | ~/.spiral/session_screen.json, per project | spiral-gpui | TKE- | unverified | S2: by test, not clicked through |
 | W28 | Prompt bar > thinking chip | Picks the effort | memory | spiral-gpui | ---- | unverified | S2 |
-| W29 | Prompt bar > folder chip | Picks the folder | none | none | ---- | fake | S2 |
-| W30 | Prompt bar > branch chip | Lists and switches branches | git | none | ---- | fake | S2 |
-| W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only | none | ---- | fake | S2 |
+| W29 | Prompt bar > folder chip | Picks a project's folder, or adds one | ~/.spiral/session_screen.json | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
+| W30 | Prompt bar > branch chip | Lists and switches branches; refuses a dirty tree or a busy session | git | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
+| W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W32 | Terminal > command line, run, stop | Runs in the project folder | process | spiral-gpui | ---- | unverified | S2 |
 | W33 | Terminal > history after restart | Kept | none | none | ---- | missing | S2, issue 3955 |
 | W34 | Terminal > blocks select and copy | Selects and copies | memory | spiral-gpui | ---- | unverified | S2 |

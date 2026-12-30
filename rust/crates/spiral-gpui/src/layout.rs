@@ -54,6 +54,8 @@ pub enum Panel {
     Blocks,
     /// The factory file's validation and steps.
     Facts,
+    /// A session's uncommitted changes.
+    Changes,
     /// The Settings window's list of pages, which always stands.
     SettingsNav,
 }
@@ -67,6 +69,7 @@ impl Panel {
             Panel::Inspector => (280.0, 340.0, FRAME_WIDTH),
             Panel::Blocks => (200.0, 224.0, FRAME_WIDTH),
             Panel::Facts => (260.0, 308.0, FRAME_WIDTH),
+            Panel::Changes => (320.0, 420.0, FRAME_WIDTH),
             Panel::SettingsNav => (190.0, 230.0, SETTINGS_FRAME_WIDTH),
         }
     }
@@ -76,7 +79,9 @@ impl Panel {
     pub fn docks(self, mode: Mode) -> bool {
         match self {
             Panel::Projects => mode == Mode::Full,
-            Panel::Inspector | Panel::Blocks | Panel::Facts => mode != Mode::Narrow,
+            Panel::Inspector | Panel::Blocks | Panel::Facts | Panel::Changes => {
+                mode != Mode::Narrow
+            }
             Panel::SettingsNav => true,
         }
     }
@@ -97,7 +102,8 @@ mod tests {
     use super::*;
 
     /// The panels that stand together on each screen of the main window.
-    const SCREENS: [&[Panel]; 4] = [
+    const SCREENS: [&[Panel]; 5] = [
+        &[Panel::Projects, Panel::Changes],
         &[Panel::Projects, Panel::Inspector],
         &[Panel::Projects, Panel::Blocks],
         &[Panel::Projects, Panel::Facts],

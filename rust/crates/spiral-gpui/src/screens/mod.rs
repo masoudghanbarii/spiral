@@ -5,6 +5,7 @@ pub mod factory_yaml;
 pub mod fleet;
 pub mod new_agent_conversation;
 mod prompt_bar;
+pub mod session_controls;
 pub mod settings;
 pub mod templates;
 pub mod terminal;

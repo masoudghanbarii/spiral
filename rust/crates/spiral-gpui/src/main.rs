@@ -45,8 +45,10 @@ use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
 use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
+use spiral_gpui::screens::session_controls::{self, Changes, Picker, Row};
 use spiral_gpui::screens::templates;
 use spiral_gpui::screens::terminal::{self, terminal};
+use spiral_gpui::session::{self, Act, Kept, Menu};
 use spiral_gpui::settings_window::{self, SettingsWindow};
 use spiral_gpui::shell::{
     age_words, beside, command_palette, inspector, items_list, keep_place, logo_menu, not_built,
@@ -66,7 +68,8 @@ use spiral_store::line_templates;
 use spiral_store::trace::spiral_home;
 
 use spiral_gpui::theme::{
-    ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD, TEXT,
+    ALPHA_GOLD_FOCUS_RING, BODY_SIZE, BORDER, FONT_MONO, FONT_UI, GOLD400, GROUND, ON_GOLD,
+    SPACE_S7, TEXT,
 };
 
 /// How far one arrow key moves an open pane.
@@ -362,6 +365,19 @@ struct Shell {
     /// The first list to arrive picks its first row, once; so does a
     /// notification, which picks its own.
     picked_first: bool,
+    /// The chip's picker that is open.
+    picker: Option<Picker>,
+    /// The folder the branch picker lists, and so the one it switches.
+    picker_dir: Option<std::path::PathBuf>,
+    /// A branch switch is under way.
+    switching: bool,
+    /// The person wants the changes panel.
+    changes_open: bool,
+    /// The folder it reads, and what was read there.
+    changes: Option<(std::path::PathBuf, Changes)>,
+    changes_scroll: PaneScroll,
+    /// Counts the reads that changed something: a new list to paint.
+    changes_revision: u64,
     /// The name being edited in place, if any.
     renaming: Option<Renaming>,
     /// The text field the keyboard types into.
@@ -564,6 +580,7 @@ impl Shell {
                     this.show_items();
                     cx.notify();
                 }
+                this.read_changes(cx);
             });
             if updated.is_err() {
                 return;
@@ -576,6 +593,18 @@ impl Shell {
     /// changed.
     fn take(&mut self, folders: folders::Folders) {
         let nowhere = self.state.desk.place.is_none();
+        // The first read after a start goes back to where the window was.
+        let first = !self.state.desk.folders_read;
+        if first && nowhere {
+            match Kept::read(&self.home) {
+                Ok(kept) => {
+                    self.state.desk.place = kept
+                        .project
+                        .filter(|project| folders.found.contains_key(project));
+                }
+                Err(why) => self.toast = Some((why, "It is left as it is.")),
+            }
+        }
         let renamed = projects::take_folders(&mut self.state.desk, folders.found, folders.home);
         projects::rekey(&mut self.factories, &renamed);
         projects::rekey(&mut self.away, &renamed);
@@ -594,6 +623,9 @@ impl Shell {
                 self.blocks = Default::default();
                 self.folder_tree = None;
             }
+        }
+        if first {
+            self.restore_agent();
         }
     }
 
@@ -790,6 +822,10 @@ impl Shell {
         if self.blocks.folder().is_some() {
             self.read_terminal_folder(cx);
         }
+        if self.talk.is_empty() && self.talk.agent().is_none() {
+            self.restore_agent();
+        }
+        self.keep(|kept| kept.project = Some(key.to_string()));
         self.refresh_talk(cx);
         self.refresh_blocks(cx);
         true
@@ -869,6 +905,7 @@ impl Shell {
             Panel::Inspector => self.has_inspector(),
             Panel::Blocks => self.screen == Screen::Factory,
             Panel::Facts => self.screen == Screen::FactoryFile,
+            Panel::Changes => self.changes_open && self.on_session(),
             Panel::SettingsNav => false,
         }
     }
@@ -901,6 +938,9 @@ impl Shell {
             if self.fleet_focus.is_focused(window) {
                 window.focus(&self.root_focus, cx);
             }
+        }
+        if !self.on_session() {
+            self.close_picker();
         }
         if !self.panel_shows(Panel::Inspector, width) && self.inspector_focus.is_focused(window) {
             window.focus(&self.root_focus, cx);
@@ -945,7 +985,7 @@ impl Shell {
             .child(content);
         let held = match panel {
             Panel::Projects | Panel::Blocks => held.left_0(),
-            Panel::Inspector | Panel::Facts | Panel::SettingsNav => held.right_0(),
+            Panel::Inspector | Panel::Facts | Panel::Changes | Panel::SettingsNav => held.right_0(),
         };
         if panel == Panel::Blocks {
             return held;
@@ -980,7 +1020,7 @@ impl Shell {
             away: BTreeMap::new(),
             factories: BTreeMap::new(),
             _factory_task: None,
-            home: spiral_home(),
+            home: own_home(),
             templates: Vec::new(),
             known: Vec::new(),
             seen: Screen::NewConversation,
@@ -1020,6 +1060,13 @@ impl Shell {
             renaming: None,
             field: Some(Field::Prompt),
             edits: std::collections::HashMap::new(),
+            picker: None,
+            picker_dir: None,
+            switching: false,
+            changes_open: false,
+            changes: None,
+            changes_scroll: PaneScroll::default(),
+            changes_revision: 0,
             list_scroll: items_list(0),
             facts: DeskFacts::default(),
             pending: std::collections::BTreeSet::new(),
@@ -1091,8 +1138,13 @@ impl Shell {
     fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
         self.toast = None;
         let menu_was_open = std::mem::take(&mut self.logo_menu);
+        if !matches!(action, ShellAction::PickRow(_)) {
+            self.close_picker();
+        }
         cx.notify();
         match action {
+            ShellAction::Session(act) => self.session_act(act, window, cx),
+            ShellAction::PickRow(at) => self.pick_row(at, window, cx),
             ShellAction::TogglePanel(panel) => self.toggle_overlay(panel),
             ShellAction::StartRename => self.start_rename(window, cx),
             ShellAction::CommitRename => self.commit_rename(cx),
@@ -1185,7 +1237,6 @@ impl Shell {
                 window.focus(&self.work_focus, cx);
                 self.send(Msg::Desk(core_desk::DeskMsg::ToggleExpanded(item)), cx)
             }
-            ShellAction::NextAgent => self.next_agent(cx),
             ShellAction::LeaveConversation => self.show(Screen::Terminal, window, cx),
             ShellAction::OpenSettings
             | ShellAction::SearchSettings
@@ -1679,6 +1730,7 @@ impl Shell {
 
     fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.screen = screen;
+        self.read_changes(cx);
         if matches!(screen, Screen::NewConversation | Screen::Terminal) {
             self.session = screen;
         }
@@ -2004,6 +2056,9 @@ impl Shell {
         let branch = self
             .terminal_tree()
             .and_then(|tree| Some(tree.branch.as_ref()?.to_string()));
+        if self.switching {
+            return self.say_switching(cx);
+        }
         let line = self.command_line.trim().to_string();
         let Some(turn) = self.blocks.start(&line, branch, now_millis()) else {
             if self.blocks.running() {
@@ -2072,6 +2127,7 @@ impl Shell {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.folder_tree = tree;
+                this.read_changes(cx);
                 cx.notify();
             });
         }));
@@ -2158,6 +2214,9 @@ impl Shell {
     fn send_prompt(&mut self, fresh: bool, cx: &mut Context<Self>) {
         // The config may have changed since the chip was worked out.
         self.thought = None;
+        if self.switching {
+            return self.say_switching(cx);
+        }
         if self.prompt.trim().is_empty() {
             return;
         }
@@ -2245,31 +2304,6 @@ impl Shell {
             });
         })
         .detach();
-    }
-
-    /// Go on to the next agent on this Mac; after the last comes the Spiral
-    /// Agent again.
-    fn next_agent(&mut self, cx: &mut Context<Self>) {
-        let Some(dir) = self.work_dir() else {
-            return;
-        };
-        let names = match agent::choices(&spiral_home(), &dir) {
-            Ok(names) => names,
-            Err(why) => {
-                self.toast = Some((why, "The agent stays as it was."));
-                return cx.notify();
-            }
-        };
-        let next = self.talk.next(&names);
-        if !self.talk.choose(next) {
-            return self.say(
-                "The agent is still replying",
-                "Choose another when it is done, or stop it first.",
-                cx,
-            );
-        }
-        self.refresh_talk(cx);
-        cx.notify();
     }
 
     /// Take in what the agent says until its reply ends.
@@ -2530,6 +2564,10 @@ impl Shell {
                 self.act(ShellAction::Edit(Field::Items), window, cx);
             }
             PaletteAction::Close => self.close_palette(),
+            PaletteAction::Session(act) => {
+                self.close_palette();
+                self.session_act(act, window, cx);
+            }
             PaletteAction::Assign | PaletteAction::RunNext => {
                 self.close_palette();
                 self.assign(cx);
@@ -2783,7 +2821,7 @@ impl Shell {
             Id::AskFromTerminal if commanding => self.ask_from_terminal(window, cx),
             Id::ThinkingUp if prompting => self.step_thinking(true, cx),
             Id::ThinkingDown if prompting => self.step_thinking(false, cx),
-            Id::SwitchAgent if prompting => self.next_agent(cx),
+            Id::SwitchAgent if prompting => self.open_picker(Menu::Agent, window, cx),
             // `&` and ⇧ ask for a cloud agent; the screen says there is none.
             Id::SendFresh if prompting && !self.prompt.starts_with('&') => {
                 self.send_prompt(true, cx)
@@ -3466,6 +3504,14 @@ impl Shell {
             self.live_any(),
         );
         let items = palette_items(&self.state, &self.palette_query);
+        let needle = self.palette_query.to_lowercase();
+        let chips = self.session_entries();
+        actions.extend(
+            chips
+                .into_iter()
+                .filter(|(label, _, _)| label.to_lowercase().contains(&needle))
+                .map(|(_, _, action)| action),
+        );
         actions.extend(items.into_iter().map(|(_, _, action)| action));
         actions
     }
@@ -3588,6 +3634,464 @@ fn now_millis() -> u64 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|now| now.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// The session screen's chips, their pickers and the changes panel.
+impl Shell {
+    fn on_session(&self) -> bool {
+        matches!(self.screen, Screen::NewConversation | Screen::Terminal)
+    }
+
+    /// The folder the screen's chips speak of.
+    fn session_dir(&self) -> Option<std::path::PathBuf> {
+        match self.screen {
+            Screen::Terminal => self.terminal_folder(),
+            _ => self.work_dir(),
+        }
+    }
+
+    fn session_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Open(menu) => self.open_picker(menu, window, cx),
+            Act::Close => self.close_picker(),
+            Act::ToggleChanges if self.changes_shown(window) => self.close_changes(),
+            Act::ToggleChanges => {
+                if !self.on_session() {
+                    self.show(Screen::NewConversation, window, cx);
+                }
+                self.changes_open = true;
+                self.reveal(Panel::Changes, window);
+                self.read_changes(cx);
+            }
+            Act::CloseChanges => self.close_changes(),
+            Act::PickFolder(project) => {
+                if self.enter(&project, true, cx) {
+                    self.read_changes(cx);
+                }
+            }
+            Act::AddFolder => self.add_project(cx),
+            Act::PickBranch(branch) => self.switch_branch(branch, cx),
+            Act::PickAgent(name) => self.pick_agent(name, cx),
+        }
+        cx.notify();
+    }
+
+    fn open_picker(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.on_session() {
+            self.show(Screen::NewConversation, window, cx);
+        }
+        let picker = match menu {
+            Menu::Folder => self.folder_picker(),
+            Menu::Branch => self.branch_picker(),
+            Menu::Agent => self.agent_picker(),
+        };
+        self.picker = Some(picker);
+        self.field = None;
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// Close the picker; the screen's own field takes the keys back.
+    fn close_picker(&mut self) {
+        if self.picker.take().is_some() {
+            self.field = self.own_field();
+        }
+    }
+
+    fn folder_picker(&mut self) -> Picker {
+        self.state.desk.own = self.own_sessions();
+        let desk = &self.state.desk;
+        let mut rows: Vec<Row> = desk
+            .folders
+            .iter()
+            .map(|(key, folder)| {
+                let act = if folder.missing {
+                    Err("The folder is not there any more.".into())
+                } else if projects::may_enter(desk, key).is_err() {
+                    Err("A session is still at work. Stop it first.".into())
+                } else {
+                    Ok(Act::PickFolder(key.clone()))
+                };
+                Row {
+                    label: key.clone().into(),
+                    note: folder.path.clone().into(),
+                    current: desk.place.as_ref() == Some(key),
+                    act,
+                }
+            })
+            .collect();
+        let said = rows
+            .is_empty()
+            .then(|| "No projects yet. Add a folder to work in.".into());
+        let selected = rows.iter().position(|row| row.current).unwrap_or(0);
+        rows.push(Row {
+            label: "Add a folder…".into(),
+            note: SharedString::default(),
+            current: false,
+            act: Ok(Act::AddFolder),
+        });
+        Picker {
+            menu: Menu::Folder,
+            rows,
+            selected,
+            said,
+        }
+    }
+
+    /// A session or a command of this folder is still writing in it.
+    fn busy_here(&self) -> bool {
+        let place = self.state.desk.place.as_ref();
+        self.blocks.running()
+            || self
+                .own_sessions()
+                .iter()
+                .any(|one| one.busy && Some(&one.project) == place)
+    }
+
+    fn branch_picker(&mut self) -> Picker {
+        let mut picker = Picker {
+            menu: Menu::Branch,
+            rows: Vec::new(),
+            selected: 0,
+            said: None,
+        };
+        self.picker_dir = self.session_dir();
+        let Some(dir) = self.picker_dir.clone() else {
+            picker.said = Some("There is no folder to read.".into());
+            return picker;
+        };
+        let branches = match session::branches(&dir) {
+            Ok(branches) => branches,
+            Err(why) => {
+                picker.said = Some(format!("Git cannot read this folder: {why}").into());
+                return picker;
+            }
+        };
+        let refusal: Option<SharedString> = if self.busy_here() {
+            Some("A session is still at work here. Stop it before you switch.".into())
+        } else {
+            session::dirty(&dir).unwrap_or_else(Some).map(Into::into)
+        };
+        picker.rows = branches
+            .into_iter()
+            .map(|branch| {
+                let note = branch
+                    .elsewhere
+                    .as_ref()
+                    .map(|path| format!("checked out in {path}"));
+                let act = match (&refusal, &note) {
+                    _ if branch.current => Ok(Act::Close),
+                    (_, Some(note)) => Err(note.clone().into()),
+                    (Some(why), None) => Err(why.clone()),
+                    (None, None) => Ok(Act::PickBranch(branch.name.clone())),
+                };
+                Row {
+                    label: branch.name.into(),
+                    note: note.map(Into::into).unwrap_or_default(),
+                    current: branch.current,
+                    act,
+                }
+            })
+            .collect();
+        picker.selected = picker.rows.iter().position(|row| row.current).unwrap_or(0);
+        picker.said = refusal.or_else(|| {
+            picker
+                .rows
+                .is_empty()
+                .then(|| "No branches yet: nothing is committed.".into())
+        });
+        picker
+    }
+
+    fn agent_picker(&mut self) -> Picker {
+        let (names, mut said): (Vec<String>, Option<SharedString>) = match self.work_dir() {
+            None => (
+                Vec::new(),
+                Some("Add a folder to choose a coding agent.".into()),
+            ),
+            Some(dir) => match agent::choices(&self.home, &dir) {
+                Ok(names) if names.is_empty() => (
+                    Vec::new(),
+                    Some("No other coding agent is on this Mac.".into()),
+                ),
+                Ok(names) => (names.into_iter().map(|one| one.0).collect(), None),
+                Err(why) => (Vec::new(), Some(why.into())),
+            },
+        };
+        let replying: Option<SharedString> = self
+            .talk
+            .replying()
+            .then(|| "The agent is still replying. Stop it, or wait.".into());
+        said = replying.clone().or(said);
+        let chosen = self.talk.agent();
+        let rows: Vec<Row> = std::iter::once(None)
+            .chain(names.into_iter().map(Some))
+            .map(|name| Row {
+                label: name.clone().map_or("Spiral Agent".into(), Into::into),
+                note: SharedString::default(),
+                current: chosen == name.as_deref(),
+                act: match &replying {
+                    Some(why) => Err(why.clone()),
+                    None => Ok(Act::PickAgent(name)),
+                },
+            })
+            .collect();
+        Picker {
+            menu: Menu::Agent,
+            selected: rows.iter().position(|row| row.current).unwrap_or(0),
+            rows,
+            said,
+        }
+    }
+
+    fn pick_row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.picker.as_ref().and_then(|picker| picker.rows.get(at));
+        match row.map(|row| row.act.clone()) {
+            Some(Ok(act)) => {
+                self.close_picker();
+                self.session_act(act, window, cx);
+            }
+            // The picker stays, so another can be picked.
+            Some(Err(why)) => self.toast = Some((why.to_string(), "Nothing was changed.")),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn picker_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        match key {
+            "escape" => self.close_picker(),
+            "up" => picker.selected = picker.selected.saturating_sub(1),
+            "down" => {
+                picker.selected = (picker.selected + 1).min(picker.rows.len().saturating_sub(1))
+            }
+            "enter" => {
+                let at = picker.selected;
+                self.pick_row(at, window, cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn say_switching(&mut self, cx: &mut Context<Self>) {
+        self.toast = Some((
+            "A branch switch is under way".into(),
+            "Try again when it is done.",
+        ));
+        cx.notify();
+    }
+
+    /// Switch the folder the branch picker listed.
+    fn switch_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        if self.switching {
+            return self.say_switching(cx);
+        }
+        let Some(dir) = self.picker_dir.clone() else {
+            return;
+        };
+        if self.busy_here() {
+            self.toast = Some((
+                "A session is still at work here".into(),
+                "The branch is as it was.",
+            ));
+            return;
+        }
+        self.switching = true;
+        cx.spawn(async move |this, cx| {
+            let name = branch.clone();
+            let switched = cx
+                .background_executor()
+                .spawn(async move { session::switch(&dir, &name) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.switching = false;
+                this.toast = Some(match switched {
+                    Ok(()) => (format!("Now on {branch}"), "The folder was switched."),
+                    Err(why) => (why, "The branch is as it was."),
+                });
+                this.follow_folders(cx);
+                if this.blocks.folder().is_some() {
+                    this.read_terminal_folder(cx);
+                }
+                this.read_changes(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn keep(&mut self, change: impl FnOnce(&mut Kept)) {
+        if let Err(why) = Kept::change(&self.home, change) {
+            self.toast = Some((why, "The choice was not kept."));
+        }
+    }
+
+    fn pick_agent(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let chosen = match &name {
+            None => None,
+            Some(name) => {
+                let found = self
+                    .work_dir()
+                    .and_then(|dir| agent::choices(&self.home, &dir).ok())
+                    .and_then(|all| all.into_iter().find(|one| &one.0 == name));
+                if found.is_none() {
+                    self.toast = Some((
+                        format!("{name} is not on this Mac any more"),
+                        "The agent stays as it was.",
+                    ));
+                    return;
+                }
+                found
+            }
+        };
+        if !self.talk.choose(chosen) {
+            return self.say(
+                "The agent is still replying",
+                "Choose another when it is done, or stop it first.",
+                cx,
+            );
+        }
+        if let Some(place) = self.state.desk.place.clone() {
+            self.keep(|kept| {
+                match name {
+                    Some(name) => kept.agents.insert(place, name),
+                    None => kept.agents.remove(&place),
+                };
+            });
+        }
+        self.refresh_talk(cx);
+    }
+
+    /// Give a new conversation the agent last chosen in its project.
+    fn restore_agent(&mut self) {
+        let (Some(place), Some(dir)) = (self.state.desk.place.clone(), self.work_dir()) else {
+            return;
+        };
+        let kept = match Kept::read(&self.home) {
+            Ok(mut kept) => kept.agents.remove(&place),
+            Err(why) => {
+                self.toast = Some((why, "It is left as it is."));
+                return;
+            }
+        };
+        let Some(name) = kept else {
+            return;
+        };
+        let found = agent::choices(&self.home, &dir)
+            .ok()
+            .and_then(|all| all.into_iter().find(|one| one.0 == name));
+        match found {
+            Some(found) => {
+                self.talk.choose(Some(found));
+            }
+            None => {
+                self.toast = Some((
+                    format!("{name} is not on this Mac any more"),
+                    "The Spiral Agent answers.",
+                ))
+            }
+        }
+    }
+
+    fn changes_shown(&self, window: &Window) -> bool {
+        self.changes_open && self.panel_shows(Panel::Changes, width_of(window))
+    }
+
+    fn close_changes(&mut self) {
+        self.changes_open = false;
+        if self.overlay == Some(Panel::Changes) {
+            self.overlay = None;
+        }
+    }
+
+    /// Read the changes of the screen's folder, while the panel is wanted.
+    fn read_changes(&mut self, cx: &mut Context<Self>) {
+        if !self.changes_open || !self.on_session() {
+            return;
+        }
+        let Some(dir) = self.session_dir() else {
+            let why = "There is no folder to read.";
+            self.changes = Some((Default::default(), Changes::Failed(why.into())));
+            return cx.notify();
+        };
+        if self.changes.as_ref().is_none_or(|(of, _)| *of != dir) {
+            self.changes = Some((dir.clone(), Changes::Reading));
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let folder = dir.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { spiral_gpui::change::local_change(&folder) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.take_changes(dir, read, cx));
+        })
+        .detach();
+    }
+
+    fn take_changes(
+        &mut self,
+        dir: std::path::PathBuf,
+        read: Result<(Change, usize), String>,
+        cx: &mut Context<Self>,
+    ) {
+        // The panel has moved to another folder since.
+        if self.changes.as_ref().is_none_or(|(of, _)| *of != dir) {
+            return;
+        }
+        let now = match read {
+            Err(why) => Changes::Failed(format!("Git cannot read this folder: {why}").into()),
+            Ok((change, hidden)) => {
+                let summary = change.summary();
+                if let Some((_, Changes::Read { view, hidden: had })) = &self.changes {
+                    if view.cards == change.cards && *had == hidden {
+                        return;
+                    }
+                }
+                self.changes_revision += 1;
+                let view = std::rc::Rc::new(PaneView {
+                    pane: Pane::Diff,
+                    title: String::new(),
+                    subtitle: summary,
+                    cards: change.cards,
+                    key: format!("changes {}", self.changes_revision),
+                    dropped: 0,
+                    blank: Blank::default(),
+                    follow: None,
+                });
+                self.changes_scroll.sync(&view);
+                Changes::Read { view, hidden }
+            }
+        };
+        self.changes = Some((dir, now));
+        cx.notify();
+    }
+
+    /// The palette's rows for the chips, while a session screen shows.
+    fn session_entries(&self) -> Vec<(&'static str, &'static str, PaletteAction)> {
+        if !self.on_session() {
+            return Vec::new();
+        }
+        let act = |act| PaletteAction::Session(act);
+        let changes = if self.changes_open {
+            "Hide changes"
+        } else {
+            "Show changes"
+        };
+        let mut entries = vec![
+            ("Choose folder", "", act(Act::Open(Menu::Folder))),
+            ("Choose branch", "", act(Act::Open(Menu::Branch))),
+            (changes, "", act(Act::ToggleChanges)),
+        ];
+        if self.screen == Screen::NewConversation {
+            entries.push(("Choose coding agent", "", act(Act::Open(Menu::Agent))));
+        }
+        entries
+    }
 }
 
 impl Render for Shell {
@@ -3803,6 +4307,28 @@ impl Render for Shell {
         let file = (self.screen == Screen::FactoryFile)
             .then(|| self.file_view(width))
             .flatten();
+        let changes_zone = self
+            .panel_shows(Panel::Changes, width)
+            .then(|| {
+                let (_, changes) = self.changes.as_ref()?;
+                Some(session_controls::changes_panel(
+                    changes,
+                    &self.changes_scroll,
+                    Panel::Changes.width(width),
+                    &on,
+                ))
+            })
+            .flatten();
+        let (docked_changes, mut changes_over) = match self.docked(Panel::Changes, width) {
+            true => (changes_zone, None),
+            false => (None, changes_zone),
+        };
+        let picker_left = SPACE_S7
+            + if self.docked(Panel::Projects, width) {
+                Panel::Projects.width(width)
+            } else {
+                0.0
+            };
         let (sidebar, sidebar_over) = match self.docked(Panel::Projects, width) {
             true => (sidebar, None),
             false => (None, sidebar),
@@ -3822,6 +4348,7 @@ impl Render for Shell {
                     let (view, _) = file.as_ref()?;
                     factory_yaml::facts(view, Panel::Facts.width(width), &on).into_any_element()
                 }
+                Panel::Changes => changes_over.take()?.into_any_element(),
                 Panel::SettingsNav => return None,
             };
             Some(self.overlay_layer(panel, content, cx))
@@ -3832,6 +4359,7 @@ impl Render for Shell {
             Panel::Inspector,
             Panel::Blocks,
             Panel::Facts,
+            Panel::Changes,
         ]
         .into_iter()
         .filter(|panel| self.has_panel(*panel) && !panel.docks(layout::mode(width)))
@@ -3866,17 +4394,21 @@ impl Render for Shell {
                 &closed,
                 match self.screen {
                     Screen::NewConversation => {
-                        self.tree.as_ref().map(|tree| TitleBarStatus::Diff {
-                            added: tree.added,
-                            removed: tree.removed,
+                        self.tree.as_ref().filter(|tree| tree.git).map(|tree| {
+                            TitleBarStatus::Diff {
+                                added: tree.added,
+                                removed: tree.removed,
+                            }
                         })
                     }
                     Screen::Terminal | Screen::Overview | Screen::Factory | Screen::Templates => {
                         None
                     }
-                    Screen::FactoryFile => self.tree.as_ref().map(|tree| TitleBarStatus::Diff {
-                        added: tree.added,
-                        removed: tree.removed,
+                    Screen::FactoryFile => self.tree.as_ref().filter(|tree| tree.git).map(|tree| {
+                        TitleBarStatus::Diff {
+                            added: tree.added,
+                            removed: tree.removed,
+                        }
                     }),
                     Screen::Fleet => self
                         .stream()
@@ -4007,6 +4539,7 @@ impl Render for Shell {
                             .into_any_element(),
                     },
                 )
+                .children(docked_changes)
                 .relative()
                 .debug_selector(|| "content".into())
                 .children(over),
@@ -4062,6 +4595,11 @@ impl Render for Shell {
                     cx.stop_propagation();
                     return;
                 }
+                if this.picker.is_some() {
+                    this.picker_key(key, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.toast.is_some() {
                     this.toast = None;
                     cx.notify();
@@ -4098,6 +4636,14 @@ impl Render for Shell {
                         cx.stop_propagation();
                         return;
                     }
+                }
+                // A search being typed keeps its own escape.
+                let typing = this.field.is_some() && this.field != this.own_field();
+                if key == "escape" && !typing && this.changes_shown(window) {
+                    this.close_changes();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
                 }
                 // The person's bindings go first (issue #4692).
                 if this.shortcut(event, window, cx) {
@@ -4207,6 +4753,9 @@ impl Render for Shell {
                 cx.notify();
                 cx.stop_propagation();
             }))
+            .when_some(self.picker.as_ref(), |root, picker| {
+                root.child(session_controls::picker(picker, picker_left, &on))
+            })
             .when_some(self.toast.clone(), |root, (title, body)| {
                 root.child(toast(title.into(), body.into(), &on))
             })
@@ -4232,6 +4781,11 @@ impl Render for Shell {
                             (label.into(), shortcut, action)
                         })
                         .collect();
+                entries.extend(
+                    self.session_entries()
+                        .into_iter()
+                        .map(|(label, keys, action)| (label.into(), keys.into(), action)),
+                );
                 entries.extend(palette_items(&self.state, &self.palette_query));
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
@@ -4254,6 +4808,19 @@ impl Render for Shell {
                 ))
             })
     }
+}
+
+/// Where Spiral keeps its own. A test's window gets a folder of its own, so
+/// that no test writes in the person's.
+fn own_home() -> std::path::PathBuf {
+    if !cfg!(test) {
+        return spiral_home();
+    }
+    static WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let at = WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let home = std::env::temp_dir().join(format!("spiral-window-{}-{at}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    home
 }
 
 fn width_of(window: &Window) -> f32 {
@@ -4532,8 +5099,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        core_desk, desk, factory, factory_file, read_ingest_from, rename, Blank, Draft, Factory,
-        Field, Msg, Pane, Place, Screen, Shell,
+        core_desk, desk, factory, factory_file, read_ingest_from, rename, Act, Blank, Changes,
+        Draft, Factory, Field, Menu, Msg, Pane, Place, Screen, Shell,
     };
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use spiral_core::serde_json::json;
@@ -6757,5 +7324,372 @@ mod tests {
         assert_eq!(at(-300.0, 420.0), px(-300.0), "in sight already");
         assert_eq!(at(0.0, 700.0), px(-40.0), "below");
         assert_eq!(at(-300.0, 120.0), px(-120.0), "above");
+    }
+
+    /// A git repository with two branches, `work` checked out.
+    fn repository(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("spiral-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let steps: [&[&str]; 3] = [
+            &["init", "-q", "-b", "work"],
+            &["commit", "-qm", "base", "--allow-empty"],
+            &["branch", "other"],
+        ];
+        for step in steps {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(step)
+                .status();
+            assert!(done.is_ok_and(|status| status.success()), "{step:?}");
+        }
+        dir
+    }
+
+    fn current_branch(dir: &std::path::Path) -> Option<String> {
+        let all = spiral_gpui::session::branches(dir).ok()?;
+        all.into_iter().find(|one| one.current).map(|one| one.name)
+    }
+
+    /// A window on the conversation of `dir`, as `o/a` where it is a
+    /// repository, with a second project `o/b` and one agent of the
+    /// person's own.
+    fn session_window<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &std::path::Path,
+    ) -> (gpui::Entity<Shell>, &'a mut VisualTestContext) {
+        use spiral_gpui::folders;
+        cx.update(gpui_component::init);
+        cx.executor().allow_parking();
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        let second = repository(&format!(
+            "{}-b",
+            dir.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        shell.update(cx, |shell, cx| {
+            assert!(std::fs::create_dir_all(&shell.home).is_ok());
+            let agents = "[agents.helper]\nprogram = \"custom\"\ncommand = [\"/bin/cat\"]\n";
+            assert!(std::fs::write(shell.home.join("agents.toml"), agents).is_ok());
+            for (key, path) in [("o/a", dir), ("o/b", second.as_path())] {
+                if path.join(".git").exists() {
+                    let url = format!("https://github.com/{key}.git");
+                    let done = std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(path)
+                        .args(["remote", "add", "origin", &url])
+                        .status();
+                    assert!(done.is_ok_and(|status| status.success()));
+                }
+                assert_eq!(folders::add(&shell.home, path, &[]), Ok(()));
+            }
+            let added = folders::added(&shell.home).unwrap_or_default();
+            shell.take(folders::read(&added, &[]));
+            shell.tree = spiral_gpui::shell::working_tree(dir);
+            cx.notify();
+        });
+        resize(cx, 1440.0);
+        (shell, cx)
+    }
+
+    fn open(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext, menu: Menu) {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.session_act(Act::Open(menu), window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    /// Let git, run off the window's thread, finish.
+    fn settle(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("it did not finish");
+    }
+
+    #[gpui::test]
+    fn the_branch_picker_switches_a_clean_folder_and_refuses_a_dirty_one(cx: &mut TestAppContext) {
+        let dir = repository("branch");
+        let (shell, cx) = session_window(cx, &dir);
+        assert!(std::fs::write(dir.join("new.txt"), "one\n").is_ok());
+        click(cx, "tipped-branch-chip");
+        shell.read_with(cx, |shell, _| {
+            let picker = shell.picker.as_ref().expect("the chip opens it");
+            assert_eq!(picker.rows.len(), 2);
+            let said = picker.said.as_deref().unwrap_or_default();
+            assert!(said.contains("1 uncommitted file"), "{said}");
+            assert!(picker.rows[0].act.is_err());
+        });
+        cx.simulate_keystrokes("up enter");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.toast.is_some(), "it says why");
+            assert!(shell.picker.is_some() && !shell.switching);
+        });
+        assert_eq!(current_branch(&dir).as_deref(), Some("work"));
+        cx.simulate_keystrokes("escape");
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.picker.is_none());
+            assert_eq!(shell.field, Some(Field::Prompt), "the keys go back");
+        });
+        assert_eq!(screen(&shell, cx), Screen::NewConversation);
+
+        assert!(std::fs::remove_file(dir.join("new.txt")).is_ok());
+        open(&shell, cx, Menu::Branch);
+        assert_eq!(current_branch(&dir).as_deref(), Some("work"), "not yet");
+        cx.simulate_keystrokes("up enter");
+        settle(cx, |cx| !shell.read_with(cx, |shell, _| shell.switching));
+        assert_eq!(current_branch(&dir).as_deref(), Some("other"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_branch_picker_says_why_it_has_nothing_to_list(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("spiral-ui-nogit-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let (shell, cx) = session_window(cx, &dir);
+        open(&shell, cx, Menu::Branch);
+        shell.read_with(cx, |shell, _| {
+            let picker = shell.picker.as_ref().expect("it opens");
+            assert!(picker.rows.is_empty());
+            let said = picker.said.as_deref().unwrap_or_default();
+            assert!(said.starts_with("Git cannot read this folder"), "{said}");
+            assert_eq!(shell.tree.as_ref().map(|tree| tree.git), Some(false));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_folder_picked_and_the_agent_picked_come_back_after_a_restart(cx: &mut TestAppContext) {
+        use spiral_gpui::folders::Folders;
+        let dir = repository("restart");
+        let (shell, cx) = session_window(cx, &dir);
+        // ⇧⌘M opens the list; it changes nothing by itself.
+        cx.simulate_keystrokes("cmd-shift-m");
+        shell.read_with(cx, |shell, _| {
+            let picker = shell.picker.as_ref().expect("it opens");
+            assert_eq!(picker.menu, Menu::Agent);
+            assert_eq!(picker.rows[0].label.as_ref(), "Spiral Agent");
+            assert_eq!(shell.talk.agent(), None);
+        });
+        let at = shell.read_with(cx, |shell, _| {
+            let rows = &shell.picker.as_ref().expect("open").rows;
+            rows.iter().position(|row| row.label.as_ref() == "helper")
+        });
+        for _ in 0..at.expect("the person's own agent is listed") {
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("enter");
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.talk.agent(), Some("helper"));
+        });
+
+        click(cx, "tipped-folder-chip");
+        shell.read_with(cx, |shell, _| {
+            let rows = &shell.picker.as_ref().expect("it opens").rows;
+            let labels: Vec<_> = rows.iter().map(|row| row.label.as_ref()).collect();
+            assert_eq!(labels, ["o/a", "o/b", "Add a folder…"]);
+        });
+        cx.simulate_keystrokes("down enter");
+        let (home, folders) = shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.state.desk.place.as_deref(), Some("o/b"));
+            (shell.home.clone(), shell.state.desk.folders.clone())
+        });
+        let restart = |cx: &mut VisualTestContext, project: &str| {
+            let (again, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+            again.update(cx, |shell, _| {
+                shell.home = home.clone();
+                shell.take(Folders {
+                    found: folders.clone(),
+                    home: Some("o/a".into()),
+                });
+                assert_eq!(shell.state.desk.place.as_deref(), Some(project));
+                (shell.talk.agent().map(str::to_string),)
+            })
+        };
+        assert_eq!(restart(cx, "o/b"), (None,));
+        assert!(spiral_gpui::session::Kept::change(&home, |kept| {
+            kept.project = Some("o/a".into());
+        })
+        .is_ok());
+        assert_eq!(restart(cx, "o/a"), (Some("helper".to_string()),));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_changes_counter_opens_what_changed(cx: &mut TestAppContext) {
+        let dir = repository("changes");
+        let (shell, cx) = session_window(cx, &dir);
+        let read = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| match &shell.changes {
+                Some((_, Changes::Read { view, .. })) => Some(view.subtitle.clone()),
+                _ => None,
+            })
+        };
+        click(cx, "tipped-changes-chip");
+        settle(cx, |cx| read(cx).is_some());
+        assert_eq!(read(cx).as_deref(), Some("+0 -0 · 0 files"), "empty");
+        assert!(cx.debug_bounds("changes-panel").is_some());
+        cx.simulate_keystrokes("escape");
+        assert!(!shell.read_with(cx, |shell, _| shell.changes_open));
+        assert_eq!(
+            screen(&shell, cx),
+            Screen::NewConversation,
+            "it alone closed"
+        );
+
+        assert!(std::fs::write(dir.join("new.txt"), "one\ntwo\n").is_ok());
+        shell.update(cx, |shell, cx| {
+            shell.tree = spiral_gpui::shell::working_tree(&dir);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The title bar's counter is the same count and opens the same panel.
+        click(cx, "tipped-title-changes-tip");
+        settle(cx, |cx| {
+            read(cx).is_some_and(|said| said.contains("+2 -0 · 1 file"))
+        });
+        click(cx, "tipped-close-changes-tip");
+        assert!(!shell.read_with(cx, |shell, _| shell.changes_open));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_changes_panel_says_why_it_cannot_read(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("spiral-ui-unread-{}", std::process::id()));
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let (shell, cx) = session_window(cx, &dir);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.session_act(Act::ToggleChanges, window, cx)
+        });
+        settle(cx, |cx| {
+            shell.read_with(cx, |shell, _| {
+                matches!(shell.changes, Some((_, Changes::Failed(_))))
+            })
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_pickers_say_what_is_empty_or_broken(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("spiral-ui-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::create_dir_all(&dir).is_ok());
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["init", "-q"])
+            .status();
+        assert!(init.is_ok_and(|status| status.success()));
+        let (shell, cx) = session_window(cx, &dir);
+        let said = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                let picker = shell.picker.as_ref().expect("open");
+                picker.said.as_deref().unwrap_or_default().to_string()
+            })
+        };
+        open(&shell, cx, Menu::Branch);
+        assert_eq!(said(&shell, cx), "No branches yet: nothing is committed.");
+        cx.simulate_keystrokes("escape");
+
+        shell.update(cx, |shell, _| {
+            assert!(std::fs::write(shell.home.join("agents.toml"), "[agents").is_ok());
+        });
+        open(&shell, cx, Menu::Agent);
+        assert!(said(&shell, cx).starts_with("agents.toml"));
+        cx.simulate_keystrokes("escape");
+
+        shell.update(cx, |shell, _| {
+            for folder in shell.state.desk.folders.values_mut() {
+                folder.missing = true;
+            }
+        });
+        open(&shell, cx, Menu::Folder);
+        shell.read_with(cx, |shell, _| {
+            let rows = &shell.picker.as_ref().expect("open").rows;
+            assert!(rows[0].act.is_err(), "a folder that is gone is refused");
+        });
+        cx.simulate_keystrokes("escape");
+        shell.update(cx, |shell, _| shell.state.desk.folders.clear());
+        open(&shell, cx, Menu::Folder);
+        assert_eq!(
+            said(&shell, cx),
+            "No projects yet. Add a folder to work in."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn the_palette_reaches_every_chip(cx: &mut TestAppContext) {
+        let dir = repository("palette");
+        let (shell, cx) = session_window(cx, &dir);
+        for (words, menu) in [
+            ("f o l d e r", Menu::Folder),
+            ("b r a n c h", Menu::Branch),
+            ("a g e n t", Menu::Agent),
+        ] {
+            shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+            cx.simulate_keystrokes("c h o o s e space");
+            if menu == Menu::Agent {
+                cx.simulate_keystrokes("c o d i n g space");
+            }
+            cx.simulate_keystrokes(words);
+            cx.simulate_keystrokes("enter");
+            shell.read_with(cx, |shell, _| {
+                assert_eq!(shell.picker.as_ref().map(|one| one.menu), Some(menu));
+            });
+            cx.simulate_keystrokes("escape");
+        }
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        cx.simulate_keystrokes("s h o w space c h a n g e s enter");
+        assert!(shell.read_with(cx, |shell, _| shell.changes_open));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[gpui::test]
+    fn every_icon_control_of_the_session_screen_says_what_it_is(cx: &mut TestAppContext) {
+        let dir = repository("tips");
+        let (_, cx) = session_window(cx, &dir);
+        resize(cx, 1440.0);
+        for (part, tip) in [
+            (
+                "tipped-folder-chip",
+                "tip: Folder: choose where this session works",
+            ),
+            ("tipped-branch-chip", "tip: Branch: see and switch branches"),
+            (
+                "tipped-changes-chip",
+                "tip: Uncommitted changes: show or hide them",
+            ),
+            (
+                "tipped-agent-chip",
+                "tip: Coding agent: choose who answers (⇧⌘M)",
+            ),
+            (
+                "tipped-leave-conversation-tip",
+                "tip: Go to the Terminal (Esc)",
+            ),
+            (
+                "tipped-conversation-menu-tip",
+                "tip: This conversation has no menu yet",
+            ),
+            ("tipped-logo-menu-tip", "tip: Spiral menu: Settings"),
+            (
+                "tipped-title-changes-tip",
+                "tip: Uncommitted changes: show or hide them",
+            ),
+        ] {
+            let at = cx.debug_bounds(part).expect(part).center();
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(tip).is_some(), "{tip}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
