@@ -383,7 +383,14 @@ pub fn fold_leases(spans: &[Span]) -> Vec<LeaseView> {
             )
         })
         .collect();
-    ordered.sort_by_key(|s| (s.ts_key(), s.kind != "lease_acquired"));
+    ordered.sort_by_key(|s| {
+        let rank = match s.kind.as_str() {
+            "lease_acquired" => 0u8,
+            "lease_renewed" => 1,
+            _ => 2,
+        };
+        (s.ts_key(), rank, s.run)
+    });
     for span in ordered {
         let thread = match span.attrs.get("thread").and_then(Value::as_str) {
             Some(t) if !t.is_empty() => t.to_string(),
