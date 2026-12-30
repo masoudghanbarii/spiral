@@ -8,6 +8,7 @@ use gpui::{div, rgb};
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, ButtonKind};
 use crate::look::px;
+use crate::prefs;
 use crate::session::{Act, Menu};
 use crate::shell::{acts, tipped, Field, OnAction, SearchText, ShellAction, WorkingTree};
 use crate::theme::RADIUS_CONTROL;
@@ -24,6 +25,8 @@ pub(super) fn prompt_bar(
     chips: impl IntoElement,
     on: &OnAction,
 ) -> impl IntoElement {
+    let hinted = prefs::current().hints;
+    let placeholder = if hinted { placeholder } else { "" };
     div()
         .flex()
         .flex_col()
@@ -34,17 +37,20 @@ pub(super) fn prompt_bar(
         .border_t_1()
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(SPACE_S4))
-                .mb(px(10.0))
-                .text_size(px(CAPTION_SIZE))
-                .line_height(px(14.0))
-                .text_color(rgb(TEXT_MUTED))
-                .children(hints),
-        )
+        .when(hinted, |bar| {
+            bar.child(
+                div()
+                    .debug_selector(|| "prompt-hints".into())
+                    .flex()
+                    .flex_row()
+                    .gap(px(SPACE_S4))
+                    .mb(px(10.0))
+                    .text_size(px(CAPTION_SIZE))
+                    .line_height(px(14.0))
+                    .text_color(rgb(TEXT_MUTED))
+                    .children(hints),
+            )
+        })
         .child(acts(
             "prompt",
             on,

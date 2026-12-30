@@ -307,13 +307,12 @@ fn line(row: &Row, view: &View, at: usize, on: &OnAction) -> AnyElement {
     };
     let recording = bound.is_some() && view.recording == bound;
     let chosen = recording || bound.is_some_and(|id| view.cursor == Some(Target::Row(id)));
-    let built = !matches!(row.what, What::NotBuilt);
     let name = div()
         .flex_1()
         .min_w(px(0.0))
         .truncate()
         .text_size(px(LABEL_SIZE))
-        .text_color(rgb(if built { TEXT } else { TEXT_MUTED }))
+        .text_color(rgb(TEXT))
         .child(row.name);
     let line = div()
         .id(("shortcut-row", at))
@@ -336,7 +335,6 @@ fn line(row: &Row, view: &View, at: usize, on: &OnAction) -> AnyElement {
     // The column the pencil stands in, kept where there is none.
     let gap = || div().w(px(EDIT)).flex_shrink_0();
     match &row.what {
-        What::NotBuilt => line.child(note("Not built", TEXT_MUTED)).child(gap()),
         What::Fixed { caps } => line
             .children(caps.iter().map(|cap| keycap(cap.clone().into())))
             .child(gap()),

@@ -20,6 +20,7 @@ pub mod log;
 pub mod look;
 pub mod menus;
 pub mod notify;
+pub mod prefs;
 pub mod rename;
 pub mod screens;
 pub mod session;

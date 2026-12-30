@@ -362,6 +362,8 @@ REMOVED_PAGES = {
     "settings-api-keys", "settings-billing-and-usage", "settings-codebase-indexing",
     "settings-editor-and-code-review", "settings-environments", "settings-shared-blocks",
     "settings-spiral-drive", "settings-teams",
+    # Nothing in the app does what any of their controls say (#4959, S3).
+    "settings-shell-integration", "settings-third-party-cli-agents",
 }
 
 # Controls of the frames with no server behind them, which the app leaves out
@@ -370,8 +372,44 @@ REMOVED_PAGES = {
 REMOVED = {
     "account": [("Settings sync", 2), ("Check for updates", 0), ("Log out", 0)],
     "appearance": [("Spiral Drive", 2)],
-    "knowledge": [("Spiral Drive as agent context", 2)],
 }
+
+
+# Parts of a page with nothing behind them (#4959, S3): per page, words that
+# one of the part's pieces says, and the whole part goes.
+DROPPED = {
+    "appearance-tabs": ["Header toolbar layout", "Tools Panel ✕"],
+    "referrals": [
+        "Link", "Copy link", "Get exclusive Spiral goodies when you refer someone*",
+        "Exclusive theme", "Keycaps + stickers", "T-shirt", "Notebook",
+        "Baseball cap", "Hoodie", "Premium Hydro Flask", "Backpack",
+    ],
+    "spiral-agent": [
+        "Active AI", "Next Command", "Prompt Suggestions", "Suggested Code Banners",
+        "Shared Block Title Generation", "Commit & Pull Request Generation",
+        "Autodetect agent prompts in terminal input",
+        "Autodetect terminal commands in agent input",
+        "Enable '#' trigger for AI Command Search",
+        "Include agent-executed commands in history",
+        "Allow auto-approve to bypass command denylist",
+    ],
+    "spiral-agent-attribution": [
+        "Agent Attribution", "Enable agent attribution", 'Show "Use Agent" footer',
+        "Toolbar layout", "alice", "Show conversation history in tools panel",
+        "Agent thinking display", "Orchestration message display",
+        "Preferred layout when opening existing agent conversations", "Experimental",
+        "Computer use in Cloud Agents",
+    ],
+}
+
+
+def drop(content: Element, page: str) -> None:
+    for words in DROPPED.get(page, []):
+        gone = [kid for kid in content.kids
+                if isinstance(kid, Element) and trail_to(kid, words)]
+        if len(gone) != 1:
+            raise SystemExit(f"gen_settings: {page} has {len(gone)} parts saying {words!r}")
+        content.kids.remove(gone[0])
 
 
 def trail_to(element: Element, words: str) -> list[Element] | None:
@@ -405,10 +443,15 @@ def content_of(root: Element, style: dict[str, str]):
 
 def frames() -> list[Path]:
     """The settings frames, without the removed pages and those the app draws
-    by hand: the earlier
-    About page (about.html replaced it) and Keyboard shortcuts, whose rows
-    come from the bindings in force."""
-    by_hand = {"settings-about", "settings-keyboard-shortcuts"}
+    by hand: the earlier About page (about.html replaced it), Keyboard
+    shortcuts, whose rows come from the bindings in force, and the pages that
+    show what is on this computer: rules, MCP servers, profiles, the
+    providers' keys and what leaves the computer."""
+    by_hand = {
+        "settings-about", "settings-keyboard-shortcuts", "settings-knowledge",
+        "settings-mcp-servers", "settings-privacy", "settings-profiles",
+        "settings-spiral-agent-inference",
+    }
     return sorted(p for p in FRAMES.glob("settings-*.html") if p.stem not in by_hand | REMOVED_PAGES)
 
 
@@ -424,6 +467,7 @@ def generate() -> str:
             raise SystemExit(f"gen_settings: {path.name} has no content area")
         name = path.stem.removeprefix("settings-")
         remove(found[0], name)
+        drop(found[0], name)
         nodes = PageWriter(name).children(*found, False, 1)
         body = "".join(f"\n    {node}," for node in nodes)
         out.append(

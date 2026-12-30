@@ -25,8 +25,12 @@ use crate::fields::{Edit, Step};
 use crate::look::px;
 use crate::look::{self, Look};
 use crate::menus::{Command, MenuCommand};
+use crate::prefs;
 use crate::screens::settings::connectors::{self, Act};
+use crate::screens::settings::listed;
 use crate::screens::settings::looks;
+use crate::screens::settings::prefs_controls;
+use crate::screens::settings::provider_keys;
 use crate::screens::settings::shortcuts;
 use crate::screens::settings::{settings, View};
 use crate::shell::{toast, window_options, Chrome, OnAction, SearchText, ShellAction};
@@ -73,7 +77,27 @@ enum Search {
     Shortcuts,
     /// The friend's address, on the Referrals tab.
     Friend,
+    /// The MCP servers' search.
+    Servers,
+    /// A provider's key.
+    Key(provider_keys::Provider),
 }
+
+/// A `mailto:` draft to `address` that says where to get Spiral. Whatever
+/// the address holds, it adds no header of its own.
+fn invitation(address: &str) -> String {
+    let mut to = String::new();
+    for byte in address.bytes() {
+        if byte.is_ascii_alphanumeric() || b"@._+-".contains(&byte) {
+            to.push(char::from(byte));
+        } else {
+            to.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("mailto:{to}?subject=Try%20Spiral&body={INVITATION}")
+}
+
+const INVITATION: &str = "I%20use%20Spiral%20to%20work%20with%20coding%20agents.%20Get%20it%20here%3A%20https%3A%2F%2Fgithub.com%2Fmasoudghanbarii%2Fspiral%2Freleases";
 
 /// A search's words, with their caret.
 #[derive(Default)]
@@ -100,6 +124,14 @@ pub struct SettingsWindow {
     query: Line,
     /// The address being written on the Referrals tab.
     friend: Line,
+    /// What the Knowledge, MCP servers and Profiles tabs list.
+    listed: listed::View,
+    /// The MCP servers' search.
+    servers: Line,
+    /// The keys being written; a key is wiped once it is kept.
+    keys: [Line; 2],
+    /// Whether each provider has a kept key, and why the keychain is silent.
+    saved: ([bool; 2], Option<String>),
     /// The search the keyboard types into.
     typing: Option<Search>,
     blink: Blink<Search>,
@@ -147,6 +179,10 @@ impl SettingsWindow {
             tab,
             query: Line::default(),
             friend: Line::default(),
+            listed: Default::default(),
+            servers: Line::default(),
+            keys: Default::default(),
+            saved: Default::default(),
             typing: None,
             blink: Blink::default(),
             connectors: Default::default(),
@@ -164,7 +200,87 @@ impl SettingsWindow {
         };
         window.read_connections();
         window.read_shortcuts(cx);
+        if let Some(why) = prefs::load(window.outside.connector.home()) {
+            window.toast = Some(("The settings file does not read".into(), why.into()));
+        }
+        window.read_page(cx);
         window
+    }
+
+    /// Read what the open tab shows from this computer.
+    fn read_page(&mut self, cx: &mut Context<Self>) {
+        match self.tab {
+            SettingsTab::SpiralAgent => {
+                let mut saved = ([false; 2], None);
+                let vault = self.outside.connector.vault();
+                for provider in provider_keys::Provider::ALL {
+                    match provider.saved(vault) {
+                        Ok(is) => saved.0[provider.at()] = is,
+                        Err(why) => saved.1 = Some(why),
+                    }
+                }
+                self.saved = saved;
+            }
+            tab => {
+                let folder = (self.outside.folder)(cx);
+                let home = self.outside.connector.home();
+                self.listed = listed::read(tab, home, folder.as_deref());
+            }
+        }
+    }
+
+    fn act_on_listed(&mut self, act: listed::Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            listed::Act::Search => {
+                self.typing = Some(Search::Servers);
+                window.focus(&self.focus, cx);
+            }
+            listed::Act::Open(file) => {
+                let folder = (self.outside.folder)(cx);
+                let home = self.outside.connector.home();
+                match listed::prepare(file, home, folder.as_deref()) {
+                    Ok(path) => cx.open_with_system(&path),
+                    Err(why) => self.say("The file did not open", why, cx),
+                }
+                self.read_page(cx);
+            }
+        }
+    }
+
+    fn act_on_keys(
+        &mut self,
+        act: provider_keys::Act,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match act {
+            provider_keys::Act::Type(provider) => {
+                self.typing = Some(Search::Key(provider));
+                window.focus(&self.focus, cx);
+            }
+            provider_keys::Act::Save(provider) => self.save_key(provider, cx),
+            provider_keys::Act::Remove(provider) => {
+                let vault = self.outside.connector.vault();
+                if let Err(why) = provider.keep(vault, None) {
+                    return self.say("The key is still kept", why, cx);
+                }
+                self.read_page(cx);
+            }
+        }
+    }
+
+    /// Put the written key in the keychain and wipe the field. One that is
+    /// not taken stays in it.
+    fn save_key(&mut self, provider: provider_keys::Provider, cx: &mut Context<Self>) {
+        let at = provider.at();
+        let vault = self.outside.connector.vault();
+        if let Err(why) = provider.keep(vault, Some(&self.keys[at].text)) {
+            return self.say("The key was not saved", why, cx);
+        }
+        self.keys[at] = Line::default();
+        self.typing = None;
+        self.read_page(cx);
+        self.say("Saved", "The key is in the keychain.", cx);
     }
 
     /// Take the bindings as they are on disk.
@@ -378,12 +494,15 @@ impl SettingsWindow {
         // The page's own search is gone with it.
         self.wanted = Line::default();
         self.friend = Line::default();
+        self.servers = Line::default();
+        self.keys = Default::default();
         self.stop_search();
         self.close_sheet();
         self.leave_shortcuts();
         self.toast = None;
         self.read_connections();
         self.read_shortcuts(cx);
+        self.read_page(cx);
         cx.notify();
     }
 
@@ -398,13 +517,17 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Nothing sends the invitation yet, and the page says so. The address
-    /// stays in the field.
+    /// Open a draft of the invitation in the person's mail app: they send
+    /// it. The address stays in the field.
     fn invite(&mut self, cx: &mut Context<Self>) {
         match friend_address(&self.friend.text) {
             Some(address) => {
-                let body = format!("Invitations are not set up, so {address} got nothing.");
-                self.say("Nothing was sent yet", body, cx);
+                cx.open_url(&invitation(address));
+                self.say(
+                    "A draft is open in your mail app",
+                    "Send it from there.",
+                    cx,
+                );
             }
             None => self.say("Enter one email address", "Like name@example.com.", cx),
         }
@@ -595,6 +718,8 @@ impl SettingsWindow {
             Search::Connectors => Some(&mut self.wanted),
             Search::Shortcuts => Some(&mut self.find),
             Search::Friend => Some(&mut self.friend),
+            Search::Servers => Some(&mut self.servers),
+            Search::Key(provider) => Some(&mut self.keys[provider.at()]),
         }
     }
 
@@ -630,6 +755,9 @@ impl SettingsWindow {
                 window.focus(&self.focus, cx);
             }
             ShellAction::InviteFriend => self.invite(cx),
+            ShellAction::Listed(act) => self.act_on_listed(act, window, cx),
+            ShellAction::Key(act) => self.act_on_keys(act, window, cx),
+            ShellAction::Prefs(control) => self.press_pref(control, cx),
             ShellAction::Connectors(act) => self.act_on_connectors(act, window, cx),
             ShellAction::Shortcuts(act) => self.act_on_shortcuts(act, window, cx),
             ShellAction::Copy(words) => {
@@ -652,6 +780,18 @@ impl SettingsWindow {
         match look::change(self.outside.connector.home(), change) {
             Ok(()) => self.toast = None,
             Err(why) => self.toast = Some(("Not saved".into(), why.into())),
+        }
+        // The main window is drawn by it too.
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    /// Change how the app behaves and keep it; a file that does not take it
+    /// leaves everything as it is, and says so.
+    fn press_pref(&mut self, control: prefs_controls::Control, cx: &mut Context<Self>) {
+        let home = self.outside.connector.home();
+        if let Err(why) = prefs::change(home, |prefs| control.press(prefs)) {
+            self.toast = Some(("Not saved".into(), why.into()));
         }
         // The main window is drawn by it too.
         cx.refresh_windows();
@@ -731,6 +871,12 @@ impl SettingsWindow {
             | Command::Copy
             | Command::Paste
             | Command::SelectAll => {
+                // A key does not go back out to the clipboard.
+                if matches!(self.typing, Some(Search::Key(_)))
+                    && matches!(command, Command::Copy | Command::Cut)
+                {
+                    return;
+                }
                 if let Some(line) = self.line() {
                     if line.edit.run(command, &mut line.text, cx) {
                         cx.notify();
@@ -770,6 +916,14 @@ impl SettingsWindow {
                 self.typing = None;
                 self.find = Line::default();
             }
+            "escape" if self.typing == Some(Search::Servers) => {
+                self.typing = None;
+                self.servers = Line::default();
+            }
+            "escape" if matches!(self.typing, Some(Search::Key(_))) => {
+                self.typing = None;
+                self.keys = Default::default();
+            }
             "escape" if self.typing.is_some() => self.stop_search(),
             key if self.tab == SettingsTab::Shortcuts
                 && !command
@@ -786,6 +940,7 @@ impl SettingsWindow {
                 self.typing = Some(match self.tab {
                     SettingsTab::Connectors => Search::Connectors,
                     SettingsTab::Shortcuts => Search::Shortcuts,
+                    SettingsTab::McpServers => Search::Servers,
                     _ => Search::Tabs,
                 });
             }
@@ -794,11 +949,17 @@ impl SettingsWindow {
                 if let Some(tab) = settings_tabs::step(&self.query.text, self.tab, step) {
                     self.tab = tab;
                     self.leave_shortcuts();
+                    self.read_page(cx);
                 }
             }
             "enter" if self.typing == Some(Search::Friend) => self.invite(cx),
             // An address has no tab in it.
             "tab" if self.typing == Some(Search::Friend) => {}
+            "enter" if matches!(self.typing, Some(Search::Key(_))) => {
+                if let Some(Search::Key(provider)) = self.typing {
+                    self.save_key(provider, cx);
+                }
+            }
             "enter" => self.typing = None,
             _ => {
                 let Some(Line { text, edit }) = self.line() else {
@@ -868,6 +1029,21 @@ impl Render for SettingsWindow {
                         .friend
                         .shown(self.typing == Some(Search::Friend), self.blink.dark()),
                     looks: self.looks,
+                    listed: listed::View {
+                        search: self
+                            .servers
+                            .shown(self.typing == Some(Search::Servers), self.blink.dark()),
+                        ..self.listed.clone()
+                    },
+                    keys: provider_keys::View {
+                        fields: provider_keys::Provider::ALL.map(|provider| {
+                            let active = self.typing == Some(Search::Key(provider));
+                            let line = &self.keys[provider.at()];
+                            provider_keys::masked(line.shown(active, self.blink.dark()))
+                        }),
+                        saved: self.saved.0,
+                        error: self.saved.1.clone(),
+                    },
                     scroll: self.scroll.clone(),
                 },
                 &on,
@@ -1233,8 +1409,116 @@ mod tests {
             view.act(ShellAction::InviteFriend, window, cx)
         });
         view.read_with(cx, |view, _| {
-            assert_eq!(said(view).as_deref(), Some("Nothing was sent yet"));
+            assert_eq!(
+                said(view).as_deref(),
+                Some("A draft is open in your mail app")
+            );
             assert_eq!(view.friend.text, "sam@example.com");
         });
+        let opened = cx.opened_url().unwrap_or_default();
+        assert!(
+            opened.starts_with("mailto:sam@example.com?subject="),
+            "{opened}"
+        );
+        // An address adds no header of its own.
+        assert!(invitation("a?bcc=x&y@b.co").starts_with("mailto:a%3Fbcc%3Dx%26y@b.co?subject="));
+    }
+
+    #[gpui::test]
+    fn a_key_goes_to_the_keychain_and_never_back_out(cx: &mut TestAppContext) {
+        use provider_keys::{Act, Provider};
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::SpiralAgent, cx);
+            view.act(ShellAction::Key(Act::Type(Provider::Anthropic)), window, cx);
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("sk-test".into()));
+        cx.dispatch_action(MenuCommand(Command::Paste));
+        cx.write_to_clipboard(ClipboardItem::new_string("other".into()));
+        cx.simulate_keystrokes("cmd-a cmd-c cmd-x");
+        let held = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(held.as_deref(), Some("other"), "a key is not copied out");
+        cx.simulate_keystrokes("right enter");
+        let kept = |view: &SettingsWindow| {
+            spiral_exec::harness::key_of(view.outside.connector.vault(), "claude")
+        };
+        view.update(cx, |view, cx| {
+            assert_eq!(kept(view), Ok(Some("sk-test".to_string())));
+            assert!(view.keys[0].text.is_empty(), "the field is wiped");
+            assert_eq!(view.saved.0, [true, false]);
+            // It is still known to be there after the tab is opened again.
+            view.show(SettingsTab::Account, cx);
+            view.show(SettingsTab::SpiralAgent, cx);
+            assert_eq!(view.saved.0, [true, false]);
+        });
+        // Nothing wrote it to a file.
+        let files = std::fs::read_dir(&home).into_iter().flatten().flatten();
+        for file in files {
+            let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+            assert!(!text.contains("sk-test"), "{:?}", file.path());
+        }
+        view.update_in(cx, |view, window, cx| {
+            view.act(
+                ShellAction::Key(Act::Remove(Provider::Anthropic)),
+                window,
+                cx,
+            );
+            assert_eq!(kept(view), Ok(None));
+            assert_eq!(view.saved.0, [false, false]);
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn the_agent_switches_are_kept_over_a_restart(cx: &mut TestAppContext) {
+        use prefs_controls::Control;
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::SpiralAgent, cx);
+            for control in [
+                Control::Hints,
+                Control::Tips,
+                Control::Changelog,
+                Control::Submission,
+            ] {
+                view.act(ShellAction::Prefs(control), window, cx);
+            }
+        });
+        let chosen = prefs::Prefs {
+            hints: false,
+            tips: false,
+            changelog: false,
+            interrupt: true,
+        };
+        assert_eq!(prefs::current(), chosen);
+        assert_eq!(prefs::load(&home), None);
+        assert_eq!(prefs::current(), chosen);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[gpui::test]
+    fn the_listed_pages_read_the_files_and_search_the_servers(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        let toml = "[servers.docs]\ncommand = [\"d\"]\n";
+        assert!(std::fs::write(home.join("mcp.toml"), toml).is_ok());
+        view.update(cx, |view, cx| view.show(SettingsTab::McpServers, cx));
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("doc");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.servers.text, "doc");
+            assert_eq!(view.listed.rows.len(), 1);
+        });
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |view, cx| {
+            assert!(view.servers.text.is_empty() && view.typing.is_none());
+            view.show(SettingsTab::Knowledge, cx);
+            assert!(view.listed.no_project);
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_dir_all(home);
     }
 }
