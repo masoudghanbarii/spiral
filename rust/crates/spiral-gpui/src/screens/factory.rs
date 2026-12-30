@@ -15,9 +15,11 @@ use gpui::{
 use spiral_core::factory_line::canvas::{
     palette, Canvas, Card, Link, Mode, New, Place, Shelf, Track,
 };
+use spiral_core::factory_line::wiring::Out;
 
 use crate::kit::letters::Letters;
 use crate::kit::press::{press, Feel};
+use crate::kit::Tip;
 use crate::layout::{Panel, FRAME_WIDTH};
 use crate::shell::{acts, framed_screen, inert, rename_control, OnAction, Rename, ShellAction};
 use crate::theme::{
@@ -47,6 +49,9 @@ const BELOW: f32 = 200.0;
 const BELOW_COLUMNS: usize = 4;
 /// Where a wire meets a card, below the card's top.
 const PORT: f32 = CARD_HEIGHT / 2.0;
+/// A port's square, and the ground around it that answers the mouse.
+const PORT_SIDE: f32 = 7.0;
+const PORT_REACH: f32 = 15.0;
 /// Between two rows, and what every further way in it adds.
 const SPACE: f32 = 28.0;
 const TRACK: f32 = 20.0;
@@ -60,6 +65,12 @@ pub enum Act {
     /// at this point of the canvas.
     Drop(Dragged, Option<Place>, (i64, i64)),
     Pick(Place),
+    /// Take the wire of a port in hand: the next card clicked gets it.
+    Arm(Place, Out),
+    /// Remove the wire of the port in hand.
+    Unwire,
+    /// Let go of the port in hand.
+    Disarm,
     /// Put a palette block at the end, without dragging it.
     Append(New),
     FollowTemplate,
@@ -85,6 +96,8 @@ pub enum Dragged {
     New(New, SharedString),
     /// A card, and where on it the mouse took hold.
     Card(Place, SharedString, Grab),
+    /// A wire, taken by its port.
+    Wire(Place, Out, SharedString),
 }
 
 /// Set when the drag starts, read when it ends.
@@ -98,7 +111,8 @@ pub type Pan = Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>;
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let (Dragged::New(_, title) | Dragged::Card(_, title, _)) = &*self;
+        let (Dragged::New(_, title) | Dragged::Card(_, title, _) | Dragged::Wire(_, _, title)) =
+            &*self;
         div()
             .px(px(10.0))
             .py(px(4.0))
@@ -130,6 +144,10 @@ pub struct View {
     pub origin: SharedString,
     pub unsaved: bool,
     pub picked: Option<Place>,
+    /// The port whose wire is in hand.
+    pub armed: Option<(Place, Out)>,
+    /// The card the keyboard points that wire at.
+    pub aim: Option<Place>,
     /// The picked step's id, to be renamed under its card.
     pub rename: Rename,
     /// The file's lines, and the first thing wrong with it.
@@ -225,6 +243,7 @@ pub fn factory(
                 .debug_selector(|| "primary".into())
                 .child(header(view, on))
                 .child(modes(view))
+                .children(wiring_bar(view, on))
                 .child(area)
                 .child(panel(view, file, on)),
         )
@@ -539,7 +558,7 @@ fn point_of(flow: &ScrollHandle, window: &Window, dragged: &Dragged) -> (i64, i6
     // A new card has no hold yet: it lands with the mouse in its title.
     let (x, y) = match dragged {
         Dragged::Card(_, _, grab) => grab.get(),
-        Dragged::New(..) => ((CARD / 2.0) as i64, (PORT / 2.0) as i64),
+        Dragged::New(..) | Dragged::Wire(..) => ((CARD / 2.0) as i64, (PORT / 2.0) as i64),
     };
     (
         (f32::from(at.x) - FLOW_SIDE).round() as i64 - x,
@@ -575,8 +594,8 @@ pub fn spots(canvas: &Canvas) -> Vec<(f32, f32)> {
 type Drawn = (Vec<(f32, f32)>, bool, String);
 
 /// The turns a wire takes from the right of one card to the left of another.
-fn wire(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
-    let start = (from.0 + CARD, from.1 + PORT);
+fn wire(from: (f32, f32), port: f32, to: (f32, f32)) -> Vec<(f32, f32)> {
+    let start = (from.0 + CARD, from.1 + port);
     let end = (to.0, to.1 + PORT);
     let out = ARROW / 2.0;
     if end.0 >= start.0 + out {
@@ -608,7 +627,10 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         .links
         .iter()
         .filter_map(|link| {
-            let turns = wire(*spots.get(link.from)?, *spots.get(link.to)?);
+            let card = view.canvas.cards.get(link.from)?;
+            let port = card.ports.iter().position(|out| *out == link.out);
+            let port = port.map_or(PORT, |at| port_top(&card.ports, at));
+            let turns = wire(*spots.get(link.from)?, port, *spots.get(link.to)?);
             Some((turns, link.fails, link.name.clone()))
         })
         .collect();
@@ -734,7 +756,8 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
     let held = card.place.step().and_then(|id| view.held.get(id));
     let held = held.filter(|_| matches!(card.place, Place::Step(_)));
     let strong = card.kind.starts_with("◆ FLOW · ") || card.place == Place::Done;
-    let picked = view.picked.as_ref() == Some(&card.place);
+    let picked = view.picked.as_ref() == Some(&card.place)
+        || (view.armed.is_some() && view.aim.as_ref() == Some(&card.place));
     let edge = match (live, picked, strong) {
         _ if held.is_some() => WARNING,
         (Some(_), _, _) => GOLD600,
@@ -836,10 +859,10 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         }
         cx.new(|_| dragged.clone())
     });
-    let part = pressed(part, CARD_RADIUS, act(Act::Pick(place.clone())), on);
+    let part = pressed(part, CARD_RADIUS, act(Act::Pick(place)), on);
     // Beside the card, not in it: a click here is not a click on the card.
     let id = match &card.place {
-        Place::Step(id) if picked => Some(id),
+        Place::Step(id) if view.picked.as_ref() == Some(&card.place) => Some(id),
         _ => None,
     };
     let control = id.and_then(|id| {
@@ -877,7 +900,130 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         .relative()
         .flex_shrink_0()
         .child(part)
+        .when(card.place != Place::Trigger, |look| {
+            look.child(
+                square(BORDER_STRONG)
+                    .absolute()
+                    .left(px(-PORT_SIDE / 2.0))
+                    .top(px(PORT - PORT_SIDE / 2.0)),
+            )
+        })
+        .children((0..card.ports.len()).map(|port_at| port(view, at, port_at, on)))
         .children(control)
+}
+
+/// How far below its card's top a port stands: the ways on around the
+/// middle, the failing way at the foot.
+fn port_top(ports: &[Out], at: usize) -> f32 {
+    if ports.get(at) == Some(&Out::Error) {
+        return CARD_HEIGHT - 10.0;
+    }
+    let count = ports.iter().filter(|out| **out != Out::Error).count();
+    let apart = 14.0_f32.min(52.0 / count.saturating_sub(1).max(1) as f32);
+    PORT + (at as f32 - count.saturating_sub(1) as f32 / 2.0) * apart
+}
+
+fn square(color: u32) -> Div {
+    div()
+        .size(px(PORT_SIDE))
+        .border_1()
+        .border_color(rgb(color))
+        .bg(rgb(GROUND))
+}
+
+/// One port on a card's right side. Dragged onto a card, or clicked and then
+/// a card clicked, it draws its wire there.
+fn port(view: &View, card_at: usize, at: usize, on: &OnAction) -> impl IntoElement {
+    let card = &view.canvas.cards[card_at];
+    let out = card.ports[at].clone();
+    let armed = view.armed.as_ref() == Some(&(card.place.clone(), out.clone()));
+    // Its name shows while its card is picked or it is in hand.
+    let named = armed || view.picked.as_ref() == Some(&card.place);
+    let color = match &out {
+        _ if armed => GOLD400,
+        Out::Error => WARNING,
+        _ => TEXT_MUTED,
+    };
+    let label: SharedString = out.label().into();
+    let tip = SharedString::from(format!(
+        "{label}: drag to a card, or click then click a card"
+    ));
+    let dragged = Dragged::Wire(card.place.clone(), out.clone(), label.clone());
+    let arm = Act::Arm(card.place.clone(), out);
+    let on = on.clone();
+    let selector = format!("port-{}-{label}", card.place.key());
+    let part = div()
+        .id(("factory-port", card_at * 64 + at))
+        .debug_selector(move || selector.clone())
+        .absolute()
+        .left(px(CARD - PORT_REACH / 2.0))
+        .top(px(port_top(&card.ports, at) - PORT_REACH / 2.0))
+        .size(px(PORT_REACH))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .child(square(color))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+        .on_drag(dragged, |dragged, _, _, cx: &mut App| {
+            cx.new(|_| dragged.clone())
+        })
+        .when(named, |port| {
+            port.child(
+                div()
+                    .absolute()
+                    .left(px(PORT_REACH))
+                    .top_0()
+                    .px(px(3.0))
+                    .bg(rgb(GROUND))
+                    .whitespace_nowrap()
+                    .text_size(px(BADGE_SIZE))
+                    .text_color(rgb(TEXT_SOFT))
+                    .child(label),
+            )
+        });
+    press(part, Feel::Fitted(2.0), move |_, window, cx| {
+        on(act(arm.clone()), window, cx)
+    })
+}
+
+/// What can be done with the wire in hand.
+fn wiring_bar(view: &View, on: &OnAction) -> Option<impl IntoElement> {
+    let (from, out) = view.armed.as_ref()?;
+    let card = view.canvas.cards.iter().find(|card| card.place == *from)?;
+    let words = format!(
+        "Wire from {} · {}: click a card, or choose one with ← → and press ↵. ⌫ removes it.",
+        card.title,
+        out.label()
+    );
+    let button = |id: &'static str, words: &'static str, what: Act| {
+        let part = div()
+            .px(px(10.0))
+            .py(px(3.0))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(RADIUS_CONTROL))
+            .text_color(rgb(TEXT))
+            .child(words);
+        acts(id, on, act(what), Feel::Fitted(RADIUS_CONTROL), part)
+    };
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.0))
+            .py(px(6.0))
+            .px(px(20.0))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(TEXT_SOFT))
+            .child(div().flex_1().min_w(px(0.0)).child(words))
+            .child(button("factory-unwire", "Remove wire", Act::Unwire))
+            .child(button("factory-disarm", "Cancel · esc", Act::Disarm)),
+    )
 }
 
 /// What there is to say about a card now, below what it is.

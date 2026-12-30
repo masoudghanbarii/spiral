@@ -4,6 +4,7 @@
 use super::canvas::{self, New, Place};
 use super::check::read;
 use super::edit::Layout;
+use super::wiring::{self, Out};
 use super::writing::{self, Caret, Key, Move};
 use super::{parse, Line, Problem};
 
@@ -34,6 +35,8 @@ pub struct Draft {
     line: Line,
     problems: Vec<Problem>,
     pub picked: Option<Place>,
+    /// The port whose wire is in hand. A change of the text lets go of it.
+    pub armed: Option<(Place, Out)>,
     pub caret: Caret,
     /// Letters are being typed or erased one after the other, up to here:
     /// the next one joins the same step back.
@@ -108,6 +111,7 @@ impl Draft {
             self.line = line;
         }
         self.text = text;
+        self.armed = None;
         self.caret.fit(&self.text);
         let id = self.picked.as_ref().and_then(Place::step);
         if id.is_some_and(|id| self.line.step(id).is_none()) {
@@ -325,6 +329,42 @@ impl Draft {
             self.picked = new;
         }
         Ok(())
+    }
+
+    /// Draw the wire from a port to a card, or move the one it has.
+    pub fn wire(&mut self, from: &Place, out: &Out, to: &Place) -> Result<(), Problem> {
+        self.change(wiring::wire(&self.text, from, out, to)?);
+        Ok(())
+    }
+
+    /// Remove every wire that leaves a port. One step back takes it all.
+    pub fn unwire(&mut self, from: &Place, out: &Out) -> Result<(), Problem> {
+        let shown = canvas::canvas(&self.line);
+        let ends: Vec<Place> = shown
+            .links
+            .iter()
+            .filter(|link| shown.cards[link.from].place == *from && link.out == *out)
+            .map(|link| shown.cards[link.to].place.clone())
+            .collect();
+        if ends.is_empty() {
+            return Err(Problem::new(None, "No wire leaves this port."));
+        }
+        // A way the file's order gives cannot be cut; the others still are.
+        let mut text = self.text.clone();
+        let mut refused = None;
+        for to in ends {
+            match wiring::unwire(&text, from, out, &to) {
+                Ok(cut) => text = cut,
+                Err(problem) => refused = Some(problem),
+            }
+        }
+        match refused {
+            Some(problem) if text == self.text => Err(problem),
+            _ => {
+                self.change(text);
+                Ok(())
+            }
+        }
     }
 
     /// Take the picked card out. True when there was one to take.
