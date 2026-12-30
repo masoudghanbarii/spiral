@@ -37,9 +37,21 @@ pub fn parse_prices(text: &str) -> Result<Prices, String> {
         #[serde(default)]
         models: Prices,
     }
-    toml::from_str::<File>(text)
-        .map(|file| file.models)
-        .map_err(|e| e.to_string())
+    let prices = toml::from_str::<File>(text)
+        .map_err(|e| e.to_string())?
+        .models;
+    for (model, price) in &prices {
+        let rates = [
+            price.input,
+            price.cache_read,
+            price.cache_write,
+            price.output,
+        ];
+        if !rates.iter().all(|rate| rate.is_finite() && *rate >= 0.0) {
+            return Err(format!("{model}: every rate must be a number of 0 or more"));
+        }
+    }
+    Ok(prices)
 }
 
 /// One row of the report.
@@ -227,6 +239,24 @@ mod tests {
         );
         assert_eq!((rest.cost, rest.unpriced_tokens), (0.0, 10_000_000));
         Ok(())
+    }
+
+    #[test]
+    fn a_rate_that_is_not_a_finite_non_negative_number_is_refused() {
+        let table = |rates: [&str; 4]| {
+            let [input, read, write, output] = rates;
+            parse_prices(&format!(
+                "[models.m]\ninput={input}\ncache_read={read}\ncache_write={write}\noutput={output}\n"
+            ))
+        };
+        assert!(table(["0", "0", "0", "0"]).is_ok());
+        for bad in ["nan", "inf", "-inf", "-1"] {
+            for at in 0..4 {
+                let mut rates = ["1"; 4];
+                rates[at] = bad;
+                assert!(table(rates).is_err(), "{rates:?}");
+            }
+        }
     }
 
     #[test]
