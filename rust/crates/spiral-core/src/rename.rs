@@ -172,6 +172,55 @@ pub fn rename_span(
     )
 }
 
+/// Span kinds stamped by the alias routes (issue #1673). `alias_set` rides
+/// on a written alias (attrs carry the new alias and the previous one);
+/// `alias_cleared` rides on removing one. Both are pure display history:
+/// `state::fold` has no arm for them, so a rollback or a state-fold replay
+/// never touches the alias table they describe.
+pub const ALIAS_SET_KIND: &str = "alias_set";
+pub const ALIAS_CLEARED_KIND: &str = "alias_cleared";
+
+/// The `alias_set` span of a written edit (issue #1673): one per change,
+/// attrs carrying the new alias and the previous one (when there was one).
+#[must_use]
+pub fn alias_span(item: &ItemRef, alias: &str, previous: Option<&str>, now: f64) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("alias".into(), serde_json::json!(alias));
+    if let Some(previous) = previous {
+        attrs.insert("previous".into(), serde_json::json!(previous));
+    }
+    Span::new(
+        span_id("spiral", &format!("alias_set:{}:{}", item, now)),
+        iso(Some(now)).unwrap_or_else(|| now.to_string()),
+        Some(item.clone()),
+        None,
+        Stage::Run,
+        ALIAS_SET_KIND,
+        "spiral",
+        "unknown",
+        attrs,
+    )
+}
+
+/// The `alias_cleared` span of a removal (issue #1673): attrs carry the
+/// alias that was removed.
+#[must_use]
+pub fn alias_cleared_span(item: &ItemRef, alias: &str, now: f64) -> Span {
+    let mut attrs = serde_json::Map::new();
+    attrs.insert("alias".into(), serde_json::json!(alias));
+    Span::new(
+        span_id("spiral", &format!("alias_cleared:{}:{}", item, now)),
+        iso(Some(now)).unwrap_or_else(|| now.to_string()),
+        Some(item.clone()),
+        None,
+        Stage::Run,
+        ALIAS_CLEARED_KIND,
+        "spiral",
+        "unknown",
+        attrs,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1085,3 +1085,27 @@ fn a_step_dropped_in_takes_over_what_the_next_one_came_after() -> Result<(), Pro
     assert_eq!(ways(&back)?, ways(&text)?);
     Ok(())
 }
+
+#[test]
+fn a_renamed_step_keeps_the_places_of_its_cards() -> Result<(), Problem> {
+    let text = with_steps(
+        "  - id: build\n    block: agent.coding\n    output: draft-pr\nlayout:\n  build: [40, 8]\n",
+    );
+    let place = canvas::Place::Step("build".into());
+    let at = |text: &str, place: &canvas::Place| -> Result<_, Problem> {
+        let line = parse(text).map_err(|mut all| all.remove(0))?;
+        let cards = canvas::canvas(&line).cards;
+        Ok(cards
+            .into_iter()
+            .find(|card| card.place == *place)
+            .and_then(|card| card.at))
+    };
+    let out = canvas::rename(&text, "build", "write")?;
+    assert_eq!(
+        at(&out, &canvas::Place::Step("write".into()))?,
+        at(&text, &place)?
+    );
+    assert!(out.contains("write: [40, 8]"), "{out}");
+    assert!(canvas::rename(&text, "build", "Not A Name").is_err());
+    Ok(())
+}

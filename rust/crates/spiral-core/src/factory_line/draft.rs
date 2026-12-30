@@ -289,6 +289,13 @@ impl Draft {
         Ok(())
     }
 
+    /// Give a step another id, everywhere the file names it.
+    pub fn rename(&mut self, id: &str, to: &str) -> Result<(), Problem> {
+        self.change(canvas::rename(&self.text, id, to)?);
+        self.picked = Some(Place::Step(to.into()));
+        Ok(())
+    }
+
     /// Put cards where the person dragged them.
     pub fn put_cards(&mut self, at: &[(Place, (i64, i64))]) -> Result<(), Problem> {
         self.change(canvas::put(&self.text, at)?);

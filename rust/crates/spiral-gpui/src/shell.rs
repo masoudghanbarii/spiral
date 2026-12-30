@@ -20,7 +20,7 @@ use spiral_core::state::{ItemState, RunChild};
 use crate::kit::press::{press, Feel};
 use crate::kit::{
     block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip, BlockCard,
-    BlockLine, ButtonKind,
+    BlockLine, ButtonKind, Tip,
 };
 use crate::layout::{Panel, FRAME_WIDTH};
 use crate::menus;
@@ -46,6 +46,11 @@ pub enum ShellAction {
     /// Type into a search field.
     Edit(Field),
     ToggleAgent(String),
+    /// Open the name of the Inspector's item, or of the picked step.
+    StartRename,
+    /// Keep the name that is typed.
+    CommitRename,
+    CancelRename,
     Select(ItemRef),
     /// Open or close a row's run drill-down (issue #1545).
     ToggleExpanded(ItemRef),
@@ -125,6 +130,8 @@ pub enum Field {
     Command,
     /// The command palette's query line.
     Palette,
+    /// The name being given to a work item or a step.
+    Rename,
 }
 
 /// Where the painters send their [`ShellAction`]s.
@@ -1413,6 +1420,101 @@ fn child_rows(row: &DeskRow) -> Vec<gpui::AnyElement> {
         .collect()
 }
 
+/// How a title can be renamed where it stands.
+#[derive(Debug, Clone, Default)]
+pub enum Rename {
+    /// No control, as the frames draw it.
+    #[default]
+    Off,
+    Offered,
+    Editing {
+        line: SearchText,
+        /// Why the last save was refused.
+        error: Option<SharedString>,
+    },
+}
+
+/// The rename trigger, or the open editor with its save and cancel.
+/// `hint` says what saving does.
+pub(crate) fn rename_control(
+    rename: &Rename,
+    tip: &'static str,
+    hint: &'static str,
+    on: &OnAction,
+) -> Option<gpui::AnyElement> {
+    let words = |id: &'static str, words: &'static str, act: ShellAction| {
+        acts(
+            id,
+            on,
+            act,
+            Feel::Words,
+            div()
+                .debug_selector(move || id.into())
+                .text_color(rgb(TEXT_SOFT))
+                .child(words),
+        )
+    };
+    let small = || {
+        div()
+            .text_size(px(CAPTION_SIZE))
+            .line_height(px(14.0))
+            .text_color(rgb(TEXT_MUTED))
+    };
+    match rename {
+        Rename::Off => None,
+        Rename::Offered => Some(
+            small()
+                .id("rename-offer")
+                .mt(px(4.0))
+                .flex()
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+                .child(words("rename-start", "✎ Rename", ShellAction::StartRename))
+                .into_any_element(),
+        ),
+        Rename::Editing { line, error } => Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .mt(px(6.0))
+                .child(acts(
+                    "rename-field",
+                    on,
+                    ShellAction::Edit(Field::Rename),
+                    Feel::Field,
+                    div()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(RADIUS_CONTROL))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .bg(rgb(GROUND))
+                        .text_size(px(LABEL_SIZE))
+                        .line_height(px(16.0))
+                        .child(line.element("New name", true)),
+                ))
+                .children(
+                    error
+                        .clone()
+                        .map(|error| small().text_color(rgb(WARNING)).child(error)),
+                )
+                .child(
+                    small()
+                        .flex()
+                        .gap(px(12.0))
+                        .child(words("rename-save", "Save ⏎", ShellAction::CommitRename))
+                        .child(words(
+                            "rename-cancel",
+                            "Cancel esc",
+                            ShellAction::CancelRename,
+                        )),
+                )
+                .child(small().child(hint))
+                .into_any_element(),
+        ),
+    }
+}
+
 /// What the Inspector's buttons say and do; `None` paints the button inert,
 /// or for `stop` leaves it out.
 #[derive(Default)]
@@ -1423,6 +1525,8 @@ pub struct InspectorActions {
     pub diff: Option<(SharedString, DeskAction)>,
     /// Ends the live run (issue #3783).
     pub stop: Option<(SharedString, DeskAction)>,
+    /// The title's rename (issue #5316).
+    pub rename: Rename,
 }
 
 /// The core's Details rows with what was last read of the item's change
@@ -1486,6 +1590,7 @@ pub fn inspector(
         conversation,
         diff,
         stop,
+        rename,
     } = actions;
     let (glyph, label, color) = state_parts(view.state);
     let item = &view.item;
@@ -1612,6 +1717,12 @@ pub fn inspector(
                 .line_height(px(20.0))
                 .child(view.title.clone()),
         )
+        .children(rename_control(
+            &rename,
+            "Rename this work item (⏎)",
+            "Leave it empty to show the issue's title again.",
+            on,
+        ))
         .child(
             div()
                 .flex()

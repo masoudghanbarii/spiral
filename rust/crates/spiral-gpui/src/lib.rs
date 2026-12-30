@@ -16,6 +16,7 @@ pub mod layout;
 pub mod log;
 pub mod menus;
 pub mod notify;
+pub mod rename;
 pub mod screens;
 pub mod settings_window;
 pub mod shell;
