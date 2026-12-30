@@ -1106,7 +1106,7 @@ pub fn scorecard_line(card: &Scorecard) -> String {
     {
         let fill = |tokens: Option<u64>| {
             tokens
-                .map(|t| t.to_string())
+                .map(crate::run_log::compact_count)
                 .unwrap_or_else(|| "-".to_string())
         };
         context = format!(
@@ -7818,7 +7818,7 @@ mod tests {
         metered.final_context_fill = Some(4000);
         let line = scorecard_line(&metered);
         assert!(
-            line.contains("ctx 4000 final / 12000 peak · 2 compactions"),
+            line.contains("ctx 4.0k final / 12.0k peak · 2 compactions"),
             "the readings and the count ride the line: {line}"
         );
         metered.throughput = Some(crate::throughput::Throughput {
