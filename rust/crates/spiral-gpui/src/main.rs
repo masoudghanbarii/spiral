@@ -591,6 +591,7 @@ impl Shell {
     /// Take in the folders just read, and move what is kept under a key that
     /// changed. Says whether a saved prompt came back.
     fn take(&mut self, folders: folders::Folders) -> bool {
+        let first = !self.state.desk.folders_read;
         let nowhere = self.state.desk.place.is_none();
         let renamed = projects::take_folders(&mut self.state.desk, folders.found, folders.home);
         projects::rekey(&mut self.factories, &renamed);
@@ -614,7 +615,7 @@ impl Shell {
                 self.folder_tree = None;
             }
         }
-        nowhere && self.restore_prompt()
+        (first || (nowhere && self.state.desk.place.is_some())) && self.restore_prompt()
     }
 
     /// Read the prompts saved before the last quit (issue #5086). The one of
@@ -629,30 +630,43 @@ impl Shell {
     }
 
     /// The window has just found which project it is in, if any: put its
-    /// saved words in the prompt. Words typed with no project go with the
-    /// window into the first one, unless that one has its own.
+    /// saved words in the prompt, ahead of any typed before that was known.
+    /// Words typed with no project go with the window into the first one.
     fn restore_prompt(&mut self) -> bool {
         let Some(drafts) = &mut self.drafts else {
             return false;
         };
         let place = self.state.desk.place.clone();
-        if !self.prompt.is_empty() {
-            if place.is_some() {
-                drafts.remove("");
-            }
-            return false;
+        if place.is_some() && drafts.get("") == Some(&self.prompt) {
+            drafts.remove("");
         }
         let kept = match place {
             Some(place) => drafts.get(&place).cloned().or_else(|| drafts.remove("")),
             None => drafts.get("").cloned(),
         };
-        let Some(kept) = kept else {
+        let Some(mut words) = kept else {
             return false;
         };
+        if !self.prompt.is_empty() && self.prompt != words {
+            words = format!("{words}\n{}", self.prompt);
+        }
         self.edits
-            .insert(Field::Prompt, fields::Edit::at_end(&kept));
-        self.prompt = kept;
+            .insert(Field::Prompt, fields::Edit::at_end(&words));
+        self.prompt = words;
         true
+    }
+
+    /// A removed project's unsent prompt goes with it.
+    fn drop_draft(&mut self, project: &str) {
+        let Some(drafts) = &mut self.drafts else {
+            return;
+        };
+        if drafts.remove(project).is_none() {
+            return;
+        }
+        if let Err(why) = drafts::write(&self.home, drafts) {
+            self.toast = Some((why, "Its prompt is still in that file."));
+        }
     }
 
     /// Save every project's unsent prompt, when one changed. A sent or
@@ -743,6 +757,7 @@ impl Shell {
         }
         self.away.remove(key);
         self.parked.retain(|one| one.project != key);
+        self.drop_draft(key);
         let desk = &mut self.state.desk;
         desk.folders.remove(key);
         desk.open_projects.remove(key);
@@ -3651,7 +3666,13 @@ impl Shell {
 
     /// The header's way to the archived items (issue #5180).
     fn archived_chip(&self) -> Option<SharedString> {
-        let count = self.state.items.iter().filter(|view| view.archived).count();
+        let items = self.state.items.iter();
+        // One with a live run is listed anyway.
+        let count = items
+            .filter(|view| view.archived)
+            .filter_map(|view| view.item.as_ref())
+            .filter(|item| core_desk::live_run(&self.state, item).is_none())
+            .count();
         (count > 0).then(|| match self.state.desk.show_archived {
             true => "Hide archived".into(),
             false => format!("Show archived ({count})").into(),
@@ -5257,6 +5278,40 @@ mod tests {
         assert!(!spiral_gpui::drafts::read(&home)
             .unwrap_or_default()
             .contains_key("o/r"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Words typed before the folders are read do not replace the saved
+    /// ones, and removing a project takes its draft along.
+    #[gpui::test]
+    fn early_typing_keeps_the_saved_draft_and_removal_drops_it(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let home = desk_home("drafts-early");
+        let saved = spiral_gpui::drafts::Drafts::from([("".into(), "saved".into())]);
+        assert!(spiral_gpui::drafts::write(&home, &saved).is_ok());
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+        shell.update(cx, |shell, cx| {
+            shell.home = home.clone();
+            shell.restore_drafts();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("n e w");
+        shell.update(cx, |shell, cx| {
+            shell.take(Default::default());
+            // A later read adds nothing twice.
+            shell.take(Default::default());
+            assert_eq!(shell.prompt, "saved\nnew");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| {
+            shell.state.desk.place = Some("o/r".into());
+            shell.keep_drafts();
+            shell.drop_draft("o/r");
+        });
+        let kept = spiral_gpui::drafts::read(&home).unwrap_or_default();
+        assert!(!kept.contains_key("o/r"), "{kept:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -493,8 +493,13 @@ impl DeskRow {
 }
 
 /// Whether the lists leave an item out for being archived (issue #5180).
+/// One with a live run never leaves: work under way stays in sight.
 pub(crate) fn shelved(state: &AppState, view: &ItemView) -> bool {
-    view.archived && !state.desk.show_archived
+    let running = view
+        .item
+        .as_ref()
+        .is_some_and(|item| live_run(state, item).is_some());
+    view.archived && !state.desk.show_archived && !running
 }
 
 /// The Work items list: filtered by stage, agent and search, then sorted.
@@ -896,6 +901,17 @@ mod tests {
         assert_eq!(search(&state, "#1").len(), 1);
         fold(&mut state, DeskMsg::ToggleArchived);
         assert_eq!(seen(&state), (1, 1, 1));
+        fold(&mut state, DeskMsg::ToggleArchived);
+        state.desk.daemon = Some(DaemonSnapshot {
+            live: vec![LiveRun {
+                item: item(1),
+                run: 1,
+                started: 0,
+                agent: None,
+            }],
+            ..DaemonSnapshot::default()
+        });
+        assert_eq!(seen(&state), (1, 1, 1), "a live run stays in sight");
     }
 
     fn item(issue: u64) -> ItemRef {

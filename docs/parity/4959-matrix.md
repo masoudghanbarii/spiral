@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 97 | 2 blocked, 12 fake, 29 missing, 1 removed, 53 unverified |
-| **Total** | **555** | 10 blocked, 203 fake, 111 missing, 5 removed, 226 unverified |
+| D. Main window controls | 100 | 2 blocked, 12 fake, 29 missing, 1 removed, 56 unverified |
+| **Total** | **558** | 10 blocked, 203 fake, 111 missing, 5 removed, 229 unverified |
 
 ## Slices and acceptance scripts
 
@@ -631,6 +631,6 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W100 | Command palette > work item rows | A query lists up to 8 work items, each with the list's glyph and status words; a pick opens it | trace store | spiral-gpui | -K-- | unverified | S0: #5279 |
 | W101 | Diff pane > Follow latest | While a run works in its worktree, the diff is read every 2 s and opens at the file written last; a press stops it | git, read only | spiral-gpui | ---- | unverified | S4: #5306 |
 | W102 | Diff pane > frozen file card | A file under the repository's frozen paths reads `frozen`, in the error color | factory/factory.toml on the base branch | spiral-gpui | ---- | unverified | S4: #5306 |
-| W103 | Inspector > Archive, Restore | An archived item leaves the Work items list, the sidebar and the agents; Restore brings back the state it held; checkout and branch are untouched | `archived` and `restored` spans in the trace store | spiral-gpui | -KE- | unverified | S4: #5180 |
-| W104 | Work items > Show archived, Hide archived | Lists the archived items too, or not; offered only while there are any | trace store | spiral-gpui | -KE- | unverified | S4: #5180 |
-| W105 | New agent conversation > unsent prompt after a restart | Each project's unsent prompt is back; a sent or erased one is not | gpui-drafts.json in Spiral's home | spiral-gpui | -KE- | unverified | S2: #5086 |
+| W103 | Inspector > Archive, Restore | An archived item leaves the Work items list, the sidebar and the agents; Restore brings back the state it held; checkout and branch are untouched | `archived` and `restored` spans in the trace store | spiral-gpui | --E- | unverified | S4: #5180 |
+| W104 | Work items > Show archived, Hide archived | Lists the archived items too, or not; offered only while there are any | trace store | spiral-gpui | ---- | unverified | S4: #5180 |
+| W105 | New agent conversation > unsent prompt after a restart | Each project's unsent prompt is back; a sent or erased one is not | gpui-drafts.json in Spiral's home | spiral-gpui | --E- | unverified | S2: #5086 |
