@@ -695,6 +695,7 @@ fn build_runner_wiring<'a>(
     let config = builder_runner::RunnerConfig {
         home: runner_home,
         chain,
+        paused_models: factory.models.paused.clone(),
         run_minutes: factory.budgets.run_minutes,
         // The one-command deadline (issue #285): the factory's guard
         // budget, the runner clamps it to the attempt ceiling in use.

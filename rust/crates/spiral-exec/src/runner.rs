@@ -42,10 +42,10 @@ use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload};
 use spiral_core::runner::{
     agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
     checkpoint_span, credential_divergence_warning_span, credential_resolved_span, display_model,
-    empty_run_span, model_retry_span, model_turns_span, next_model, parse_checkpoint_request,
-    render_builder_prompt, report_comment, run_denied_span, run_elapsed_warning_span,
-    run_finished_span, run_log_name, run_started_span, worktree_name, BuilderJob, Phase,
-    RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
+    empty_run_span, model_chain_span, model_retry_span, model_turns_span, next_model,
+    parse_checkpoint_request, render_builder_prompt, report_comment, run_denied_span,
+    run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span, worktree_name,
+    BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
 };
 use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
@@ -96,6 +96,9 @@ pub struct RunnerConfig {
     /// `""` - the builder's default model. An empty chain runs nothing:
     /// the run fails its chain with no attempt.
     pub chain: Vec<String>,
+    /// `factory.models.paused`: the saved entries `chain` leaves out
+    /// (issue #5115), recorded on each run's trail.
+    pub paused_models: Vec<String>,
     /// `factory.budgets.run_minutes`: each attempt's enforced limit, in
     /// minutes.
     pub run_minutes: u64,
@@ -2454,6 +2457,19 @@ pub fn run_one(
         ),
         Ok(_) => {}
         Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
+    }
+    if !config.paused_models.is_empty() {
+        append(
+            store,
+            &model_chain_span(
+                item,
+                run,
+                &config.chain,
+                &config.paused_models,
+                &ts0,
+                version,
+            ),
+        );
     }
     // The resume is acknowledged only once its run is on the trail
     // (issue #4678); a continuation's `run_started` speaks for itself.

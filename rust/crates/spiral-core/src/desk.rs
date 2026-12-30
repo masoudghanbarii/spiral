@@ -703,6 +703,20 @@ fn listed(state: &AppState, query: &str, narrowed: bool) -> Vec<DeskRow> {
     found.into_iter().map(|(_, row)| row).collect()
 }
 
+/// `next` in the order `shown` holds (issue #5110): a row still listed
+/// keeps its place and takes its new words, a gone one leaves, and a new
+/// one joins at the end.
+pub fn hold_order(shown: &[DeskRow], mut next: Vec<DeskRow>) -> Vec<DeskRow> {
+    let place: BTreeMap<&ItemRef, usize> = shown
+        .iter()
+        .enumerate()
+        .map(|(at, row)| (&row.item, at))
+        .collect();
+    // A stable sort: new rows keep the order they arrived in.
+    next.sort_by_key(|row| place.get(&row.item).copied().unwrap_or(usize::MAX));
+    next
+}
+
 /// `03:12` under an hour, `1h04` above it.
 pub fn duration(seconds: u64) -> String {
     if seconds < 3600 {

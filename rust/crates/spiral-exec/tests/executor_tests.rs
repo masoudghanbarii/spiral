@@ -242,6 +242,7 @@ fn factory() -> Factory {
             desktop_boot_seconds: 120,
         },
         models: spiral_core::factory::Models {
+            paused: Vec::new(),
             chain: vec!["model/one".into(), "model/two".into()],
             efforts: std::collections::BTreeMap::new(),
             effort: None,

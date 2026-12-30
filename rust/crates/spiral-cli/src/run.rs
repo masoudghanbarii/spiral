@@ -53,6 +53,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The chain a pass dispatches: [`switched_chain`] without the paused
+/// entries (issue #5115).
+pub(crate) fn effective_chain(factory: &Factory) -> Vec<String> {
+    spiral_core::model_fallback::active_chain(&switched_chain(factory), &factory.models.paused)
+}
+
 /// The workspace's effective model chain (issue #199): when the
 /// workspace is enrolled and the canonical flag is on, the committed
 /// switch source takes the head slot of the factory chain; any gate
@@ -62,7 +68,7 @@ use std::time::Duration;
 /// state file was edited, and the factory chain is always the floor.
 /// The switch store is only opened (its directory may be created) on
 /// the flag-on enrolled path - a closed gate touches nothing.
-pub(crate) fn effective_chain(factory: &Factory) -> Vec<String> {
+fn switched_chain(factory: &Factory) -> Vec<String> {
     let flag = spiral_core::switches::flag_enabled_env();
     if !flag || !factory.switch.enrolled {
         return factory.models.chain.clone();
@@ -1404,6 +1410,14 @@ mod experiments {
 
     fn kinds(spans: &[Span]) -> Vec<String> {
         spans.iter().map(|span| span.kind.clone()).collect()
+    }
+
+    #[test]
+    fn a_paused_entry_is_left_out_of_the_pass_chain() {
+        let mut factory = factory(Mode::Off);
+        factory.models.chain = vec!["a/x".into(), "b/y".into()];
+        factory.models.paused = vec!["a/x".into()];
+        assert_eq!(effective_chain(&factory), vec!["b/y".to_string()]);
     }
 
     #[test]

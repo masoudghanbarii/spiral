@@ -110,8 +110,9 @@ fn plan_body(root: &Path, explicit: Option<&str>) -> i32 {
     match load_factory(root) {
         Ok((factory, _, version)) => {
             let models = &factory.models;
+            let active = spiral_core::model_fallback::active_chain(&models.chain, &models.paused);
             match spiral_core::model_fallback::plan(
-                &models.chain,
+                &active,
                 explicit,
                 &models.routes,
                 &models.aliases,
@@ -131,6 +132,12 @@ fn plan_body(root: &Path, explicit: Option<&str>) -> i32 {
                         "ok": true,
                         "version": version,
                         "explicit": explicit,
+                        "chain": models.chain,
+                        "skipped": models
+                            .paused
+                            .iter()
+                            .map(|model| json!({"model": model, "reason": "paused"}))
+                            .collect::<Vec<_>>(),
                         "plan": entries,
                     }));
                     0

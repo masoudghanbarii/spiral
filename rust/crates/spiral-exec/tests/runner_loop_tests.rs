@@ -164,6 +164,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         scheduling: Default::default(),
         runbook: None,
         home: home(),
+        paused_models: Vec::new(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
         command_deadline_seconds: 300,
@@ -8651,4 +8652,40 @@ fn the_queue_advances_after_the_recovery_settles() {
     let kinds = trail_kinds(&store, 79);
     assert!(kinds.iter().any(|kind| kind == "run_started"), "{kinds:?}");
     let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-advance"));
+}
+
+#[test]
+fn a_paused_model_is_recorded_as_skipped_on_the_run() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("paused-model");
+    let mut cfg = config(&["alpha"]);
+    cfg.paused_models = vec!["beta".into()];
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let trace = store.read_item(&item());
+    let spans: Vec<_> = trace
+        .spans
+        .iter()
+        .filter(|span| span.kind == "model_chain")
+        .collect();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attr(spans[0], "chain"), &serde_json::json!(["alpha"]));
+    assert_eq!(
+        attr(spans[0], "skipped"),
+        &serde_json::json!([{"model": "beta", "reason": "paused"}])
+    );
 }
