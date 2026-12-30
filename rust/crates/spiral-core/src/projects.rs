@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::AppState;
-use crate::desk::{agent_of, live_run, repo_of, state_now, Desk};
+use crate::desk::{agent_of, live_run, repo_of, state_now, usage_limited, Desk};
 use crate::span::{ts_key, ItemRef};
 use crate::state::ItemState;
 
@@ -29,6 +29,7 @@ pub struct Session {
     pub agent: String,
     pub item: ItemRef,
     pub state: Option<ItemState>,
+    pub usage_limit: bool,
     /// The item the window has selected.
     pub selected: bool,
 }
@@ -206,6 +207,7 @@ pub fn projects(state: &AppState) -> Vec<Project> {
             agent,
             item: item.clone(),
             state: state_now(state, view),
+            usage_limit: usage_limited(state_now(state, view), view),
             selected: state.selected.as_ref() == Some(item),
         };
         let last = view.last_ts.as_deref().and_then(ts_key);

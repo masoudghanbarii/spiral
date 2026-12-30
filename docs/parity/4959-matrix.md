@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 30 unverified |
 | B. Menu items | 107 | 59 missing, 1 removed, 47 unverified |
 | C. Settings items | 291 | 8 blocked, 191 fake, 13 missing, 3 removed, 76 unverified |
-| D. Main window controls | 94 | 2 blocked, 12 fake, 29 missing, 1 removed, 50 unverified |
-| **Total** | **552** | 10 blocked, 203 fake, 111 missing, 5 removed, 223 unverified |
+| D. Main window controls | 95 | 2 blocked, 12 fake, 29 missing, 1 removed, 51 unverified |
+| **Total** | **553** | 10 blocked, 203 fake, 111 missing, 5 removed, 224 unverified |
 
 ## Slices and acceptance scripts
 
@@ -628,3 +628,4 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W97 | Factory > pan with space, and zoom | Moves the view | none | none | ---- | missing | S1 |
 | W98 | Inspector > rename work item (✎ Rename, ⏎) | The typed name shows on rows, sessions and Inspector; an empty one restores the issue's title | alias table (aliases/aliases.json) | spiral-gpui | -KEE | unverified | S4: #5316 |
 | W99 | Factory > rename step id (✎ Rename on the picked card, ⏎) | Every step that names it follows and the card stays put; a taken or bad id is refused | spiral.factory.yaml, on Save blueprint | spiral-gpui | -KE- | unverified | S1: #5316 |
+| W100 | Command palette > work item rows | A query lists up to 8 work items, each with the list's glyph and status words; a pick opens it | trace store | spiral-gpui | -K-- | unverified | S0: #5279 |
