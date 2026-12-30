@@ -38,6 +38,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const HOOKS_DIR: &str = "hooks";
 /// The ledger document under the hooks directory.
 pub const HOOK_LEDGER: &str = "hooks/hooks.json";
+/// Held by a writer from its read to its save.
+const LEDGER_LOCK: &str = "hooks/ledger.lock";
 /// A larger ledger is not read and not replaced.
 const LEDGER_LIMIT: u64 = 16 << 20;
 /// Start of the name of a corrupt ledger moved aside.
@@ -94,6 +96,28 @@ fn read_ledger(home: &Path) -> io::Result<Read> {
     })
 }
 
+/// One writer at a time, also between programs and between stores: without
+/// it a second writer could move aside the ledger a first one just saved.
+/// Held until the returned file is dropped.
+fn lock_ledger(home: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(home.join(HOOKS_DIR))?;
+    let lock = fs::File::create(home.join(LEDGER_LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// A name no file has yet: two corrupt documents of one second, even with the
+/// same bytes, are both kept. Only the holder of the lock asks.
+fn free_aside(dir: &Path, stem: &str) -> io::Result<PathBuf> {
+    for count in 0u32.. {
+        let path = dir.join(format!("{stem}-{count:04}"));
+        if !path.try_exists()? {
+            return Ok(path);
+        }
+    }
+    Err(io::Error::other("no free name for the corrupt ledger"))
+}
+
 /// The ledger a save may replace. A corrupt document is moved aside first;
 /// an error means nothing may be written.
 fn load_for_write(home: &Path) -> io::Result<HookLedger> {
@@ -110,7 +134,7 @@ fn load_for_write(home: &Path) -> io::Result<HookLedger> {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let dir = home.join(HOOKS_DIR);
-    let aside = dir.join(format!("{ASIDE}{at:012}-{hash}"));
+    let aside = free_aside(&dir, &format!("{ASIDE}{at:012}-{hash}"))?;
     fs::rename(hook_ledger_path(home), &aside)?;
     eprintln!(
         "spiral: the hook ledger was corrupt and starts empty; the old file is {}",
@@ -167,6 +191,9 @@ pub fn save_hook_ledger(home: &Path, ledger: &HookLedger) -> io::Result<PathBuf>
 /// unknown or the save failed - the intake never fails its stream over
 /// a delivery record.
 pub fn record_delivery_for(home: &Path, repo: &str, epoch_s: f64) -> bool {
+    let Ok(_lock) = lock_ledger(home) else {
+        return false;
+    };
     let Ok(mut ledger) = load_for_write(home) else {
         return false;
     };
@@ -227,6 +254,7 @@ impl HookStore {
             .gate
             .lock()
             .map_err(|_| io::Error::other("the ledger gate is poisoned"))?;
+        let _lock = lock_ledger(&self.home)?;
         let mut ledger = load_for_write(&self.home)?;
         let outcome = f(&mut ledger);
         save_hook_ledger(&self.home, &ledger)?;

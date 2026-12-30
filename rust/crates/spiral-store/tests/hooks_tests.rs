@@ -332,3 +332,44 @@ fn only_the_newest_corrupt_copies_stay() -> std::io::Result<()> {
     assert_eq!(asides(home.path())?.len(), 5);
     Ok(())
 }
+
+#[test]
+fn writers_of_separate_stores_take_turns_over_a_corrupt_ledger() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let first = HookStore::open(home.path())?;
+    let second = HookStore::open(home.path())?;
+    std::fs::write(home.path().join("hooks/hooks.json"), b"broken")?;
+    let (entered, inside) = std::sync::mpsc::channel();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let other = scope.spawn(move || {
+            // The first writer is between its read and its save.
+            inside.recv().map_err(std::io::Error::other)?;
+            let out = second.with_ledger(|_| ());
+            let _ = done.send(());
+            out
+        });
+        first.with_ledger(|_| {
+            let _ = entered.send(());
+            let waited = finished.recv_timeout(std::time::Duration::from_millis(300));
+            assert!(waited.is_err(), "the second writer did not wait");
+        })?;
+        other
+            .join()
+            .map_err(|_| std::io::Error::other("fell over"))?
+    })?;
+    assert_eq!(asides(home.path())?, [b"broken".to_vec()]);
+    Ok(())
+}
+
+#[test]
+fn equal_corrupt_ledgers_of_one_second_are_both_kept() -> std::io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = HookStore::open(home.path())?;
+    for _ in 0..2 {
+        std::fs::write(home.path().join("hooks/hooks.json"), b"broken")?;
+        store.with_ledger(|_| ())?;
+    }
+    assert_eq!(asides(home.path())?.len(), 2);
+    Ok(())
+}
