@@ -1233,6 +1233,7 @@ fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
     // riding the pipeline defaults, a/three naming neither (it names
     // nothing and is not on the chain, resolved as the defaults say).
     let models = Models {
+        paused: Vec::new(),
         chain: vec!["a/one".into(), "a/two".into()],
         efforts: [("a/one".to_string(), "high".to_string())].into(),
         effort: Some("low".into()),
@@ -1270,6 +1271,7 @@ fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
     // The empty definition: no tuning fields at all is the harness
     // default and no advisor company.
     let bare = Models {
+        paused: Vec::new(),
         chain: vec!["a/one".into()],
         efforts: Default::default(),
         effort: None,
@@ -1894,4 +1896,23 @@ fn the_holds_table_defaults_to_auto_and_refuses_strangers() {
     );
     assert!(read("resume = \"maybe\"").is_err());
     assert!(read("rezume = \"auto\"").is_err());
+}
+
+#[test]
+fn a_paused_entry_must_name_a_chain_entry_and_leave_one_to_dispatch() {
+    let mut factory = committed_factory();
+    factory.models.paused = vec!["nobody/model".into()];
+    let errors = validate(&factory, &committed_invariants()).expect_err("off-chain pause");
+    assert!(
+        errors.iter().any(|e| e.contains("models.paused entry")),
+        "{errors:?}"
+    );
+    factory.models.paused = factory.models.chain.clone();
+    let errors = validate(&factory, &committed_invariants()).expect_err("all paused");
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("models.chain does not dispatch")),
+        "{errors:?}"
+    );
 }

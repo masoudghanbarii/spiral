@@ -42,10 +42,10 @@ use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload};
 use spiral_core::runner::{
     agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
     checkpoint_span, credential_divergence_warning_span, credential_resolved_span, display_model,
-    empty_run_span, model_retry_span, model_turns_span, next_model, parse_checkpoint_request,
-    render_builder_prompt, report_comment, run_denied_span, run_elapsed_warning_span,
-    run_finished_span, run_log_name, run_started_span, worktree_name, BuilderJob, Phase,
-    RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
+    empty_run_span, model_chain_span, model_retry_span, model_turns_span, next_model,
+    parse_checkpoint_request, render_builder_prompt, report_comment, run_denied_span,
+    run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span, worktree_name,
+    BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
 };
 use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
@@ -96,6 +96,9 @@ pub struct RunnerConfig {
     /// `""` - the builder's default model. An empty chain runs nothing:
     /// the run fails its chain with no attempt.
     pub chain: Vec<String>,
+    /// `factory.models.paused`: the saved entries `chain` leaves out
+    /// (issue #5115), recorded on each run's trail.
+    pub paused_models: Vec<String>,
     /// `factory.budgets.run_minutes`: each attempt's enforced limit, in
     /// minutes.
     pub run_minutes: u64,
@@ -2455,6 +2458,19 @@ pub fn run_one(
         Ok(_) => {}
         Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
     }
+    if !config.paused_models.is_empty() {
+        append(
+            store,
+            &model_chain_span(
+                item,
+                run,
+                &config.chain,
+                &config.paused_models,
+                &ts0,
+                version,
+            ),
+        );
+    }
     // The resume is acknowledged only once its run is on the trail
     // (issue #4678); a continuation's `run_started` speaks for itself.
     if let Some(block) = native_resume {
@@ -3354,11 +3370,14 @@ pub fn run_one(
         };
         let applied = enforced.applied();
         let effort_text = applied.map(EffortLevel::as_str);
+        // A paused model is not called as an advisor either (issue #5115).
+        let unpaused = |name: &&String| !config.paused_models.contains(name);
         let advisor_text = config
             .advisors
             .get(model)
-            .map(String::as_str)
-            .or(config.advisor.as_deref());
+            .filter(unpaused)
+            .or(config.advisor.as_ref().filter(unpaused))
+            .map(String::as_str);
         // The resolved values for the step (issue #213): logged here,
         // recorded on the exit span below - what dispatched is never a
         // guess on the dashboards.
@@ -3478,7 +3497,7 @@ pub fn run_one(
             match agent.model_turns(session, (attempt_start * 1000.0) as u64) {
                 Ok(turns) if !turns.is_empty() => append(
                     store,
-                    &model_turns_span(item, run, attempts - 1, &turns, &ts, version),
+                    &model_turns_span(item, run, attempts - 1, &display, &turns, &ts, version),
                 ),
                 Ok(_) => {}
                 Err(why) => eprintln!("spiral runner: run {run} token counts: {why}"),

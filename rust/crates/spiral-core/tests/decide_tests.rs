@@ -124,6 +124,7 @@ fn empty_factory() -> Factory {
             desktop_boot_seconds: 120,
         },
         models: spiral_core::factory::Models {
+            paused: Vec::new(),
             chain: vec!["test/model".into()],
             efforts: std::collections::BTreeMap::new(),
             effort: None,

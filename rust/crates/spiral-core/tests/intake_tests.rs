@@ -81,6 +81,7 @@ fn test_factory() -> Factory {
             desktop_boot_seconds: 120,
         },
         models: Models {
+            paused: Vec::new(),
             chain: vec!["ollama-cloud/glm-5.3-flash:cloud".into()],
             efforts: std::collections::BTreeMap::new(),
             effort: None,

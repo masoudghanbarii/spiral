@@ -505,6 +505,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
             desktop_boot_seconds: 120,
         },
         models: Models {
+            paused: Vec::new(),
             chain: vec!["claude/six".to_string()],
             efforts: Default::default(),
             effort: None,

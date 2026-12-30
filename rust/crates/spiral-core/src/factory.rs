@@ -634,6 +634,10 @@ impl SwitchManifest {
 #[serde(deny_unknown_fields)]
 pub struct Models {
     pub chain: Vec<String>,
+    /// Chain entries held out of dispatch without losing their place
+    /// (issue #5115). Each must name a `models.chain` entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub efforts: BTreeMap<String, String>,
     /// The pipeline-level default reasoning effort (issue #213): the
@@ -2431,6 +2435,13 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // no-op) and every value must be a level name the vocabulary
     // carries (`minimal`/`low`/`medium`/`high`, case-insensitive). A
     // chain without efforts stands: level-free is every run's stance.
+    for model in &factory.models.paused {
+        if !factory.models.chain.contains(model) {
+            errors.push(format!(
+                "factory.toml: models.paused entry {model:?} is not a models.chain entry"
+            ));
+        }
+    }
     for (model, effort) in &factory.models.efforts {
         if !factory.models.chain.contains(model) {
             errors.push(format!(

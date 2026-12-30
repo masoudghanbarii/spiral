@@ -214,6 +214,7 @@ fn test_factory() -> Factory {
             desktop_boot_seconds: 120,
         },
         models: Models {
+            paused: Vec::new(),
             chain: vec![],
             efforts: Default::default(),
             effort: None,

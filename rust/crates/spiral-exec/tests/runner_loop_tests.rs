@@ -164,6 +164,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         scheduling: Default::default(),
         runbook: None,
         home: home(),
+        paused_models: Vec::new(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
         command_deadline_seconds: 300,
@@ -1332,6 +1333,7 @@ impl AgentRunner for TuneRecordingHarness {
                 output: 40,
                 ..TokenBuckets::default()
             },
+            cache_write: 0,
             start_ms: Some(since_ms),
             end_ms: Some(since_ms + 2_000),
         }])
@@ -8651,4 +8653,91 @@ fn the_queue_advances_after_the_recovery_settles() {
     let kinds = trail_kinds(&store, 79);
     assert!(kinds.iter().any(|kind| kind == "run_started"), "{kinds:?}");
     let _ = std::fs::remove_dir_all(temp_dir("recovery-stage-advance"));
+}
+
+#[test]
+fn a_paused_model_is_recorded_as_skipped_on_the_run() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("paused-model");
+    let mut cfg = config(&["alpha"]);
+    cfg.paused_models = vec!["beta".into()];
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let trace = store.read_item(&item());
+    let spans: Vec<_> = trace
+        .spans
+        .iter()
+        .filter(|span| span.kind == "model_chain")
+        .collect();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(attr(spans[0], "chain"), &serde_json::json!(["alpha"]));
+    assert_eq!(
+        attr(spans[0], "skipped"),
+        &serde_json::json!([{"model": "beta", "reason": "paused"}])
+    );
+}
+
+#[test]
+fn a_paused_model_is_not_called_as_advisor() {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_build_exit("gamma", 0);
+    let store = store("paused-advisor");
+    let mut cfg = config(&["alpha", "gamma"]);
+    cfg.paused_models = vec!["beta".into()];
+    // alpha's own advisor is paused, so the default stands in for it;
+    // once the default is paused too, no advisor is called.
+    cfg.advisors.insert("alpha".into(), "beta".into());
+    cfg.advisor = Some("delta".into());
+    cfg.advisors.insert("gamma".into(), "beta".into());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+    let advisors: Vec<_> = agent
+        .builder_calls()
+        .iter()
+        .map(|c| c.advisor.clone())
+        .collect();
+    assert_eq!(advisors, vec![Some("delta".to_string()); 2]);
+
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    cfg.advisor = Some("beta".into());
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        8,
+        None,
+        &mut now,
+    );
+    assert_eq!(agent.builder_calls()[0].advisor, None);
 }
