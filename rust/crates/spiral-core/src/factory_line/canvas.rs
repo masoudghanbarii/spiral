@@ -4,6 +4,7 @@
 use super::blocks::{self, Block, Group, Kind, Role, FACTS, TRIGGERS};
 use super::check::{self, edges, Edge, Way, DONE};
 use super::edit::{apply, Edit};
+use super::triggers::cron_label;
 use super::{Line, Problem, Step};
 use crate::automation_yaml::Yaml;
 
@@ -340,7 +341,8 @@ fn mode_of(trigger: &Yaml) -> Option<(Mode, String)> {
         "prompt" => Some((Mode::Event, "Event · manual".into())),
         "schedule" => {
             let cron = text("cron").unwrap_or("cron");
-            Some((Mode::Schedule, format!("Schedule · {cron}")))
+            let words = cron_label(cron).unwrap_or_else(|| cron.to_string());
+            Some((Mode::Schedule, format!("Schedule · {words}")))
         }
         _ => every.or_else(|| Some((Mode::Event, "Event · webhook".into()))),
     }

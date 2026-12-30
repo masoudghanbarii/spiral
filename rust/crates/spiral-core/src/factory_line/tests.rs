@@ -696,6 +696,26 @@ fn what_a_failure_leads_to_never_waits_for_good() {
 }
 
 #[test]
+fn a_schedule_is_labelled_in_words_when_they_are_true() -> Result<(), Vec<Problem>> {
+    for (cron, label) in [
+        ("*/15 * * * *", "Schedule · Every 15 minutes"),
+        ("0 9 * * 1-5", "Schedule · 0 9 * * 1-5"),
+    ] {
+        let text = SAMPLE.replace(
+            "type: prompt",
+            &format!("type: schedule\n  cron: \"{cron}\""),
+        );
+        let cards = canvas::canvas(&read(&text)?).cards;
+        let modes = cards.first().map(|card| card.modes.clone());
+        assert_eq!(
+            modes,
+            Some(vec![(canvas::Mode::Schedule, label.to_string())])
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_canvas_has_the_blueprints_cards() -> Result<(), Vec<Problem>> {
     let seen = canvas::canvas(&read(SAMPLE)?);
     let cards: Vec<String> = seen

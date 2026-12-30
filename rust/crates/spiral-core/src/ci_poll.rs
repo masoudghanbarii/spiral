@@ -39,7 +39,49 @@
 //! (ADR-0001 D2).
 
 use crate::span::{span_id, ItemRef, Span, Stage};
-use serde_json::{json, Map};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+
+// ------------------------------------------------------------- the rollup
+
+/// gh's `statusCheckRollup` without superseded runs (issue #5042): one
+/// entry per check - a check run by workflow and name, a commit status by
+/// its context. The run that started last wins, a run that has not ended
+/// and has no start yet beats every other, and a tie goes to the later
+/// entry. Entries with no name pass through; the order is the rollup's.
+pub fn newest_checks(rollup: &[Value]) -> Vec<&Value> {
+    fn word<'a>(entry: &'a Value, key: &str) -> &'a str {
+        entry.get(key).and_then(Value::as_str).unwrap_or("")
+    }
+    fn age(entry: &Value) -> (bool, &str) {
+        // gh writes a missing time as year 1.
+        let started = word(entry, "startedAt");
+        let unstarted = started.is_empty() || started.starts_with("0001-");
+        let running = word(entry, "conclusion").is_empty()
+            && matches!(word(entry, "state"), "" | "PENDING" | "EXPECTED");
+        (unstarted && running, started)
+    }
+    let mut newest: Vec<&Value> = Vec::new();
+    let mut seen = HashMap::new();
+    for entry in rollup {
+        let name = word(entry, "name");
+        let key = match name.is_empty() {
+            true => ("", word(entry, "context")),
+            false => (word(entry, "workflowName"), name),
+        };
+        if key.1.is_empty() {
+            newest.push(entry);
+            continue;
+        }
+        let at = *seen.entry(key).or_insert(newest.len());
+        match newest.get_mut(at) {
+            Some(held) if age(entry) >= age(held) => *held = entry,
+            Some(_) => {}
+            None => newest.push(entry),
+        }
+    }
+    newest
+}
 
 // --------------------------------------------------------------- statuses
 
@@ -783,6 +825,32 @@ mod tests {
         assert_eq!(span.kind, "ci_grace_expired");
         assert_eq!(span.attrs.get("reason"), Some(&json!(GRACE_EXPIRED_REASON)));
         assert_eq!(span.attrs.get("missing"), Some(&json!(["ci/verify"])));
+    }
+
+    #[test]
+    fn only_the_newest_run_of_a_check_is_left() {
+        let run = |workflow: &str, conclusion: &str, started: &str| {
+            json!({"name": "test", "workflowName": workflow,
+                "conclusion": conclusion, "startedAt": started})
+        };
+        let old = run("ci", "CANCELLED", "2026-12-01T10:00:00Z");
+        let new = run("ci", "SUCCESS", "2026-12-01T11:00:00Z");
+        // In either order, and another workflow's job of the same name stays.
+        let other = run("docs", "FAILURE", "2026-12-01T09:00:00Z");
+        for rollup in [
+            [old.clone(), new.clone(), other.clone()],
+            [new.clone(), old.clone(), other.clone()],
+        ] {
+            assert_eq!(newest_checks(&rollup), [&new, &other]);
+        }
+        // A re-run that is only queued must not hide behind the old pass.
+        let queued = run("ci", "", "0001-01-01T00:00:00Z");
+        let rollup = [queued.clone(), new.clone()];
+        assert_eq!(newest_checks(&rollup), [&queued]);
+        // Commit statuses go by their context; a tie goes to the later one.
+        let status = |state: &str| json!({"context": "guard", "state": state});
+        let rollup = [status("FAILURE"), status("SUCCESS")];
+        assert_eq!(newest_checks(&rollup), [&rollup[1]]);
     }
 
     #[test]

@@ -3656,7 +3656,8 @@ fn parse_checks(value: &Value) -> Result<Vec<Check>, GhError> {
         .get("statusCheckRollup")
         .and_then(Value::as_array)
         .ok_or_else(|| GhError::Json("no statusCheckRollup array".into()))?;
-    Ok(rollup.iter().filter_map(parse_check).collect())
+    let newest = spiral_core::ci_poll::newest_checks(rollup);
+    Ok(newest.into_iter().filter_map(parse_check).collect())
 }
 
 /// gh's `issue view --json number,createdAt,updatedAt,state,title,body,closedAt,author`.
@@ -4044,6 +4045,21 @@ mod tests {
         assert_eq!(checks[2].conclusion.as_deref(), Some("success"));
         assert_eq!(checks[3].status, "expected"); // not completed
         assert_eq!(checks[3].conclusion, None);
+    }
+
+    #[test]
+    fn parse_checks_drops_a_superseded_run() {
+        let run = |conclusion: &str, at: &str| {
+            json!({"name": "test", "workflowName": "ci", "status": "COMPLETED",
+                "conclusion": conclusion, "startedAt": at, "completedAt": at})
+        };
+        let doc = json!({"statusCheckRollup": [
+            run("CANCELLED", "2026-12-01T10:00:00Z"),
+            run("SUCCESS", "2026-12-01T11:00:00Z"),
+        ]});
+        let checks = parse_checks(&doc).expect("the rollup parses");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].conclusion.as_deref(), Some("success"));
     }
 
     #[test]
