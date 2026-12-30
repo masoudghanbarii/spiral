@@ -309,8 +309,11 @@ pub fn unwire(text: &str, from: &Place, out: &Out, to: &Place) -> Result<String,
     if *out == Out::Next && ordered_wires(&read(&cut)?).iter().any(still) {
         return Err(ordered());
     }
-    let asked = Some((id, target));
-    no_new_order(&line, &cut, asked.filter(|_| *out == Out::Next))?;
+    // Cutting an error way gives back the order the file had before it.
+    if *out != Out::Error {
+        let asked = Some((id, target));
+        no_new_order(&line, &cut, asked.filter(|_| *out == Out::Next))?;
+    }
     Ok(cut)
 }
 
@@ -431,12 +434,34 @@ steps:
     requires: [draft]
 ";
         let moved = wire(line, &step("asked"), &Out::Field("no"), &step("draft"));
-        if let Ok(text) = &moved {
-            let before = parse(line).unwrap_or_default();
-            let after = parse(text).unwrap_or_default();
-            let old = super::ordered_wires(&before);
-            assert!(super::ordered_wires(&after).iter().all(|w| old.contains(w)));
-        }
+        assert!(moved.is_ok(), "{moved:?}");
+        let before = parse(line).unwrap_or_default();
+        let after = parse(&moved.unwrap_or_default()).unwrap_or_default();
+        let old = super::ordered_wires(&before);
+        assert!(super::ordered_wires(&after).iter().all(|w| old.contains(w)));
+    }
+
+    #[test]
+    fn an_error_wire_that_can_be_drawn_can_be_removed() {
+        let (from, to) = (step("build"), step("ship"));
+        let line = "version: 1
+name: wires
+trigger:
+  - type: prompt
+steps:
+  - id: build
+    block: agent.coding
+  - id: tests
+    block: gate.ci
+  - id: ship
+    block: notify.slack
+    channel: \"#a\"
+    message: hi
+";
+        let wired = wire(line, &from, &Out::Error, &to).unwrap_or_default();
+        assert!(!wired.is_empty());
+        let cut = unwire(&wired, &from, &Out::Error, &to).unwrap_or_default();
+        assert_eq!(parse(&cut).ok(), parse(line).ok());
     }
 
     #[test]

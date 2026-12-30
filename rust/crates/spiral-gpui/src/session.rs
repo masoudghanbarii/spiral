@@ -73,6 +73,17 @@ pub fn branches(dir: &Path) -> Result<Vec<Branch>, String> {
 
 /// Why the checkout cannot be switched; `None` when it is clean.
 pub fn dirty(dir: &Path) -> Result<Option<String>, String> {
+    // A commit made with no branch checked out is lost on the way out.
+    if text(git(dir, &["symbolic-ref", "-q", "HEAD"])).is_err() {
+        let refs = ["refs/heads", "refs/remotes", "refs/tags"];
+        let mut holds = vec!["for-each-ref", "--contains", "HEAD"];
+        holds.extend(refs);
+        if text(git(dir, &holds))?.trim().is_empty() {
+            return Ok(Some(
+                "No branch holds the commit checked out here. Make one before you switch.".into(),
+            ));
+        }
+    }
     let status = text(git(dir, &["status", "--porcelain"]))?;
     let files = status.lines().count();
     let noun = if files == 1 { "file" } else { "files" };
@@ -91,9 +102,12 @@ pub fn switch(dir: &Path, name: &str) -> Result<(), String> {
         return Err(format!("There is no branch `{name}` here any more."));
     }
     // No time limit: git killed half way through leaves a half switched tree.
-    let done = git(dir, &["switch", "--no-guess", name])
-        .output()
-        .map_err(|error| error.to_string())?;
+    let done = git(
+        dir,
+        &["switch", "--no-guess", "--no-overwrite-ignore", name],
+    )
+    .output()
+    .map_err(|error| error.to_string())?;
     if done.status.success() {
         return Ok(());
     }
@@ -169,6 +183,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
+    }
+
+    #[test]
+    fn a_switch_never_writes_over_an_ignored_file_or_drops_a_commit() -> Tested {
+        let dir = temp("ignored")?;
+        let run = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            let args: Vec<&str> = identity.iter().chain(args).copied().collect();
+            text(git(&dir, &args))
+        };
+        run(&["init", "-q", "-b", "work"])?;
+        std::fs::write(dir.join(".gitignore"), ".env\n")?;
+        run(&["add", "."])?;
+        run(&["commit", "-qm", "base"])?;
+        run(&["switch", "-qc", "other"])?;
+        std::fs::write(dir.join(".env"), "tracked\n")?;
+        run(&["add", "-f", ".env"])?;
+        run(&["commit", "-qm", "env"])?;
+        run(&["switch", "-q", "work"])?;
+        std::fs::write(dir.join(".env"), "mine\n")?;
+        assert!(switch(&dir, "other").is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(".env"))?, "mine\n");
+
+        run(&["switch", "-q", "--detach"])?;
+        assert_eq!(dirty(&dir)?, None, "a branch still holds this commit");
+        run(&["commit", "-qm", "loose", "--allow-empty"])?;
+        assert!(dirty(&dir)?.is_some_and(|why| why.contains("No branch holds")));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

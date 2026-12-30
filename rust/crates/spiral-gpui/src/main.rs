@@ -329,7 +329,7 @@ struct Shell {
     screen: Screen,
     palette_mode: PaletteMode,
     /// The tabs a Close asked to discard once, and when.
-    close_armed: Option<(Vec<u64>, u64)>,
+    close_armed: Option<(Vec<u64>, bool, u64)>,
     /// The conversation or the Terminal, whichever showed last.
     session: Screen,
     /// What the last click has to say.
@@ -1963,6 +1963,13 @@ impl Shell {
     }
 
     fn save_factory(&mut self, cx: &mut Context<Self>) {
+        if self.switching {
+            return self.say_switching(cx);
+        }
+        // What is typed goes in first; refused, nothing is written.
+        if !self.apply_settings(cx) {
+            return cx.notify();
+        }
         let Some(line) = self.factory() else {
             return;
         };
@@ -2676,23 +2683,42 @@ impl Shell {
             return cx.notify();
         }
         let now = self.now_secs();
-        let armed = matches!(&self.close_armed, Some((ids, at))
-            if *ids == closing && now.saturating_sub(*at) <= STOP_CONFIRM_SECONDS);
+        // A run started since the question makes it a new question.
+        let busy = closing.iter().any(|id| self.tab_busy(*id));
+        let armed = matches!(&self.close_armed, Some((ids, was, at))
+            if *ids == closing && *was == busy && now.saturating_sub(*at) <= STOP_CONFIRM_SECONDS);
         if !armed {
             let words = match closing.len() {
                 1 => "Close 1 tab?".to_string(),
                 many => format!("Close {many} tabs?"),
             };
-            self.close_armed = Some((closing, now));
-            self.toast = Some((words, "Choose it again to discard what they hold."));
+            self.close_armed = Some((closing, busy, now));
+            let body = match busy {
+                true => "Choose it again to stop what runs and discard what they hold.",
+                false => "Choose it again to discard what they hold.",
+            };
+            self.toast = Some((words, body));
             return cx.notify();
         }
         self.close_armed = None;
+        self.toast = None;
         for id in closing {
             self.close_tab(id, cx);
         }
         if matches!(self.screen, Screen::NewConversation | Screen::Terminal) {
             self.show(self.session, window, cx);
+        }
+    }
+
+    /// Whether a command or an agent is at work in this tab.
+    fn tab_busy(&self, id: u64) -> bool {
+        match id {
+            TERMINAL_TAB => self.blocks.running(),
+            id if id == self.talk_id => self.talk.replying(),
+            id => self
+                .parked
+                .iter()
+                .any(|one| one.id == id && one.talk.replying()),
         }
     }
 
