@@ -7,6 +7,7 @@
 //! issue agent's own registry and queue ([`DaemonSnapshot`]), so a run the
 //! trace never saw finish does not read as "building" forever.
 
+use crate::quota_hold::PauseState;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::{relative_time, AppState, Effect, Toast};
@@ -392,9 +393,14 @@ fn state_with(state: &AppState, queue: &QueueIndex, view: &ItemView) -> Option<I
 }
 
 /// Whether an item shown as `state` waits out a usage limit, which reads
-/// otherwise than a question waiting for the operator (issue #5279).
+/// otherwise than a question waiting for the operator (issue #5279). A
+/// pause that needs the operator's confirmation is such a question.
 pub fn usage_limited(state: Option<ItemState>, view: &ItemView) -> bool {
-    view.quota_pause.is_some() && state == Some(ItemState::AwaitingInput)
+    state == Some(ItemState::AwaitingInput)
+        && view
+            .quota_pause
+            .as_ref()
+            .is_some_and(|pause| pause.state != PauseState::AwaitingConfirmation)
 }
 
 /// The words an item's status reads as, on every surface.
@@ -1011,7 +1017,7 @@ mod tests {
             quota_pause: Some(crate::quota_hold::QuotaPause {
                 token: "t".into(),
                 run: 1,
-                state: crate::quota_hold::PauseState::NoReset,
+                state: PauseState::NoReset,
                 reason: "usage_limit_reached".into(),
                 reset_at: None,
                 next_attempt_at: "2026-12-24T13:00:00Z".into(),
@@ -1050,6 +1056,15 @@ mod tests {
         let found = search(&state, "usage limit");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].item, item(6));
+    }
+
+    #[test]
+    fn a_pause_that_needs_confirmation_reads_as_awaiting_input() {
+        let mut view = paused(6);
+        if let Some(pause) = view.quota_pause.as_mut() {
+            pause.state = PauseState::AwaitingConfirmation;
+        }
+        assert!(!usage_limited(view.state, &view));
     }
 
     #[test]

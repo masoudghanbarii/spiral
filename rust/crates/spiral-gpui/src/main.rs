@@ -3422,6 +3422,13 @@ impl Shell {
         actions
     }
 
+    /// The selected row as painted: rows that left since the last key
+    /// keep the highlight on the last one.
+    fn palette_at(&self) -> usize {
+        self.palette_selected
+            .min(self.palette_keyed().len().saturating_sub(1))
+    }
+
     fn queue_any(&self) -> bool {
         self.facts.queue.iter().any(|item| self.added(item))
     }
@@ -3969,14 +3976,14 @@ impl Render for Shell {
                 if this.palette_open {
                     match key {
                         "escape" => this.close_palette(),
-                        "up" => this.palette_selected = this.palette_selected.saturating_sub(1),
+                        "up" => this.palette_selected = this.palette_at().saturating_sub(1),
                         "down" => {
                             this.palette_selected = (this.palette_selected + 1)
                                 .min(this.palette_keyed().len().saturating_sub(1))
                         }
                         "enter" => {
                             if let Some(action) =
-                                this.palette_keyed().get(this.palette_selected).cloned()
+                                this.palette_keyed().get(this.palette_at()).cloned()
                             {
                                 this.palette_pick(action, window, cx);
                             }
@@ -5552,6 +5559,23 @@ mod tests {
         shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
         cx.simulate_input("merged");
         cx.simulate_keystrokes("down enter");
+        assert_eq!(target(&shell, cx), Some(1));
+        shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+    }
+
+    /// Rows can leave under an open palette; ↑ and ⏎ then act from the
+    /// highlighted last row, not from where the selection was.
+    #[gpui::test]
+    fn the_palette_keys_follow_the_highlight_when_rows_leave(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        let rows = shell.read_with(cx, |shell, _| shell.palette_keyed().len());
+        shell.update(cx, |shell, _| shell.palette_selected = rows + 5);
+        cx.simulate_keystrokes("up");
+        shell.read_with(cx, |shell, _| assert_eq!(shell.palette_selected, rows - 2));
+        cx.simulate_input("merged");
+        shell.update(cx, |shell, _| shell.palette_selected = 5);
+        cx.simulate_keystrokes("enter");
         assert_eq!(target(&shell, cx), Some(1));
         shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
     }
