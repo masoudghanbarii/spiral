@@ -114,6 +114,31 @@ fn real_dir(path: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// Git's line without its ending: a branch name may begin or end with
+/// Unicode whitespace, so nothing else is trimmed.
+fn line(text: &str) -> &str {
+    text.trim_end_matches(['\r', '\n'])
+}
+
+/// The branch a stopped rebase returns to; `None` when its record names none.
+fn rebasing(git_dir: &Path) -> Result<Option<String>, String> {
+    for state in ["rebase-merge", "rebase-apply"] {
+        if let Some(head) = record(&git_dir.join(state).join("head-name"))? {
+            return Ok(head.strip_prefix("refs/heads/").map(str::to_string));
+        }
+    }
+    Ok(None)
+}
+
+/// One of Git's state files; `None` when it is not there.
+fn record(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(line(&text).to_string())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("could not read {}: {e}", path.display())),
+    }
+}
+
 /// The live branch state of the worktree at `path`. At most three Git calls.
 pub fn read(path: &Path) -> Result<BranchStatus, String> {
     let Some(dir) = real_dir(path)? else {
@@ -144,10 +169,18 @@ pub fn read(path: &Path) -> Result<BranchStatus, String> {
     }
     let git_dir = Path::new(git_dir);
     if exists(&git_dir.join("rebase-merge"))? || exists(&git_dir.join("rebase-apply"))? {
-        return Ok(BranchStatus::RebaseInProgress);
+        return Ok(BranchStatus::RebaseInProgress(rebasing(git_dir)?));
     }
     if exists(&git_dir.join("MERGE_HEAD"))? {
         return Ok(BranchStatus::MergeInProgress);
+    }
+    // A bisect records where it started: a branch, or a detached commit.
+    if let Some(start) = record(&git_dir.join("BISECT_START"))? {
+        let full = format!("refs/heads/{start}");
+        let output = git(&dir, &["show-ref", "--verify", "-q", &full])?;
+        return Ok(BranchStatus::BisectInProgress(
+            output.status.success().then_some(start),
+        ));
     }
     let output = git(&dir, &["symbolic-ref", "-q", "HEAD"])?;
     // Quietly exiting 1 is how Git says HEAD names no branch.
@@ -157,11 +190,13 @@ pub fn read(path: &Path) -> Result<BranchStatus, String> {
     if !output.status.success() {
         return Err(failed("symbolic-ref", &output));
     }
-    let head = String::from_utf8_lossy(&output.stdout);
-    let Some(name) = head.trim().strip_prefix("refs/heads/") else {
+    let head = String::from_utf8(output.stdout)
+        .map_err(|_| "git symbolic-ref named a branch that is not UTF-8")?;
+    let head = line(&head);
+    let Some(name) = head.strip_prefix("refs/heads/") else {
         return Ok(BranchStatus::Detached);
     };
-    let output = git(&dir, &["show-ref", "--verify", "-q", head.trim()])?;
+    let output = git(&dir, &["show-ref", "--verify", "-q", head])?;
     match output.status.code() {
         Some(0) => Ok(BranchStatus::OnBranch(name.to_string())),
         Some(1) if output.stderr.is_empty() => Ok(BranchStatus::Unborn(name.to_string())),

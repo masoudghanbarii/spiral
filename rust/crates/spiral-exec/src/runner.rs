@@ -1339,7 +1339,7 @@ pub fn fast_path_ack_comment(intent: spiral_core::intent::TaskIntent, marker: &s
 // ------------------------------------------------------------ the loop
 
 /// The checkout's current branch (issue #224): `git -C <dir> symbolic-ref
-/// -q --short HEAD`, trimmed. `None` when HEAD names no branch (detached,
+/// -q --short HEAD`, without its line ending. `None` when HEAD names no branch (detached,
 /// or mid-rebase - issue #4687) and on any failure, so the run's start span
 /// and the branch watch both degrade to branchless rather than to noise.
 /// Fail-soft, never a run blocker: the branch is reported context, not the
@@ -1361,7 +1361,7 @@ pub fn checkout_base_branch(repo_dir: &str) -> Option<String> {
         return None;
     }
     let text = String::from_utf8(output.stdout).ok()?;
-    let branch = text.trim();
+    let branch = text.trim_end_matches(['\r', '\n']);
     (!branch.is_empty()).then(|| branch.to_string())
 }
 
