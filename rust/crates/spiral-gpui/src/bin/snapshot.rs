@@ -21,7 +21,7 @@ use spiral_gpui::gallery::{Answers, FrameParts, Gallery, Loaders};
 use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
 use spiral_gpui::screens::{
-    factory, factory_yaml, fleet, new_agent_conversation, templates, terminal,
+    factory, factory_overview, factory_yaml, fleet, new_agent_conversation, templates, terminal,
 };
 use spiral_gpui::shell::{
     ConversationPreview, LogoMenuPreview, PalettePreview, ThreeZonePreview, TitleBarPreview,
@@ -29,7 +29,7 @@ use spiral_gpui::shell::{
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 26] = [
+const PIECES: [&str; 27] = [
     "new-agent-conversation-thinking",
     "settings-shortcuts",
     "settings-connect-github",
@@ -41,6 +41,7 @@ const PIECES: [&str; 26] = [
     "factory-templates",
     "factory-busy",
     "factory-blueprint",
+    "factory-overview",
     "gallery",
     "frame-parts",
     "loaders",
@@ -110,6 +111,7 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "main-terminal-blocks" => open(cx, terminal::Preview),
         "fleet" => open(cx, fleet::Preview),
         "factory-blueprint" => open(cx, factory::Preview),
+        "factory-overview" => open(cx, factory_overview::Preview),
         "factory-yaml" => open(
             cx,
             factory_yaml::Preview {

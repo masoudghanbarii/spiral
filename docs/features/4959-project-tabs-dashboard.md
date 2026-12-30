@@ -12,4 +12,4 @@ The Dashboard reads the trace store under `~/.spiral` off the UI thread, with
 repository, factory version and date filters. A figure with no record says why.
 
 Eval score and attention budget have no source. Not built: approving a
-proposal, applying it and rolling it back (W91, W93, W94), as no engine exists.
+proposal and applying it (W91, W93), as no proposal changes the line's file.

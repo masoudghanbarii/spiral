@@ -249,6 +249,8 @@ struct Factory {
     /// touch.
     shown: Shown,
     scopes: bool,
+    /// The overview, while it stands over the canvas.
+    over: Option<factory_acts::Over>,
 }
 
 fn worded(all: &BTreeMap<String, String>) -> BTreeMap<String, SharedString> {
@@ -1713,6 +1715,7 @@ impl Shell {
             // The project's folder can have moved since.
             Some(kept) => {
                 kept.dir = dir;
+                kept.over = None;
                 kept.draft.found(disk);
             }
             None => {
@@ -1730,6 +1733,7 @@ impl Shell {
                     committed: None,
                     shown: Shown::default(),
                     scopes: false,
+                    over: None,
                 };
                 self.factories.insert(place, new);
             }
@@ -2076,7 +2080,14 @@ impl Shell {
                 self.save_factory(cx);
                 return;
             }
-            act @ (Act::Trigger(_) | Act::Output(_) | Act::PanelWidth(_) | Act::ResetPanel) => {
+            act @ (Act::Trigger(_)
+            | Act::Output(_)
+            | Act::PanelWidth(_)
+            | Act::ResetPanel
+            | Act::Overview
+            | Act::CloseOverview
+            | Act::RefreshOverview
+            | Act::Restore(_)) => {
                 self.act_on_factory_more(act, cx);
                 return;
             }
@@ -2406,6 +2417,10 @@ impl Shell {
         let command = keys.modifiers.platform;
         if self.field.is_some() {
             return false;
+        }
+        let over = self.shown_factory().is_some_and(|line| line.over.is_some());
+        if over && self.screen == Screen::Factory {
+            return self.overview_key(event, window, cx);
         }
         let writes = self.screen == Screen::FactoryFile;
         if writes && self.write_key(event, cx) {
@@ -3354,6 +3369,12 @@ impl Shell {
             pages.push((
                 "Open project skills".into(),
                 ShellAction::OpenLibrary(Kind::Skills(place.clone())),
+            ));
+        }
+        if self.screen == Screen::Factory {
+            pages.push((
+                "Open factory overview".into(),
+                ShellAction::Factory(factory::Act::Overview),
             ));
         }
         if self.screen == Screen::Templates {
@@ -6022,12 +6043,13 @@ impl Render for Shell {
                                 fleet(&core_desk::overview(&self.state), blank, &on)
                                     .into_any_element()
                             }
-                            Screen::Factory => match &line {
-                                Some((view, flow, file)) => {
+                            Screen::Factory => match (self.overview_screen(&on), &line) {
+                                (Some(over), _) => over,
+                                (None, Some((view, flow, file))) => {
                                     factory(view, flow, file, &on).into_any_element()
                                 }
                                 // The project went away under it.
-                                None => div().into_any_element(),
+                                (None, None) => div().into_any_element(),
                             },
                             Screen::Templates => {
                                 templates::templates(&self.templates_view(), &on).into_any_element()
@@ -8313,6 +8335,71 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_overview_restores_an_earlier_version_without_writing_it(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::FILE_NAME;
+        use spiral_core::projects::ProjectFolder;
+        let (shell, cx) = window(cx);
+        let dir = desk_home("factory-overview");
+        let line = |name: &str| {
+            format!("version: 1\nname: ship\ntrigger: {{type: prompt}}\nsteps:\n  - {{id: {name}, block: agent.coding}}\n")
+        };
+        let git = |args: &[&str]| {
+            let ran = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status();
+            assert!(ran.is_ok_and(|status| status.success()), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        for name in ["first", "second"] {
+            assert!(std::fs::write(dir.join(FILE_NAME), line(name)).is_ok());
+            git(&["add", FILE_NAME]);
+            git(&["commit", "-qm", name]);
+        }
+        shell.update_in(cx, |shell, window, cx| {
+            let folder = ProjectFolder {
+                path: dir.to_string_lossy().into_owned(),
+                ..Default::default()
+            };
+            shell.state.desk.folders.insert("o/a".into(), folder);
+            shell.state.desk.folders_read = true;
+            shell.act(super::ShellAction::OpenFactory("o/a".into()), window, cx);
+            window.focus(&shell.root_focus, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("o");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("factory-overview").is_some());
+        assert!(cx.debug_bounds("overview-restore-1").is_some());
+        // The second row is the first version.
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        let (text, unsaved) = shell.update(cx, |shell, _| {
+            let found = shell.factory();
+            found.map_or_else(Default::default, |found| {
+                (found.draft.text().to_string(), found.draft.unsaved())
+            })
+        });
+        assert_eq!((text, unsaved), (line("first"), true));
+        assert!(cx.debug_bounds("factory-overview").is_none());
+        let kept = std::fs::read_to_string(dir.join(FILE_NAME));
+        assert_eq!(
+            kept.ok(),
+            Some(line("second")),
+            "the file is not written over"
+        );
+        cx.simulate_keystrokes("o");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("factory-overview").is_none());
+        assert_eq!(screen(&shell, cx), Screen::Factory);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
     fn a_step_is_renamed_and_saved_in_the_blueprint(cx: &mut TestAppContext) {
         let (shell, cx) = window(cx);
         let dir = desk_home("rename-step");
@@ -8336,6 +8423,7 @@ mod tests {
                     committed: None,
                     shown: Default::default(),
                     scopes: false,
+                    over: None,
                 },
             );
             shell.screen = Screen::Factory;

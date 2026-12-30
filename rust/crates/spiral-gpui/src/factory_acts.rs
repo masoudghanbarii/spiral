@@ -2,17 +2,36 @@
 //! outputs and YAML panel width (#4959 W68, W51, W75, W55). The rules are
 //! `spiral_core::factory_line`'s; this turns input into calls of them.
 
-use gpui::Context;
+use std::time::Duration;
+
+use gpui::{prelude::*, AnyElement, Task};
 use spiral_core::factory_line::canvas::{self, Mode, Place};
 use spiral_core::factory_line::outputs::{self, OutputAct};
 use spiral_core::factory_line::trigger_modes;
+use spiral_exec::connect::now;
+use spiral_exec::line::overview::{overview, version_text, Overview};
 use spiral_gpui::factory_panel;
 use spiral_gpui::screens::factory::Act;
+use spiral_gpui::screens::factory_overview::{factory_overview, View};
 use spiral_gpui::screens::factory_start;
+use spiral_gpui::screens::templates::Template;
+use spiral_gpui::shell::OnAction;
 use spiral_gpui::shell::ShellAction;
 use spiral_store::line_templates;
 
-use super::{Field, Shell};
+use super::{Context, Field, KeyDownEvent, Screen, Shell, Window};
+
+/// The overview while it stands over the canvas.
+#[derive(Default)]
+pub(crate) struct Over {
+    read: Option<Result<Overview, String>>,
+    scroll: gpui::ScrollHandle,
+    /// Reads again while the overview shows.
+    _task: Option<Task<()>>,
+}
+
+/// How often a shown overview reads again.
+const EVERY: Duration = Duration::from_secs(5);
 
 /// The canvas's chips by their keys.
 const MODE_KEYS: [(&str, Mode); 3] = [
@@ -48,9 +67,152 @@ impl Shell {
             Act::Output(at) => self.run_output(at, cx),
             Act::PanelWidth(width) => self.set_panel_width(width as f32),
             Act::ResetPanel => self.set_panel_width(factory_panel::DRAWN),
+            Act::Overview => self.open_overview(cx),
+            Act::CloseOverview => self.close_overview(),
+            Act::RefreshOverview => self.open_overview(cx),
+            Act::Restore(hash) => self.restore_version(hash, cx),
             _ => {}
         }
         cx.notify();
+    }
+
+    /// Show the overview, and read the line's runs and commits off the UI
+    /// thread while it shows.
+    fn open_overview(&mut self, cx: &mut Context<Self>) {
+        self.close_settings();
+        let home = self.home.clone();
+        let Some(line) = self.factory() else {
+            return;
+        };
+        let dir = line.dir.clone();
+        let name = line.draft.line().name().to_string();
+        let over = line.over.get_or_insert_with(Over::default);
+        over._task = Some(cx.spawn(async move |this, cx| loop {
+            let (from, at, name) = (home.clone(), dir.clone(), name.clone());
+            let read = cx
+                .background_executor()
+                .spawn(async move { overview(&from, &at, &name) })
+                .await;
+            let shown = this.update(cx, |this, cx| {
+                let screen = this.screen;
+                let line = this.factory().filter(|line| line.dir == dir);
+                let Some(over) = line.and_then(|line| line.over.as_mut()) else {
+                    return false;
+                };
+                over.read = Some(read);
+                cx.notify();
+                screen == Screen::Factory
+            });
+            if !matches!(shown, Ok(true)) {
+                return;
+            }
+            cx.background_executor().timer(EVERY).await;
+        }));
+    }
+
+    fn close_overview(&mut self) {
+        if let Some(line) = self.factory() {
+            line.over = None;
+        }
+    }
+
+    /// Put an earlier version on the canvas. The file stays as it is until
+    /// the person saves, and undo brings back what was there.
+    fn restore_version(&mut self, hash: String, cx: &mut Context<Self>) {
+        let Some(line) = self.factory() else {
+            return;
+        };
+        let dir = line.dir.clone();
+        cx.spawn(async move |this, cx| {
+            let from = dir.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { version_text(&from, &hash) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let line = this.factory().filter(|line| line.dir == dir);
+                let Some(line) = line else {
+                    return;
+                };
+                this.toast = Some(match read {
+                    Ok(text) => {
+                        line.draft.change(text);
+                        line.draft.picked = None;
+                        line.over = None;
+                        (
+                            "The earlier version is on the canvas".into(),
+                            "Nothing is saved yet. Save blueprint writes it; undo takes it back.",
+                        )
+                    }
+                    Err(why) => (
+                        format!("That version cannot be read: {why}"),
+                        "The line is as it was.",
+                    ),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The overview in the canvas's place, while it is open.
+    pub(crate) fn overview_screen(&self, on: &OnAction) -> Option<AnyElement> {
+        let line = self.shown_factory()?;
+        let over = line.over.as_ref()?;
+        let place = self.state.desk.place.as_deref().unwrap_or_default();
+        let project = place.rsplit('/').next().unwrap_or(place);
+        let view = View {
+            project: project.to_string().into(),
+            line: (!line.draft.is_empty()).then(|| {
+                let name = line.draft.line().name();
+                Template::of(true, name, line.draft.text())
+            }),
+            read: over.read.clone(),
+            now: now(),
+        };
+        Some(factory_overview(&view, &over.scroll, on).into_any_element())
+    }
+
+    /// The overview's keys: ⏎ or esc for the canvas, F reads again, T opens
+    /// the templates, a number restores that row, the arrows scroll.
+    pub(crate) fn overview_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.modifiers.modified() {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let Some(over) = self.shown_factory().and_then(|line| line.over.as_ref()) else {
+            return false;
+        };
+        match key {
+            "escape" | "enter" | "o" => self.close_overview(),
+            "f" => self.open_overview(cx),
+            "t" => self.act(ShellAction::OpenTemplates, window, cx),
+            "up" | "down" => {
+                let by = if key == "up" { 80.0 } else { -80.0 };
+                let mut at = over.scroll.offset();
+                let most = over.scroll.max_offset().y;
+                at.y = (at.y + gpui::px(by)).clamp(-most, gpui::px(0.0));
+                over.scroll.set_offset(at);
+            }
+            _ => {
+                let number = key.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                let read = over.read.as_ref().and_then(|read| read.as_ref().ok());
+                let row = number
+                    .zip(read)
+                    .and_then(|(at, read)| read.versions.get(at));
+                let Some(hash) = row.map(|one| one.hash.clone()) else {
+                    return false;
+                };
+                self.restore_version(hash, cx);
+            }
+        }
+        cx.notify();
+        true
     }
 
     fn set_panel_width(&mut self, width: f32) {
@@ -140,6 +302,10 @@ impl Shell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if key == "o" && self.screen == Screen::Factory {
+            self.act_on_factory(Act::Overview, cx);
+            return true;
+        }
         let Some(line) = self.factory() else {
             return false;
         };

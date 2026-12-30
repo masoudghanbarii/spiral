@@ -110,6 +110,12 @@ pub enum Act {
     Trigger(Mode),
     /// One of the open settings' buttons for the step's ways out.
     Output(usize),
+    /// The line's scorecard and versions, and back.
+    Overview,
+    CloseOverview,
+    RefreshOverview,
+    /// Put the file as this commit has it on the canvas.
+    Restore(String),
     /// Make the YAML panel this wide, or as wide as drawn.
     PanelWidth(u32),
     ResetPanel,
@@ -453,6 +459,32 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                         .text_color(rgb(TEXT_MUTED))
                         .child(subtitle),
                 ),
+        )
+        .child(
+            div()
+                .id("factory-overview-tip")
+                .flex_shrink_0()
+                .tooltip(|_, cx| {
+                    let words = "This line's runs and versions (O)";
+                    cx.new(|_| Tip(words.into())).into()
+                })
+                .child(acts(
+                    "factory-overview-open",
+                    on,
+                    act(Act::Overview),
+                    Feel::Fitted(RADIUS_MD),
+                    div()
+                        .debug_selector(|| "factory-overview-open".into())
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .rounded(px(RADIUS_MD))
+                        .text_size(px(LABEL_SIZE))
+                        .line_height(px(15.0))
+                        .text_color(rgb(TEXT_SOFT))
+                        .child("Overview"),
+                )),
         )
         .children((view.start.is_none()).then(|| {
             div()
