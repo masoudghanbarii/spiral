@@ -1149,6 +1149,8 @@ name = "lint_suppressions"
 limit = 75
 since = "2026-12-26T10:00:34Z"
 [[quality_budget.metrics]]
+# Ratchet (#5287): panicking_calls 6862 -> 6865 for the lock holder
+# test's fixtures; no product code panics; every other limit is untouched.
 # Ratchet (#3946): panicking_calls 6668 -> 6680 for the printed menu
 # keys' and the field caret's tests; measured on the merged tree;
 # every other limit is untouched.
@@ -1189,8 +1191,10 @@ since = "2026-12-26T10:00:34Z"
 # throughput tests (the transcript paging, scorecard and runner-loop cases)
 # on top of #5332's tree; no product code panics; every other limit is
 # untouched.
+# Ratchet (#5287, merged tree): the merge with master's 6871 counts 6875,
+# so the limit follows that measurement; every other limit is untouched.
 name = "panicking_calls"
-limit = 6871
+limit = 6875
 since = "2026-12-30T00:00:00Z"
 
 [[quality_budget.metrics]]
