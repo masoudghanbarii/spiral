@@ -6520,9 +6520,9 @@ fn test_trace_export_keeps_zero_empty_and_false_attrs_apart_from_unset(
 /// Issue #5100: the agent's words are transcript, so the scorecards give
 /// them only to a credential that may read that item's runs.
 #[test]
-fn scorecards_keep_last_reply_behind_the_runs_scope() {
+fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std::error::Error>> {
     let home = tmp_path("scorecard-reply");
-    let store = TraceStore::open(&home).unwrap();
+    let store = TraceStore::open(&home)?;
     let item = "masoudghanbarii/spiral#196";
     for (ts, kind, attrs) in [
         ("2026-12-16T09:00:00Z", "run_started", serde_json::json!({})),
@@ -6532,34 +6532,32 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() {
             serde_json::json!({"status": "failed", "last_reply": "agent words"}),
         ),
     ] {
-        store
-            .append(&work_span(item, Some(11), ts, kind, attrs))
-            .unwrap();
+        store.append(&work_span(item, Some(11), ts, kind, attrs))?;
     }
     let mut options = make_options(None, None);
     options.home = home.clone();
-    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
-    let port = httpd.listener.local_addr().unwrap().port();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).map_err(|e| e.to_string())?;
+    let port = httpd.listener.local_addr()?.port();
     std::thread::spawn(move || httpd.serve_forever());
 
-    let reply = |headers: &str| {
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let reply = |headers: &str| -> std::io::Result<bool> {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
         write!(
             stream,
             "GET /api/scorecards HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n"
-        )
-        .unwrap();
+        )?;
         let mut text = String::new();
-        stream.read_to_string(&mut text).unwrap();
+        stream.read_to_string(&mut text)?;
         assert!(text.contains("\"reason_class\""), "{text}");
-        text.contains("agent words")
+        Ok(text.contains("agent words"))
     };
-    assert!(reply(""));
-    assert!(!reply("X-Spiral-Scopes: read:scorecards\r\n"));
+    assert!(reply("")?);
+    assert!(!reply("X-Spiral-Scopes: read:scorecards\r\n")?);
     assert!(!reply(
         "X-Spiral-Scopes: read:scorecards,read:runs\r\nX-Spiral-Resources: scorecards\r\n"
-    ));
+    )?);
     assert!(reply(&format!(
         "X-Spiral-Scopes: read:scorecards,read:runs\r\nX-Spiral-Resources: scorecards,{item}\r\n"
-    )));
+    ))?);
+    Ok(())
 }
