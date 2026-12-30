@@ -11,17 +11,19 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{div, px, rgb, SharedString};
 
-use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
+use super::prompt_bar::{chip_button, prompt_bar, stop_button, tree_chips};
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, mono_chip_with, ButtonKind};
+use crate::session::{Act, Menu};
+use crate::shell::tipped;
 use crate::shell::{
     acts, card_list, framed_screen, inert, message, notice, notice_card, Field, OnAction,
     PaneScroll, PaneView, SearchText, ShellAction, TitleBarStatus, WorkingTree,
 };
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, FONT_DISPLAY, FONT_UI, LABEL_SIZE,
-    MICRO_SIZE, RADIUS_CONTROL, RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED,
-    TEXT_SOFT, TITLE_SIZE, TITLE_WEIGHT, WARNING,
+    MICRO_SIZE, RADIUS_MD, SPACE_S1, SPACE_S2, SPACE_S4, SUCCESS, TEXT, TEXT_MUTED, TEXT_SOFT,
+    TITLE_SIZE, TITLE_WEIGHT, WARNING,
 };
 
 const NAME: &str = "New agent conversation";
@@ -83,25 +85,29 @@ fn header(back: &SharedString, title: &str, on: &OnAction) -> impl IntoElement {
         .border_color(rgb(BORDER))
         .text_size(px(LABEL_SIZE))
         .text_color(rgb(TEXT_MUTED))
-        .child(acts(
-            "leave-conversation",
-            on,
-            ShellAction::LeaveConversation,
-            Feel::Words,
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(3.0))
-                .child("←")
-                .child(
-                    div()
-                        .text_size(px(MICRO_SIZE))
-                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                        .text_color(rgb(TEXT_SOFT))
-                        .child("ESC"),
-                )
-                .child(format!("for {back}")),
+        .child(tipped(
+            "leave-conversation-tip",
+            "Go to the Terminal (Esc)",
+            acts(
+                "leave-conversation",
+                on,
+                ShellAction::LeaveConversation,
+                Feel::Words,
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(3.0))
+                    .child("←")
+                    .child(
+                        div()
+                            .text_size(px(MICRO_SIZE))
+                            .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                            .text_color(rgb(TEXT_SOFT))
+                            .child("ESC"),
+                    )
+                    .child(format!("for {back}")),
+            ),
         ))
         .child(
             div()
@@ -113,7 +119,11 @@ fn header(back: &SharedString, title: &str, on: &OnAction) -> impl IntoElement {
         )
         // The frame's ⋮ opens the conversation's own menu; no such menu is
         // drawn yet, so it waits dimmed (issue #3953).
-        .child(div().opacity(crate::theme::ALPHA_DISABLED).child("⋮"))
+        .child(tipped(
+            "conversation-menu-tip",
+            "This conversation has no menu yet",
+            div().opacity(crate::theme::ALPHA_DISABLED).child("⋮"),
+        ))
 }
 
 /// The conversation so far, as the Terminal blocks frame's cards.
@@ -257,40 +267,50 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
 }
 
 fn composer(view: &View, on: &OnAction) -> impl IntoElement {
-    let chips = tree_chips(view.tree.as_ref())
-        .when_some(view.tree.as_ref(), |chips, tree| {
-            chips.child(mono_chip_with(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .child(format!("{} •", tree.files))
-                    .child(
-                        div()
-                            .text_color(rgb(SUCCESS))
-                            .child(format!("+{}", tree.added)),
-                    )
-                    .child(
-                        div()
-                            .text_color(rgb(ERROR))
-                            .child(format!("-{}", tree.removed)),
-                    ),
+    let chips = tree_chips(view.tree.as_ref(), on)
+        .when_some(view.tree.as_ref().filter(|tree| tree.git), |chips, tree| {
+            chips.child(chip_button(
+                "changes-chip",
+                "Uncommitted changes: show or hide them",
+                Act::ToggleChanges,
+                mono_chip_with(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .child(format!("{} •", tree.files))
+                        .child(
+                            div()
+                                .text_color(rgb(SUCCESS))
+                                .child(format!("+{}", tree.added)),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(ERROR))
+                                .child(format!("-{}", tree.removed)),
+                        ),
+                ),
+                on,
             ))
         })
-        // The frame's "A⌃" chip: which agent answers. It goes round them.
-        .child(acts(
-            "next-agent",
-            on,
-            ShellAction::NextAgent,
-            Feel::Fitted(RADIUS_CONTROL),
+        // The frame's "A⌃" chip: which agent answers.
+        .child(chip_button(
+            "agent-chip",
+            "Coding agent: choose who answers (⇧⌘M)",
+            Act::Open(Menu::Agent),
             mono_chip(match &view.agent {
                 Some(name) => format!("{name}⌃").into(),
                 None => "A⌃".into(),
             }),
+            on,
         ))
         // How hard it thinks, once the person has said.
         .when_some(view.thinking.clone(), |chips, level| {
-            chips.child(mono_chip(format!("Thinking: {level}").into()))
+            chips.child(tipped(
+                "thinking-chip",
+                "How hard the agent thinks (⇧↑ ⇧↓)",
+                mono_chip(format!("Thinking: {level}").into()),
+            ))
         })
         .when(view.replying, |chips| {
             chips.child(stop_button(
@@ -372,6 +392,7 @@ fn framed(status: Option<TitleBarStatus>, thinking: Option<SharedString>) -> gpu
         thinking,
         tree: Some(WorkingTree {
             path: "~/repositories".into(),
+            git: true,
             branch: Some("master".into()),
             files: 29,
             added: 996,

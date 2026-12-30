@@ -7,7 +7,9 @@ use gpui::{div, px, rgb};
 
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, ButtonKind};
-use crate::shell::{acts, Field, OnAction, SearchText, ShellAction, WorkingTree};
+use crate::session::{Act, Menu};
+use crate::shell::{acts, tipped, Field, OnAction, SearchText, ShellAction, WorkingTree};
+use crate::theme::RADIUS_CONTROL;
 use crate::theme::{
     BORDER, CAPTION_SIZE, CODE_SIZE, FONT_MONO, GOLD400, RADIUS_MD, SPACE_S2, SPACE_S4, SURFACE1,
     TEXT, TEXT_MUTED,
@@ -61,20 +63,56 @@ pub(super) fn prompt_bar(
         .child(chips)
 }
 
+/// A chip that does something when clicked, and says what.
+pub(super) fn chip_button(
+    id: &'static str,
+    tip: &'static str,
+    act: Act,
+    chip: impl IntoElement,
+    on: &OnAction,
+) -> impl IntoElement {
+    tipped(
+        id,
+        tip,
+        acts(
+            id,
+            on,
+            ShellAction::Session(act),
+            Feel::Fitted(RADIUS_CONTROL),
+            chip,
+        ),
+    )
+}
+
 /// The row of chips, begun with the folder and its branch.
-pub(super) fn tree_chips(tree: Option<&WorkingTree>) -> gpui::Div {
+pub(super) fn tree_chips(tree: Option<&WorkingTree>, on: &OnAction) -> gpui::Div {
+    let folder = tree.map_or_else(|| "No folder".into(), |tree| tree.path.clone());
     div()
         .flex()
         .flex_row()
         .items_center()
         .gap(px(SPACE_S2))
         .mt(px(12.0))
+        .child(chip_button(
+            "folder-chip",
+            "Folder: choose where this session works",
+            Act::Open(Menu::Folder),
+            mono_chip(format!("▣ {folder}").into()),
+            on,
+        ))
         .when_some(tree, |chips, tree| {
-            chips
-                .child(mono_chip(format!("▣ {}", tree.path).into()))
-                .when_some(tree.branch.as_ref(), |chips, branch| {
-                    chips.child(mono_chip(format!("⎇ {branch}").into()))
-                })
+            let branch = match &tree.branch {
+                Some(branch) => branch.clone(),
+                None if tree.git => "detached".into(),
+                None => "no git".into(),
+            };
+            chips.child(chip_button(
+                "branch-chip",
+                "Branch: see and switch branches",
+                Act::Open(Menu::Branch),
+                mono_chip(format!("⎇ {branch}").into()),
+                on,
+            ))
         })
 }
 
@@ -84,11 +122,15 @@ pub(super) fn stop_button(
     action: ShellAction,
     on: &OnAction,
 ) -> impl IntoElement {
-    div().ml_auto().child(acts(
+    div().ml_auto().child(tipped(
         id,
-        on,
-        action,
-        Feel::Fitted(RADIUS_MD),
-        compact_button(label, ButtonKind::Secondary, 12.0, 4.0),
+        "Stop what is running",
+        acts(
+            id,
+            on,
+            action,
+            Feel::Fitted(RADIUS_MD),
+            compact_button(label, ButtonKind::Secondary, 12.0, 4.0),
+        ),
     ))
 }

@@ -67,6 +67,20 @@ pub enum Command {
     Cut,
     Copy,
     SelectAll,
+    /// The Terminal's block selection.
+    PreviousBlock,
+    NextBlock,
+    AllBlocks,
+    BlockTop,
+    BlockBottom,
+    AttachBlocks,
+    /// The window's own tabs: the conversations and the Terminal.
+    RenameTab,
+    CloseTab,
+    CloseOtherTabs,
+    CloseTabsBelow,
+    Navigation,
+    History,
 }
 
 /// Every menu that has a frame.
@@ -109,8 +123,6 @@ pub fn command(label: &str) -> Option<Command> {
         "Left Panel: Global Search" => Command::Find,
         "Open AI Rules" => Command::Settings(SettingsTab::Knowledge),
         "Open MCP Servers" => Command::Settings(SettingsTab::McpServers),
-        "Open Team Settings" => Command::Settings(SettingsTab::Teams),
-        "View Shared Blocks…" => Command::Settings(SettingsTab::SharedBlocks),
         "Switch to Next Tab" => Command::NextTab,
         "Switch to Previous Tab" => Command::PreviousTab,
         "Clear Blocks" => Command::ClearBlocks,
@@ -121,6 +133,18 @@ pub fn command(label: &str) -> Option<Command> {
         "Zoom" => Command::Zoom,
         "Enter Full Screen" => Command::FullScreen,
         "Bring All to Front" => Command::Front,
+        "Select Previous Block" => Command::PreviousBlock,
+        "Select Next Block" => Command::NextBlock,
+        "Select All Blocks" => Command::AllBlocks,
+        "Scroll to Top of Selected Block" => Command::BlockTop,
+        "Scroll to Bottom of Selected Block" => Command::BlockBottom,
+        "Attach Selection as Agent Context" => Command::AttachBlocks,
+        "Rename the Current Tab" => Command::RenameTab,
+        "Close the Current Tab" => Command::CloseTab,
+        "Close Other Tabs" => Command::CloseOtherTabs,
+        "Close Tabs Below" => Command::CloseTabsBelow,
+        "Navigation Palette" => Command::Navigation,
+        "Show History" => Command::History,
         _ => return None,
     })
 }
@@ -157,15 +181,15 @@ impl gpui::Action for MenuCommand {
 
 /// The keystroke each command answers, with its spot: a command of the
 /// whole window is on everywhere, the field edits only where a field is
-/// typing (`TextField`). The native menu bar shows these as a line's ⌘.
+/// typing (`TextField`), the block keys only on the Terminal (`Terminal`).
+/// The native menu bar shows these as a line's ⌘.
 pub fn keys() -> Vec<gpui::KeyBinding> {
-    let bound = |strokes: &'static str, command: Command, in_field: bool| {
-        gpui::KeyBinding::new(
-            strokes,
-            MenuCommand(command),
-            in_field.then_some("TextField"),
-        )
+    let on = |strokes: &'static str, command: Command, context: Option<&'static str>| {
+        gpui::KeyBinding::new(strokes, MenuCommand(command), context)
     };
+    let bound =
+        |strokes, command, in_field: bool| on(strokes, command, in_field.then_some("TextField"));
+    let terminal = |strokes, command| on(strokes, command, Some("Terminal"));
     vec![
         bound("cmd-q", Command::Quit, false),
         bound("cmd-h", Command::Hide, false),
@@ -179,6 +203,12 @@ pub fn keys() -> Vec<gpui::KeyBinding> {
         bound("cmd-c", Command::Copy, true),
         bound("cmd-v", Command::Paste, true),
         bound("cmd-a", Command::SelectAll, true),
+        bound("shift-cmd-p", Command::Navigation, false),
+        terminal("cmd-up", Command::PreviousBlock),
+        terminal("cmd-down", Command::NextBlock),
+        terminal("shift-cmd-up", Command::BlockTop),
+        terminal("shift-cmd-down", Command::BlockBottom),
+        terminal("ctrl-shift-space", Command::AttachBlocks),
     ]
 }
 
@@ -265,7 +295,7 @@ mod tests {
         let wired = labels.iter().filter(|label| command(label).is_some());
         // "Open Left Panel", "Open AI Rules" and "Open MCP Servers" are each
         // on more than one menu.
-        assert_eq!(wired.count(), 41);
+        assert_eq!(wired.count(), 51);
     }
 
     /// A keystroke as the drawn hints say it: ⌘ is the platform key,
@@ -280,21 +310,34 @@ mod tests {
     fn every_bound_key_is_a_line_printed_hint() {
         fn hint_keystroke(hint: &str) -> Hint {
             let mut modifiers = (false, false, false, false);
-            let mut key = "";
+            let mut key = String::new();
             for glyph in hint.chars() {
                 match glyph {
                     '⌘' => modifiers.0 = true,
                     '⇧' => modifiers.1 = true,
                     '⌥' => modifiers.2 = true,
                     '⌃' => modifiers.3 = true,
-                    _ => key = &hint[hint.len() - glyph.len_utf8()..],
+                    '↑' => key = "up".into(),
+                    '↓' => key = "down".into(),
+                    _ => key.push(glyph),
                 }
             }
             let lowered = key.to_lowercase();
             assert!(
                 matches!(
                     lowered.as_str(),
-                    "a" | "c" | "h" | "m" | "q" | "r" | "v" | "x" | "z"
+                    "a" | "c"
+                        | "h"
+                        | "m"
+                        | "p"
+                        | "q"
+                        | "r"
+                        | "v"
+                        | "x"
+                        | "z"
+                        | "up"
+                        | "down"
+                        | "space"
                 ),
                 "a printed key this table does not check: {lowered}"
             );
@@ -355,11 +398,11 @@ mod tests {
     }
 
     /// The drawn lines, against the hands-on pass (issue #3953): the 107
-    /// lines, of which 41 do something and 66 wait, drawn disabled.
+    /// lines, of which 51 do something and 56 wait, drawn disabled.
     #[test]
     fn the_disabled_lines_are_the_pass_these_come_from() {
         let all: Vec<_> = MENUS.iter().flat_map(|menu| menu.items.iter()).collect();
         let wired = all.iter().filter(|item| command(item.label).is_some());
-        assert_eq!((all.len(), wired.count()), (107, 41));
+        assert_eq!((all.len(), wired.count()), (107, 51));
     }
 }

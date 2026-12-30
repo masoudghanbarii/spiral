@@ -36,6 +36,7 @@ pub mod json_schema;
 pub mod proof;
 mod runs;
 pub mod triggers;
+pub mod wiring;
 pub mod work;
 pub mod writing;
 

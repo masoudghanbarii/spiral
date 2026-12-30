@@ -265,6 +265,15 @@ impl AgentConversation {
         self.title.as_deref()
     }
 
+    /// Give the conversation another title. An empty one, and a
+    /// conversation with nothing in it, keep what they have.
+    pub fn rename(&mut self, name: &str) {
+        let name = name.trim();
+        if !name.is_empty() && self.title.is_some() {
+            self.title = Some(name.to_string());
+        }
+    }
+
     /// Cards that already left at the front of a long conversation.
     pub fn dropped(&self) -> u64 {
         self.log.dropped

@@ -19,6 +19,7 @@ pub mod menus;
 pub mod notify;
 pub mod rename;
 pub mod screens;
+pub mod session;
 pub mod settings_window;
 pub mod shell;
 pub mod shelve;

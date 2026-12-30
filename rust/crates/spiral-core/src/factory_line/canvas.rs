@@ -5,6 +5,7 @@ use super::blocks::{self, Block, Group, Kind, Role, FACTS, TRIGGERS};
 use super::check::{self, edges, Edge, Way, DONE};
 use super::edit::{apply, Edit};
 use super::triggers::cron_label;
+use super::wiring::{self, Out};
 use super::{Line, Problem, Step};
 use crate::automation_yaml::Yaml;
 
@@ -64,6 +65,8 @@ pub struct Card {
     pub criteria: Vec<(String, String)>,
     /// Where the card was put; `None` while it stands in the file's order.
     pub at: Option<(i64, i64)>,
+    /// The ports its wires leave from.
+    pub ports: Vec<Out>,
 }
 
 /// A way from one card to another.
@@ -75,6 +78,8 @@ pub struct Link {
     pub name: String,
     /// Taken only when the step fails.
     pub fails: bool,
+    /// The port it leaves from.
+    pub out: Out,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,6 +126,7 @@ pub fn canvas(line: &Line) -> Canvas {
                 modes: Vec::new(),
                 criteria: Vec::new(),
                 at: None,
+                ports: Vec::new(),
             });
         }
     }
@@ -129,23 +135,27 @@ pub fn canvas(line: &Line) -> Canvas {
     let mut links: Vec<Link> = Vec::new();
     for (index, (first, last)) in at.iter().enumerate() {
         if first != last {
-            links.push(link(*first, *last, &Way::Next));
+            // What a step makes comes from the step itself: no port draws it.
+            links.push(link(*first, *last, &Way::Next, Out::Next));
         }
         for Edge { to, way, .. } in edges(line).iter().filter(|edge| edge.from == Some(index)) {
+            let target = to.map_or(DONE, |to| line.steps[to].id.as_str());
             let to = to.map_or(end, |to| at[to].0);
             // A failure leaves nothing made.
             let from = if *way == Way::Error { *first } else { *last };
-            let new = link(from, to, way);
+            let new = link(from, to, way, out_of(&line.steps[index], way, target));
             if !links.contains(&new) {
                 links.push(new);
             }
         }
     }
     for edge in edges(line).iter().filter(|edge| edge.from.is_none()) {
-        links.push(link(0, edge.to.map_or(end, |to| at[to].0), &Way::Next));
+        let to = edge.to.map_or(end, |to| at[to].0);
+        links.push(link(0, to, &Way::Next, Out::Next));
     }
     for card in &mut cards {
         card.at = put_at(line, &card.place);
+        card.ports = wiring::ports(line, &card.place);
     }
     Canvas { cards, links }
 }
@@ -236,8 +246,39 @@ pub fn put(text: &str, at: &[(Place, (i64, i64))]) -> Result<String, Problem> {
     )
 }
 
-fn link(from: usize, to: usize, way: &Way) -> Link {
+/// Whether a step shows what it makes on a card of its own.
+pub(super) fn makes(step: &Step) -> bool {
+    step.text("output").and_then(maker_of).is_some()
+}
+
+/// The port a way of this step leaves from.
+fn out_of(step: &Step, way: &Way, to: &str) -> Out {
+    let name = match way {
+        Way::Next => return Out::Next,
+        Way::Error => return Out::Error,
+        Way::Route(name) => name.as_str(),
+    };
+    let block = blocks::block(&step.block);
+    let fields = block.map_or(&[][..], |block| block.fields);
+    let leads = match step.field("cases") {
+        Some(Yaml::Map(cases)) => cases.iter().find(|(case, _)| case == name),
+        _ => None,
+    };
+    let case = leads.is_some();
+    // A case may go by a field's name: where it leads tells them apart.
+    if leads.is_some_and(|(_, at)| at.as_str() == Some(to)) && step.text(name) != Some(to) {
+        return Out::Case(name.to_string());
+    }
+    match fields.iter().find(|field| field.name == name) {
+        Some(field) if field.kind != blocks::Kind::Cases => Out::Field(field.name),
+        _ if case => Out::Case(name.to_string()),
+        _ => Out::Next,
+    }
+}
+
+fn link(from: usize, to: usize, way: &Way, out: Out) -> Link {
     Link {
+        out,
         from,
         to,
         name: match way {
@@ -331,6 +372,7 @@ fn trigger_card(line: &Line) -> Card {
         modes: triggers.iter().filter_map(|one| mode_of(one)).collect(),
         criteria: Vec::new(),
         at: None,
+        ports: Vec::new(),
     }
 }
 
@@ -408,6 +450,7 @@ fn step_card(line: &Line, index: usize, step: &Step) -> Card {
         modes: Vec::new(),
         criteria: Vec::new(),
         at: None,
+        ports: Vec::new(),
     }
 }
 
@@ -427,6 +470,7 @@ fn done_card(line: &Line) -> Card {
             .map(|name| (name.to_string(), words(name)))
             .collect(),
         at: None,
+        ports: Vec::new(),
     }
 }
 

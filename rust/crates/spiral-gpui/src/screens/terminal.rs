@@ -10,6 +10,7 @@ use gpui::{div, px, rgb};
 
 use super::prompt_bar::{prompt_bar, stop_button, tree_chips};
 use crate::kit::{block_card, mono_chip, BlockCard, BlockLine};
+use crate::shell::tipped;
 use crate::shell::{
     card_list, framed_screen, inert, Field, OnAction, PaneScroll, PaneView, SearchText,
     ShellAction, WorkingTree,
@@ -40,15 +41,19 @@ pub fn terminal(view: &View, scroll: &PaneScroll, on: &OnAction) -> impl IntoEle
 }
 
 fn layout(view: &View, body: gpui::AnyElement, on: &OnAction) -> impl IntoElement {
-    let chips = tree_chips(view.tree.as_ref())
+    let chips = tree_chips(view.tree.as_ref(), on)
         .when_some(view.healthy, |chips, healthy| {
-            chips.child(mono_chip(
-                if healthy {
-                    "● stream healthy"
-                } else {
-                    "● stream offline"
-                }
-                .into(),
+            chips.child(tipped(
+                "stream-chip",
+                "Whether work items are arriving from agents",
+                mono_chip(
+                    if healthy {
+                        "● stream healthy"
+                    } else {
+                        "● stream offline"
+                    }
+                    .into(),
+                ),
             ))
         })
         .when(view.running, |chips| {
@@ -149,6 +154,7 @@ impl Render for Preview {
         let view = View {
             tree: Some(WorkingTree {
                 path: "~/repositories/spiral".into(),
+                git: true,
                 branch: Some("master".into()),
                 files: 0,
                 added: 0,

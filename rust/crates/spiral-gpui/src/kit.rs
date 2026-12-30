@@ -330,7 +330,9 @@ impl gpui::Render for Tip {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
+        let words = self.0.clone();
         div()
+            .debug_selector(move || format!("tip: {words}"))
             .px(px(SPACE_S2))
             .py(px(SPACE_S1))
             .rounded(px(RADIUS_MD))
