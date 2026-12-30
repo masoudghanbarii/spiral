@@ -133,6 +133,12 @@ struct Review {
     following: bool,
 }
 
+/// Follow goes on only while reads come from a live worktree that has a
+/// latest file (issue #5306): anything else would ask GitHub at its pace.
+fn keeps_following(live: bool, read: &Result<Option<Change>, String>) -> bool {
+    live && matches!(read, Ok(Some(change)) if change.latest.is_some())
+}
+
 /// Which screen fills the window below the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -3151,6 +3157,7 @@ impl Shell {
         let pull = self.pull_for(&item);
         let frozen = self.review.change.as_ref().and_then(|c| c.frozen.clone());
         self.review.reading = true;
+        let live = worktree.is_some();
         let read_item = item.clone();
         let task = cx.spawn(async move |this, cx| {
             let reading = cx
@@ -3165,6 +3172,7 @@ impl Shell {
                     this.review.read = Some(this.now_secs());
                     // A failed read keeps the old cards, never the old branch.
                     this.review.branch = reading.branch;
+                    this.review.following &= keeps_following(live, &reading.change);
                     match reading.change {
                         Ok(change) => {
                             if this.review.change != change {
@@ -3192,11 +3200,17 @@ impl Shell {
     fn followed(&self, change: &Change) -> Option<usize> {
         change
             .latest
-            .filter(|_| self.review.following && self.open_pane == Some(Pane::Diff))
+            .filter(|_| self.review.following && self.screen == Screen::Fleet)
+            .filter(|_| self.open_pane == Some(Pane::Diff))
     }
 
     fn toggle_follow(&mut self, cx: &mut Context<Self>) {
         self.review.following = !self.review.following;
+        // Turning it on starts the list over, at the followed file; turning
+        // it off leaves the reader where they are.
+        if self.review.following {
+            self.review.revision = self.review.revision.wrapping_add(1);
+        }
         self.refresh_pane();
         self.read_review(cx);
         cx.notify();
@@ -3282,8 +3296,7 @@ impl Shell {
                     cards: change
                         .map(|change| change.cards.clone())
                         .unwrap_or_default(),
-                    // Turning follow on or off starts the list over.
-                    key: format!("{item} diff {} {}", self.review.revision, follow.is_some()),
+                    key: format!("{item} diff {}", self.review.revision),
                     dropped: 0,
                     follow,
                     blank: match (read, change) {
@@ -6076,6 +6089,7 @@ mod tests {
         cx.update(gpui_component::init);
         let (shell, cx) = window(cx);
         shell.update(cx, |shell, cx| {
+            shell.screen = Screen::Fleet;
             shell.state.selected = Some(item(3));
             shell.toggle_pane(Pane::Diff, cx);
             let diff =
@@ -6091,9 +6105,34 @@ mod tests {
             shell.toggle_follow(cx);
             assert_eq!(follow(shell), Some(1));
             assert_eq!(shell.pane_scroll.top(), 1, "the list opens at that file");
+            shell.screen = Screen::Overview;
+            shell.refresh_pane();
+            assert_eq!(follow(shell), None, "leaving the screen stops it");
+            shell.screen = Screen::Fleet;
+            shell.refresh_pane();
             shell.toggle_follow(cx);
             assert_eq!(follow(shell), None);
+            assert_eq!(shell.pane_scroll.top(), 1, "stopping keeps the place");
+            if let Some(change) = &mut shell.review.change {
+                change.latest = Some(0);
+            }
+            shell.toggle_follow(cx);
+            assert_eq!(shell.pane_scroll.top(), 0, "starting goes to the file");
         });
+    }
+
+    #[test]
+    fn follow_ends_unless_a_live_worktree_named_a_latest_file() {
+        use super::keeps_following;
+        let mut change = spiral_core::run_diff::Change::new(None, None, "");
+        let without = Ok(Some(change.clone()));
+        change.latest = Some(0);
+        let with = Ok(Some(change));
+        assert!(keeps_following(true, &with));
+        assert!(!keeps_following(false, &with), "the run ended");
+        assert!(!keeps_following(true, &without), "a pull request's diff");
+        assert!(!keeps_following(true, &Ok(None)));
+        assert!(!keeps_following(true, &Err("gh failed".into())));
     }
 
     #[gpui::test]
