@@ -133,7 +133,11 @@ fn strike(value: &mut serde_json::Value) {
     match value {
         Value::String(text) => *text = redact(text),
         Value::Array(all) => all.iter_mut().for_each(strike),
-        Value::Object(all) => all.values_mut().for_each(strike),
+        // A long folder name reads like a key, and a struck path is lost.
+        Value::Object(all) => all
+            .iter_mut()
+            .filter(|(name, _)| !matches!(name.as_str(), "folder" | "worktree"))
+            .for_each(|(_, value)| strike(value)),
         _ => {}
     }
 }
@@ -158,7 +162,9 @@ mod tests {
         let mut terminal = TerminalBlocks::default();
         terminal.start("sleep 9", None, 1);
         terminal.rename(&token);
+        let folder = "/tmp/Client-Portal-Migration-Workspace-2026-v2-final";
         let project = Project {
+            folder: folder.into(),
             prompt: format!("push with {token}"),
             command_line: format!("export T={token}"),
             conversations: vec![talk, told],
@@ -181,6 +187,7 @@ mod tests {
         assert!(talk.cards(9).iter().any(|card| card.title == "stopped"));
         assert!(!back.terminal.running());
         assert_eq!(back.commands, ["ls"]);
+        assert_eq!(back.folder, folder);
 
         std::fs::write(home.join(FILE), "{")?;
         assert!(read(&home).is_err());

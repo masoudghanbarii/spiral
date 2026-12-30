@@ -19,6 +19,15 @@ impl TabOrder {
         self.0.insert(project.to_string(), order);
     }
 
+    /// Follow the projects whose names changed.
+    pub fn rekey(&mut self, renamed: &[(String, String)]) {
+        for (old, new) in renamed {
+            if let Some(order) = self.0.remove(old) {
+                self.0.insert(new.clone(), order);
+            }
+        }
+    }
+
     /// Put the moved sessions where they were put; one not yet placed keeps
     /// its turn after them.
     pub fn apply(&self, own: &mut [OwnSession]) {

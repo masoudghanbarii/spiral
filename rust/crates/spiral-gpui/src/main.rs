@@ -719,6 +719,7 @@ impl Shell {
         let renamed = projects::take_folders(&mut self.state.desk, folders.found, folders.home);
         projects::rekey(&mut self.factories, &renamed);
         projects::rekey(&mut self.away, &renamed);
+        self.tab_order.rekey(&renamed);
         for parked in &mut self.parked {
             if let Some((_, new)) = renamed.iter().find(|(old, _)| *old == parked.project) {
                 parked.project = new.clone();
