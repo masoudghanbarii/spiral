@@ -35,7 +35,7 @@
 //! host and appends the spans; the lock lives in `spiral-store`.
 
 use crate::review::Decision;
-use crate::span::ItemRef;
+use crate::span::{ItemRef, Span};
 use crate::state::ItemState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -393,6 +393,50 @@ pub enum Readiness {
     Unknown,
 }
 
+impl Readiness {
+    /// The one word the listing carries: `ready`, `unknown`, or why not.
+    pub fn word(self) -> &'static str {
+        match self {
+            Readiness::Ready => "ready",
+            Readiness::NotReady(why) => why,
+            Readiness::Unknown => "unknown",
+        }
+    }
+}
+
+/// The span the ingest pass writes when a pull request's head or
+/// mergeability reads differently than last time (issue #5135).
+pub const PR_OBSERVED: &str = "pr_observed";
+
+/// A listing row's pull request summary (issue #5135): a cached hint, never
+/// the live truth. `observed_at` is when this head and mergeability were
+/// first read so. Without an observation, or once merged, mergeability is
+/// `unknown`; the number is carried either way.
+pub fn pr_summary(spans: &[Span], number: u64, head: Option<&str>) -> Value {
+    let of = |kind: &str| {
+        spans.iter().rev().find(|span| {
+            span.kind == kind && span.attrs.get("pr").and_then(Value::as_u64) == Some(number)
+        })
+    };
+    let seen = of(PR_OBSERVED);
+    let attr = |key: &str| seen.and_then(|span| span.attrs.get(key)?.as_str());
+    let mergeability = match of("pr_merged") {
+        Some(_) => None,
+        None => attr("mergeability"),
+    };
+    let mut summary = json!({
+        "number": number,
+        "mergeability": mergeability.unwrap_or("unknown"),
+    });
+    if let Some(head) = attr("sha").or(head) {
+        summary["head_sha"] = json!(head);
+    }
+    if let Some(span) = seen {
+        summary["observed_at"] = json!(span.ts);
+    }
+    summary
+}
+
 /// Derive the readiness from one live mergeability read (issue #258).
 /// `checks_failed` is the pass's own rollup read - a failed check set
 /// the host has not folded into its merge state yet still refuses the
@@ -413,6 +457,7 @@ pub fn readiness_from_merge_state(
             "blocked" => Readiness::NotReady("blocked"),
             "dirty" => Readiness::NotReady("conflicts"),
             "draft" => Readiness::NotReady("draft"),
+            "behind" => Readiness::NotReady("behind"),
             "unknown" => Readiness::Unknown,
             "has_hooks" => Readiness::NotReady("hooks"),
             _ => Readiness::Unknown,
@@ -765,6 +810,41 @@ mod tests {
     }
 
     // -------------------------------------------------------- readiness
+
+    #[test]
+    fn the_summary_keeps_the_number_and_vouches_only_for_what_was_read() {
+        let span = |kind: &str, attrs: Value| {
+            Span::new(
+                kind.to_string(),
+                "2026-12-11T01:00:00Z".to_string(),
+                None,
+                None,
+                crate::span::Stage::Verify,
+                kind,
+                "test",
+                "test",
+                attrs.as_object().cloned().unwrap_or_default(),
+            )
+        };
+        // Never read, as on an older host: unknown, with no time of reading.
+        assert_eq!(
+            pr_summary(&[], 5, Some("a1")),
+            json!({"number": 5, "head_sha": "a1", "mergeability": "unknown"})
+        );
+        let mut spans = vec![span(
+            PR_OBSERVED,
+            json!({"pr": 5, "sha": "b2", "mergeability": "ready"}),
+        )];
+        assert_eq!(
+            pr_summary(&spans, 5, Some("a1")),
+            json!({"number": 5, "head_sha": "b2", "mergeability": "ready",
+                "observed_at": "2026-12-11T01:00:00Z"})
+        );
+        // Another pull request's reading is not this one's.
+        assert_eq!(pr_summary(&spans, 6, None)["mergeability"], "unknown");
+        spans.push(span("pr_merged", json!({"pr": 5})));
+        assert_eq!(pr_summary(&spans, 5, None)["mergeability"], "unknown");
+    }
 
     #[test]
     fn readiness_follows_the_live_mergeability() {

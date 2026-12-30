@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, px, rgb, Animation, AnimationExt, App, Bounds, ElementId, LineCap,
-    LineJoin, PathBuilder, PathStyle, Pixels, SharedString, StrokeOptions, Window,
+    canvas, div, point, rgb, Animation, AnimationExt, App, Bounds, ElementId, LineCap, LineJoin,
+    PathBuilder, PathStyle, Pixels, SharedString, StrokeOptions, Window,
 };
 
+use crate::look::px;
 use crate::theme::{FONT_UI, LABEL_SIZE, MOTION_SPINNER_MS, SPACE_S4, TEXT, TEXT_MUTED};
 
 /// A loader beside a line of text.
@@ -222,10 +223,11 @@ impl Spiral {
             line_join: LineJoin::Round,
             ..StrokeOptions::default()
         };
-        let mut path = PathBuilder::stroke(px(self.stroke)).with_style(PathStyle::Stroke(options));
+        let mut path =
+            PathBuilder::stroke(gpui::px(self.stroke)).with_style(PathStyle::Stroke(options));
         for step in 0..=steps {
             let (x, y) = self.at(start + (end - start) * step as f32 / steps as f32);
-            let to = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+            let to = point(bounds.origin.x + gpui::px(x), bounds.origin.y + gpui::px(y));
             if step == 0 {
                 path.move_to(to);
             } else {

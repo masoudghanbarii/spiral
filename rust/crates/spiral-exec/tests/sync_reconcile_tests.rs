@@ -127,6 +127,8 @@ fn fake_pr(number: u64, state: &str, merged_at: Option<&str>, sha: &str) -> Pull
         state: state.to_string(),
         created_at: "2026-12-11T00:00:00Z".into(),
         merged_at: merged_at.map(String::from),
+        mergeable: None,
+        merge_state: None,
     }
 }
 

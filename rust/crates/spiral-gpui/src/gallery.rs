@@ -3,7 +3,7 @@
 //! approves. [`FrameParts`] holds the pieces the screens' own frames draw.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, Context, Render, Window};
+use gpui::{div, rgb, Context, Render, Window};
 
 use crate::kit::press::{posed, Feel, State};
 use crate::kit::sidebar::{
@@ -16,6 +16,7 @@ use crate::kit::{
     state_badge, switch, tab_card, text_box, toggle, work_item_child_row, work_item_row, BlockCard,
     BlockLine, ButtonKind, NavItem, Tip,
 };
+use crate::look::px;
 use crate::shell::assign_button;
 use crate::theme::{
     BODY_SIZE, BORDER, CAPTION_SIZE, DISPLAY_LINE, DISPLAY_SIZE, DISPLAY_WEIGHT, ERROR,

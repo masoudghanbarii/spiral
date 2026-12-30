@@ -9,16 +9,18 @@ use crate::shortcuts::Hints;
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, rgb, SharedString};
 
+use super::blocks::block_list;
 use super::prompt_bar::{chip_button, prompt_bar, stop_button, tree_chips};
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, mono_chip, mono_chip_with, ButtonKind};
+use crate::look::px;
 use crate::session::{Act, Menu};
 use crate::shell::tipped;
 use crate::shell::{
-    acts, card_list, framed_screen, inert, message, notice, notice_card, Field, OnAction,
-    PaneScroll, PaneView, SearchText, ShellAction, TitleBarStatus, WorkingTree,
+    acts, framed_screen, inert, message, notice, notice_card, Field, OnAction, PaneScroll,
+    PaneView, SearchText, ShellAction, TitleBarStatus, WorkingTree,
 };
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CODE_SIZE, ERROR, FONT_DISPLAY, FONT_UI, LABEL_SIZE,
@@ -138,7 +140,7 @@ fn talking(
         .flex_col()
         .flex_1()
         .min_h(px(0.0))
-        .child(card_list(talk.clone(), scroll, 48.0))
+        .child(block_list(talk.clone(), scroll, 48.0, on))
         .when_some(view.notice.clone(), |talking, said| {
             talking.child(
                 div()

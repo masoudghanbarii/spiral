@@ -290,7 +290,8 @@ static SECTIONS: [Section; 7] = [
             bound(
                 Id::SearchItems,
                 "cmd-f",
-                MAIN,
+                // In the Terminal these keys find in what it printed.
+                MAIN & !TERMINAL,
                 "Search work items",
                 "Type into the search over the work items.",
             ),
@@ -369,6 +370,24 @@ static SECTIONS: [Section; 7] = [
                 "Ask the agent about the command line.",
             ),
             fixed(&["enter"], TERMINAL, "Run command", "Run the command line."),
+            fixed(
+                &["cmd-f"],
+                TERMINAL,
+                "Find",
+                "Find in the selected blocks, or in all of the Terminal.",
+            ),
+            fixed(
+                &["cmd-b"],
+                TERMINAL,
+                "Bookmark block",
+                "Mark the selected blocks, or take the mark off.",
+            ),
+            fixed(
+                &["cmd-alt-up", "cmd-alt-down"],
+                TERMINAL,
+                "Previous / next bookmark",
+                "Select the marked block before or after.",
+            ),
             fixed(
                 &["up", "down"],
                 TERMINAL,
@@ -466,6 +485,18 @@ static SECTIONS: [Section; 7] = [
                 EVERYWHERE,
                 "Select all",
                 "Select the whole field.",
+            ),
+            fixed(
+                &["cmd-=", "cmd--", "cmd-0"],
+                EVERYWHERE,
+                "Zoom",
+                "Zoom in, zoom out or back to 100%; on the canvas, the canvas.",
+            ),
+            fixed(
+                &["ctrl-shift-left", "ctrl-shift-right"],
+                MAIN,
+                "Move tab up / down",
+                "Move the current session in the Projects sidebar.",
             ),
             fixed(
                 &["cmd-w"],

@@ -4,6 +4,8 @@
 //!
 //! Pure: the shell starts the agent and hands its output lines back.
 
+use serde::{Deserialize, Serialize};
+
 use crate::agent_words::Words;
 use crate::capabilities::EffortLevel;
 use crate::harness::Program;
@@ -13,7 +15,7 @@ const UNREAD: &str = "It has not read what was said above.";
 
 /// A conversation. One reply at a time; the agent's own session carries the
 /// words from one prompt to the next.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentConversation {
     log: RunLog,
     title: Option<String>,
@@ -28,9 +30,15 @@ pub struct AgentConversation {
     agent: Option<(String, Program)>,
     /// The talk has said that the agent does not know what stands above.
     told: bool,
+    /// Made again from the agent when a saved talk is read.
+    #[serde(skip, default = "opencode_words")]
     words: Words,
     /// How hard the agent is asked to think; `None` leaves it its own.
     effort: Option<EffortLevel>,
+}
+
+fn opencode_words() -> Words {
+    Words::of(Program::OpenCode)
 }
 
 /// What the shell must start.
@@ -61,6 +69,18 @@ impl Default for AgentConversation {
 }
 
 impl AgentConversation {
+    /// Make a conversation read from disk ready to go on. A reply that was
+    /// on its way ended with the app, and the talk says so.
+    pub fn restored(&mut self) {
+        self.words = Words::of(self.program());
+        if self.since.take().is_some() {
+            self.log.push_note(
+                "stopped",
+                "Spiral closed while this reply was on its way. Send again to go on.",
+            );
+        }
+    }
+
     /// Ask something. `fresh` starts a new conversation with it. `None`
     /// while a reply is on its way, or when there is nothing to ask.
     pub fn ask(&mut self, prompt: &str, fresh: bool, now: u64) -> Option<Ask> {

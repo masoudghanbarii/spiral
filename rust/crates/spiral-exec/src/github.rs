@@ -147,6 +147,10 @@ pub struct PullRequest {
     pub created_at: String,
     /// When the PR was merged, for merged PRs.
     pub merged_at: Option<String>,
+    /// gh's `mergeable`, when the read asked for it and the host knows.
+    pub mergeable: Option<bool>,
+    /// gh's `mergeStateStatus`, when the read asked for it.
+    pub merge_state: Option<String>,
 }
 
 /// One open pull request, as the import's candidate listing (issue #196)
@@ -505,6 +509,8 @@ impl PullRequest {
             state: "open".into(),
             created_at: created_at.into(),
             merged_at: None,
+            mergeable: None,
+            merge_state: None,
         }
     }
 
@@ -523,6 +529,8 @@ impl PullRequest {
             state: "merged".into(),
             created_at: created_at.into(),
             merged_at: Some(merged_at.into()),
+            mergeable: None,
+            merge_state: None,
         }
     }
 
@@ -2214,6 +2222,8 @@ impl GitHub for FakeGitHub {
             state: "open".into(),
             created_at: String::new(),
             merged_at: None,
+            mergeable: None,
+            merge_state: None,
         };
         self.pr_creates.borrow_mut().push(PrCreateCall {
             repo: repo.into(),
@@ -2494,7 +2504,8 @@ impl GitHub for GhCli {
             "--limit".into(),
             "1000".into(),
             "--json".into(),
-            "number,title,body,headRefOid,state,createdAt,mergedAt,isCrossRepository".into(),
+            "number,title,body,headRefOid,state,createdAt,mergedAt,isCrossRepository,mergeable,mergeStateStatus"
+                .into(),
         ];
         newest_own_pr(&self.gh_json(&args)?)
     }
@@ -3357,6 +3368,8 @@ impl GitHub for GhCli {
             state: "open".into(),
             created_at: String::new(),
             merged_at: None,
+            mergeable: None,
+            merge_state: None,
         })
     }
 
@@ -3480,6 +3493,15 @@ fn nested_string(value: &Value, field: &str, key: &str) -> Option<String> {
 /// ONE object, the reconciliation pass's per-row read (issue #182).
 /// A value that is not that object answers `None` - the host carries no
 /// such row (a removed PR), never a misread state.
+/// gh's `mergeable` word; `UNKNOWN` (still being worked out) is no answer.
+fn mergeable_of(value: &Value) -> Option<bool> {
+    match value.get("mergeable").and_then(Value::as_str) {
+        Some("MERGEABLE") => Some(true),
+        Some("CONFLICTING") => Some(false),
+        _ => None,
+    }
+}
+
 fn parse_pr_view(value: &Value) -> Option<PullRequest> {
     let number = value.get("number")?.as_u64()?;
     Some(PullRequest {
@@ -3504,6 +3526,11 @@ fn parse_pr_view(value: &Value) -> Option<PullRequest> {
             .get("mergedAt")
             .and_then(Value::as_str)
             .map(str::to_string),
+        mergeable: mergeable_of(value),
+        merge_state: value
+            .get("mergeStateStatus")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase),
     })
 }
 
@@ -3558,6 +3585,11 @@ fn parse_pr_object(entry: &Value) -> Result<PullRequest, GhError> {
             .get("mergedAt")
             .and_then(Value::as_str)
             .map(str::to_string),
+        mergeable: mergeable_of(entry),
+        merge_state: entry
+            .get("mergeStateStatus")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase),
     })
 }
 
@@ -4005,6 +4037,26 @@ mod tests {
         );
         assert_eq!(runs[1].conclusion, None);
         assert_eq!(runs[1].completed_at, None);
+    }
+
+    #[test]
+    fn mergeability_is_read_where_the_host_gives_it() -> Result<(), GhError> {
+        let pr = |extra: Value| {
+            let mut one = json!({"number": 1, "headRefOid": "a", "state": "OPEN",
+                "createdAt": "2026-12-10T10:00:00Z"});
+            for (key, value) in extra.as_object().into_iter().flatten() {
+                one[key] = value.clone();
+            }
+            parse_pr_object(&one)
+        };
+        let read = pr(json!({"mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}))?;
+        assert_eq!(
+            (read.mergeable, read.merge_state.as_deref()),
+            (Some(false), Some("dirty"))
+        );
+        let read = pr(json!({"mergeable": "UNKNOWN"}))?;
+        assert_eq!((read.mergeable, read.merge_state), (None, None));
+        Ok(())
     }
 
     #[test]

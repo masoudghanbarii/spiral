@@ -2,10 +2,11 @@
 //! conversation" draws them.
 
 use gpui::prelude::*;
-use gpui::{div, px, rgb, SharedString};
+use gpui::{div, rgb, SharedString};
 
 use super::letters::Letters;
 use super::loader;
+use crate::look::px;
 use crate::theme::{
     BORDER, CAPTION_SIZE, CONTROL_LINE, CONTROL_SIZE, FONT_MONO, FONT_UI, GOLD500, HEADING_WEIGHT,
     LABEL_SIZE, RADIUS_CONTROL, RADIUS_MD, SPACE_S2, SURFACE1, SURFACE2, TEXT, TEXT_MUTED,
