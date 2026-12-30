@@ -1479,9 +1479,10 @@ fn spans_name_the_model_that_answered_across_a_fallback() {
         assert_eq!(pair("model_retry"), both[..1]);
         assert_eq!(pair("run_finished"), both[1..]);
         let cards = spiral_core::scorecard::scorecards(&spans);
-        let card = cards.iter().find(|card| card.run == 7).expect("a card");
-        assert_eq!(card.model.as_deref(), Some(want[1]));
-        assert_eq!(card.model_executed.as_deref(), Some(want[1]));
+        let card = cards.iter().find(|card| card.run == 7);
+        assert_eq!(card.and_then(|card| card.model.as_deref()), Some(want[1]));
+        let executed = card.and_then(|card| card.model_executed.as_deref());
+        assert_eq!(executed, Some(want[1]));
     }
 }
 
