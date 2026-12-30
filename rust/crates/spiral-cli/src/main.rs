@@ -155,6 +155,15 @@ fn serve_cmd(flags: &[String]) {
     let port = options.port;
     let observability = options.observability.clone();
     let home = serve::resolve_home(&options).to_path_buf();
+    // One dashboard per data folder (issue #5304), held until the process
+    // ends: a second one would take work the first one already has.
+    let _owner = match spiral_store::owner_lock::claim(&home, "serve") {
+        Ok(owner) => owner,
+        Err(why) => {
+            eprintln!("spiral serve: {why}");
+            std::process::exit(1);
+        }
+    };
     // The trace store's initialization (issue #3913): pending schema
     // migrations run once, before the dashboard's first read. Fail-open:
     // the reads tolerate legacy shapes (the serde defaults), so a store

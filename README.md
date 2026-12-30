@@ -67,6 +67,11 @@ spiral serve --port 8321
 # open http://127.0.0.1:8321
 ```
 
+One data folder takes one `spiral serve`, one `spiral run` and one
+`spiral intake`. A second of the same kind stops with a message that names
+the process holding the folder; when that process ends, however it ends, the
+next start takes over. Other commands are not affected.
+
 Flags: `--port 8321`, `--bind 127.0.0.1` (loopback only - any other value
 refuses with exit 2), `--ledger <path>`, `--logs-dir <dir>`,
 `--daemon-log <path>`, `--daemon-dir <dir>`. Every flag has an env
