@@ -8639,7 +8639,9 @@ mod tests {
     /// A Terminal with `count` finished commands, each with `rows` lines.
     fn ran(shell: &mut Shell, count: usize, rows: usize) {
         for n in 1..=count {
-            let turn = shell.blocks.start(&format!("cmd{n}"), None, 0).unwrap();
+            let turn = shell.blocks.start(&format!("cmd{n}"), None, 0);
+            assert!(turn.is_some());
+            let turn = turn.unwrap_or_default();
             let lines: Vec<String> = (1..=rows).map(|row| format!("out{n}-{row}")).collect();
             shell.blocks.hear(turn, &lines, 0);
             shell.blocks.end(turn, Ok(()), 0);
@@ -8917,7 +8919,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        panic!("it did not finish");
+        assert!(done(cx), "it did not finish");
     }
 
     #[gpui::test]
@@ -8927,7 +8929,10 @@ mod tests {
         assert!(std::fs::write(dir.join("new.txt"), "one\n").is_ok());
         click(cx, "tipped-branch-chip");
         shell.read_with(cx, |shell, _| {
-            let picker = shell.picker.as_ref().expect("the chip opens it");
+            assert!(shell.picker.is_some(), "the chip opens it");
+            let Some(picker) = shell.picker.as_ref() else {
+                return;
+            };
             assert_eq!(picker.rows.len(), 2);
             let said = picker.said.as_deref().unwrap_or_default();
             assert!(said.contains("1 uncommitted file"), "{said}");
@@ -8962,7 +8967,10 @@ mod tests {
         let (shell, cx) = session_window(cx, &dir);
         open(&shell, cx, Menu::Branch);
         shell.read_with(cx, |shell, _| {
-            let picker = shell.picker.as_ref().expect("it opens");
+            assert!(shell.picker.is_some(), "it opens");
+            let Some(picker) = shell.picker.as_ref() else {
+                return;
+            };
             assert!(picker.rows.is_empty());
             let said = picker.said.as_deref().unwrap_or_default();
             assert!(said.starts_with("Git cannot read this folder"), "{said}");
@@ -8979,16 +8987,24 @@ mod tests {
         // ⇧⌘M opens the list; it changes nothing by itself.
         cx.simulate_keystrokes("cmd-shift-m");
         shell.read_with(cx, |shell, _| {
-            let picker = shell.picker.as_ref().expect("it opens");
+            assert!(shell.picker.is_some(), "it opens");
+            let Some(picker) = shell.picker.as_ref() else {
+                return;
+            };
             assert_eq!(picker.menu, Menu::Agent);
             assert_eq!(picker.rows[0].label.as_ref(), "Spiral Agent");
             assert_eq!(shell.talk.agent(), None);
         });
         let at = shell.read_with(cx, |shell, _| {
-            let rows = &shell.picker.as_ref().expect("open").rows;
+            assert!(shell.picker.is_some(), "open");
+            let Some(picker) = shell.picker.as_ref() else {
+                return Default::default();
+            };
+            let rows = &picker.rows;
             rows.iter().position(|row| row.label.as_ref() == "helper")
         });
-        for _ in 0..at.expect("the person's own agent is listed") {
+        assert!(at.is_some(), "the person's own agent is listed");
+        for _ in 0..at.unwrap_or_default() {
             cx.simulate_keystrokes("down");
         }
         cx.simulate_keystrokes("enter");
@@ -8998,7 +9014,11 @@ mod tests {
 
         click(cx, "tipped-folder-chip");
         shell.read_with(cx, |shell, _| {
-            let rows = &shell.picker.as_ref().expect("it opens").rows;
+            assert!(shell.picker.is_some(), "it opens");
+            let Some(picker) = shell.picker.as_ref() else {
+                return;
+            };
+            let rows = &picker.rows;
             let labels: Vec<_> = rows.iter().map(|row| row.label.as_ref()).collect();
             assert_eq!(labels, ["o/a", "o/b", "Add a folder…"]);
         });
@@ -9096,7 +9116,10 @@ mod tests {
         let (shell, cx) = session_window(cx, &dir);
         let said = |shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext| {
             shell.read_with(cx, |shell, _| {
-                let picker = shell.picker.as_ref().expect("open");
+                assert!(shell.picker.is_some(), "open");
+                let Some(picker) = shell.picker.as_ref() else {
+                    return Default::default();
+                };
                 picker.said.as_deref().unwrap_or_default().to_string()
             })
         };
@@ -9118,7 +9141,11 @@ mod tests {
         });
         open(&shell, cx, Menu::Folder);
         shell.read_with(cx, |shell, _| {
-            let rows = &shell.picker.as_ref().expect("open").rows;
+            assert!(shell.picker.is_some(), "open");
+            let Some(picker) = shell.picker.as_ref() else {
+                return;
+            };
+            let rows = &picker.rows;
             assert!(rows[0].act.is_err(), "a folder that is gone is refused");
         });
         cx.simulate_keystrokes("escape");
@@ -9191,7 +9218,9 @@ mod tests {
                 "tip: Uncommitted changes: show or hide them",
             ),
         ] {
-            let at = cx.debug_bounds(part).expect(part).center();
+            let found = cx.debug_bounds(part);
+            assert!(found.is_some(), "{part}");
+            let at = found.map(|bounds| bounds.center()).unwrap_or_default();
             cx.simulate_mouse_move(at, None, Modifiers::default());
             cx.executor()
                 .advance_clock(std::time::Duration::from_secs(1));
