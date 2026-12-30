@@ -53,6 +53,8 @@ pub enum ShellAction {
     /// Type into a search field.
     Edit(Field),
     ToggleAgent(String),
+    /// Show or hide the archived work items (issue #5180).
+    ToggleArchived,
     /// Open the name of the Inspector's item, or of the picked step.
     StartRename,
     /// Keep the name that is typed.
@@ -1527,6 +1529,9 @@ pub struct WorkItems<'a> {
     /// The agent whose items alone show. No frame draws a chip for it, but
     /// without one the list would not say why it is short.
     pub agent: Option<&'a str>,
+    /// Shows or hides the archived items (issue #5180); `None` while there
+    /// are none.
+    pub archived: Option<SharedString>,
     /// Stands in place of the rows while there are none.
     pub blank: Blank,
     pub hints: Hints,
@@ -1604,6 +1609,17 @@ pub fn work_items_panel(
                                 ShellAction::ToggleAgent(agent.to_string()),
                                 Feel::Fitted(RADIUS_CONTROL),
                                 mono_chip(format!("{agent} ✕").into()),
+                            )
+                        }))
+                        .children(view.archived.map(|words| {
+                            acts(
+                                "archived",
+                                on,
+                                ShellAction::ToggleArchived,
+                                Feel::Fitted(RADIUS_CONTROL),
+                                div()
+                                    .debug_selector(|| "archived".into())
+                                    .child(mono_chip(words)),
                             )
                         }))
                         .child(acts(
@@ -1844,6 +1860,8 @@ pub struct InspectorActions {
     pub stop: Option<(SharedString, DeskAction)>,
     /// The title's rename (issue #5316).
     pub rename: Rename,
+    /// Archives the item, or restores it (issue #5180).
+    pub archive: Option<(SharedString, DeskAction)>,
 }
 
 /// The badge of the live run's worktree (issue #5299); `None` when no
@@ -1914,6 +1932,7 @@ pub fn inspector(
         diff,
         stop,
         rename,
+        archive,
     } = actions;
     let (glyph, label, color) = state_parts(view.state, view.usage_limit);
     let item = &view.item;
@@ -2191,6 +2210,25 @@ pub fn inspector(
                     press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
                         on_stop(event, window, cx)
                     })
+                }))
+                .children(archive.map(|(label, on_archive)| {
+                    let base = div()
+                        .flex_shrink_0()
+                        .px(px(14.0))
+                        .py(px(7.0))
+                        .rounded(px(RADIUS_MD))
+                        .font_family(FONT_UI)
+                        .text_size(px(LABEL_SIZE))
+                        .line_height(px(15.0))
+                        .border_1()
+                        .border_color(rgb(BORDER_STRONG))
+                        .text_color(rgb(TEXT))
+                        .child(label)
+                        .id("desk-archive")
+                        .debug_selector(|| "desk-archive".into());
+                    press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
+                        on_archive(event, window, cx)
+                    })
                 })),
         )
 }
@@ -2357,6 +2395,7 @@ impl Render for ThreeZonePreview {
                             &detail.item
                         }),
                         agent: None,
+                        archived: None,
                         stage: "All stages",
                         sort: "stage",
                         blank: Blank::default(),
