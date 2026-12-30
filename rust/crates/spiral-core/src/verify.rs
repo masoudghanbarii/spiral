@@ -136,14 +136,11 @@ fn heading_text(line: &str) -> String {
 }
 
 /// Is this line a task-list item, and what does it say? Returns
-/// `(checked, text)` for `- [x] item` / `* [ ] item` shapes (the `x` in
-/// either case), or `None` for anything else.
+/// `(checked, text)` for `[x]` / `[ ]` (the `x` in either case) after any
+/// Markdown list marker (`-`, `*`, `+`, `1.`, `1)`), or `None` for
+/// anything else.
 fn task_item(line: &str) -> Option<(bool, &str)> {
-    let trimmed = line.trim_start();
-    let body = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))?;
-    let body = body.strip_prefix('[')?;
+    let body = after_list_marker(line.trim_start())?.strip_prefix('[')?;
     let (mark, rest) = body.split_once(']')?;
     let checked = match mark {
         " " => false,
@@ -151,6 +148,17 @@ fn task_item(line: &str) -> Option<(bool, &str)> {
         _ => return None,
     };
     Some((checked, rest.trim()))
+}
+
+/// What follows a list marker and its space.
+fn after_list_marker(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(['-', '*', '+']).or_else(|| {
+        let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        (number.len() < line.len())
+            .then(|| number.strip_prefix(['.', ')']))
+            .flatten()
+    })?;
+    rest.strip_prefix([' ', '\t']).map(str::trim_start)
 }
 
 /// Parse an issue body into its acceptance criteria (ADR-0001 D6.2): the
@@ -274,66 +282,117 @@ pub fn render_verifier_prompt(
     filled(&slot)
 }
 
-/// Extract the first complete JSON object from `text`, tolerating prose
-/// and code fences around it: the candidate regions are scanned in text
-/// order, and the first one that is valid JSON wins (a brace inside a
-/// prose sentence must not eat the real verdict after it). When no
-/// candidate is valid JSON, the first complete candidate is returned so
-/// the caller can name "invalid JSON"; `None` only when the text holds
-/// no balanced object at all.
-fn first_json_object(text: &str) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut first_balanced: Option<&str> = None;
-    for (start, &byte) in bytes.iter().enumerate() {
-        if byte != b'{' {
+/// The byte offset of the brace closing the object opened at `start`,
+/// honouring strings and escapes inside.
+fn object_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (end, &byte) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
             continue;
         }
-        // Scan forward for the matching close brace, honouring strings
-        // and escapes inside.
-        let mut depth = 0usize;
-        let mut in_string = false;
-        let mut escaped = false;
-        for (offset, &byte) in bytes[start..].iter().enumerate() {
-            let end = start + offset;
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    in_string = false;
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(end);
                 }
-                continue;
             }
-            match byte {
-                b'"' => in_string = true,
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let slice = &text[start..=end];
-                        if serde_json::from_str::<Value>(slice).is_ok() {
-                            return Some(slice);
-                        }
-                        first_balanced.get_or_insert(slice);
-                        break;
-                    }
-                }
-                _ => {}
-            }
+            _ => {}
         }
     }
-    first_balanced
+    None
+}
+
+/// The verdict's keys alone: a derived reader refuses a repeated field,
+/// which [`Value`] would settle silently by taking the last one.
+#[derive(Deserialize)]
+struct VerdictKeys {
+    #[serde(rename = "results")]
+    _results: Option<Vec<ResultKeys>>,
+}
+
+#[derive(Deserialize)]
+struct ResultKeys {
+    #[serde(rename = "index")]
+    _index: Option<Value>,
+    #[serde(rename = "pass")]
+    _pass: Option<Value>,
+    #[serde(rename = "evidence")]
+    _evidence: Option<Value>,
+}
+
+/// The one verdict in `text`, tolerating prose and code fences around it: a
+/// brace inside a prose sentence must not eat the real verdict after it.
+/// With no object carrying `results`, the first valid object is returned so
+/// the caller can name what it lacks. `Err` says why there is no single
+/// answer: two verdicts that differ (an echoed example before the real
+/// one), a repeated key, a verdict that does not parse, or no object.
+fn verdict_object(text: &str) -> Result<Value, &'static str> {
+    const INVALID: &str = "invalid JSON in the output";
+    let mut verdict: Option<Value> = None;
+    let mut other: Option<Value> = None;
+    let (mut invalid, mut unreadable) = (false, false);
+    let mut next = 0;
+    for (start, _) in text.match_indices('{') {
+        if start < next {
+            continue;
+        }
+        let end = object_end(text.as_bytes(), start);
+        let slice = &text[start..=end.unwrap_or(text.len() - 1)];
+        let parsed = end.and_then(|end| {
+            let value = serde_json::from_str::<Value>(slice).ok()?;
+            Some((end, value))
+        });
+        let Some((end, value)) = parsed else {
+            invalid |= end.is_some();
+            // It opens as a verdict and judges something, so it cannot be
+            // passed over as prose.
+            unreadable |=
+                slice[1..].trim_start().starts_with("\"results\"") && slice.contains("\"pass\"");
+            continue;
+        };
+        next = end + 1;
+        if value.get("results").is_none() {
+            other.get_or_insert(value);
+            continue;
+        }
+        if serde_json::from_str::<VerdictKeys>(slice)
+            .is_err_and(|error| error.to_string().starts_with("duplicate field"))
+        {
+            return Err("duplicate key in the verdict");
+        }
+        if verdict.as_ref().is_some_and(|first| *first != value) {
+            return Err("more than one verdict in the output");
+        }
+        verdict = Some(value);
+    }
+    match verdict.or(other) {
+        _ if unreadable => Err(INVALID),
+        Some(value) => Ok(value),
+        None if invalid => Err(INVALID),
+        None => Err("no JSON object in the output"),
+    }
 }
 
 /// Parse an issue body into its acceptance-criteria verdict (ADR-0001
 /// D6.3). `agent_output` may carry the JSON verdict object (the shape
 /// `{"results": [{"index": 1, "pass": true, "evidence": "…"}]}`) inside
-/// prose or a fenced code block; [`first_json_object`] digs it out. With
+/// prose or a fenced code block; [`verdict_object`] digs it out. With
 /// an empty `criteria` list there is nothing to check: `Skipped`. An
-/// unreadable output - no JSON object, invalid JSON, a missing or
-/// duplicated index, an index outside `criteria` - is `Error`, with the
-/// problem named in the note. A criterion left without a result is named in
+/// unreadable output - no JSON object, invalid JSON, two differing
+/// verdicts, a repeated key, a missing or duplicated index, an index
+/// outside `criteria` - is `Error`, with the problem named in the note. A criterion left without a result is named in
 /// the note too: any answered failure still gives `Fail`, otherwise it is
 /// `Error`. With every criterion answered, all passing gives `Pass`,
 /// anything else `Fail`.
@@ -361,19 +420,9 @@ pub fn parse_verdict(
             "no acceptance criteria".into(),
         );
     }
-    let Some(json) = first_json_object(agent_output) else {
-        return common(
-            Overall::Error,
-            Vec::new(),
-            "no JSON object in the output".into(),
-        );
-    };
-    let Ok(value) = serde_json::from_str::<Value>(json) else {
-        return common(
-            Overall::Error,
-            Vec::new(),
-            "invalid JSON in the output".into(),
-        );
+    let value = match verdict_object(agent_output) {
+        Ok(value) => value,
+        Err(problem) => return common(Overall::Error, Vec::new(), problem.into()),
     };
     let Some(values) = value
         .get("results")
@@ -520,15 +569,29 @@ pub fn verdict_from_span(span: &Span) -> Option<Verdict> {
         .get("overall")
         .and_then(Value::as_str)
         .and_then(Overall::from_name)?;
-    let results = attrs
+    let results: Vec<CriterionResult> = attrs
         .get("results")
         .and_then(|value| serde_json::from_value(value.clone()).ok())
         .unwrap_or_default();
-    let note = attrs
+    let mut note: String = attrs
         .get("note")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .into();
+    // A pass stored before every criterion had to be answered (issue
+    // #4949) is no pass.
+    let partial = overall == Overall::Pass
+        && criteria_from_span(span).iter().any(|criterion| {
+            !results
+                .iter()
+                .any(|result| result.index == criterion.index && result.pass)
+        });
+    let overall = if partial {
+        note = "the stored pass does not cover every criterion".into();
+        Overall::Error
+    } else {
+        overall
+    };
     Some(Verdict {
         item: span.item.clone()?,
         pr: attrs.get("pr").and_then(attr_u64),

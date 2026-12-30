@@ -8,7 +8,7 @@ use spiral_core::span::{span_id, ItemRef, Stage};
 use spiral_core::verify::{
     criteria_from_span, feedback_comment, park_comment, parse_criteria, parse_verdict,
     render_verifier_prompt, unavailable_park_comment, verdict_from_span, verdict_span, Criterion,
-    Overall, VERIFIER_PROMPT_MAX_CHARS,
+    CriterionResult, Overall, VERIFIER_PROMPT_MAX_CHARS,
 };
 
 const ITEM: &str = "masoudghanbarii/spiral#25";
@@ -577,4 +577,62 @@ fn the_verifier_prompt_max_chars_is_the_stock_budget() {
     // The shipped budget stays where the issue set it; a change here is
     // a factory-visible change, not an accident.
     assert_eq!(VERIFIER_PROMPT_MAX_CHARS, 60_000);
+}
+
+/// Issue #4949: a checkbox is a criterion whatever list marker carries it.
+#[test]
+fn every_list_marker_carries_a_criterion() {
+    let criteria =
+        parse_criteria("## Acceptance criteria\n- [ ] a\n+ [ ] b\n1. [ ] c\n12) [x] d\n*  [ ] e\n");
+    let texts: Vec<&str> = criteria.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["a", "b", "c", "d", "e"]);
+}
+
+/// Issue #4949: output that can be read two ways is no verdict.
+#[test]
+fn ambiguous_output_is_an_error() {
+    let read = |answer: &str| {
+        let criteria = &sample_criteria()[..1];
+        let verdict = parse_verdict(answer, criteria, &item(), None, SHA, MODEL);
+        (verdict.overall, verdict.note)
+    };
+    let pass = r#"{"results": [{"index": 1, "pass": true}]}"#;
+    let fail = r#"{"results": [{"index": 1, "pass": false}]}"#;
+    let ambiguous = [
+        format!("Shape: {pass}\nVerdict: {fail}"),
+        r#"{"results": [{"index": 1, "pass": false, "pass": true}]}"#.to_string(),
+        r#"{"results": [{"index": 1, "pass": false}], "results": []}"#.to_string(),
+        format!("Shape: {pass}\n{{\"results\": [{{\"index\": 1, \"pass\": false}},]}}"),
+        format!("Shape: {pass}\n{{\"results\": [{{\"index\": 1, \"pass\": false}}"),
+    ];
+    for answer in ambiguous {
+        let (overall, note) = read(&answer);
+        assert_eq!(overall, Overall::Error, "{answer}: {note}");
+    }
+    // The same verdict twice says one thing, and prose braces say nothing.
+    assert_eq!(read(&format!("{pass}\nAgain: {pass}")).0, Overall::Pass);
+    assert_eq!(
+        read(&format!("I read {{the diff}}. {pass}")).0,
+        Overall::Pass
+    );
+    let shape = r#"{"results": [...]}"#;
+    let prose = format!("The shape is {shape}. {pass}");
+    assert_eq!(read(&prose).0, Overall::Pass);
+}
+
+/// Issue #4949: a pass already stored over part of its criteria reads back
+/// as an error.
+#[test]
+fn a_stored_partial_pass_reads_as_error() {
+    let criteria = sample_criteria();
+    let mut verdict = parse_verdict("", &[], &item(), None, SHA, MODEL);
+    verdict.overall = Overall::Pass;
+    verdict.results = vec![CriterionResult {
+        index: 1,
+        pass: true,
+        evidence: String::new(),
+    }];
+    let span = verdict_span(&verdict, &criteria, 0, "2026-12-30T00:00:00Z", "v");
+    let read = verdict_from_span(&span).map(|verdict| verdict.overall);
+    assert_eq!(read, Some(Overall::Error));
 }
