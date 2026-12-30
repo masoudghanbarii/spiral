@@ -53,7 +53,9 @@ pub enum GhError {
         /// The enforced limit, in seconds.
         seconds: u64,
     },
-    /// `gh` exited non-zero; `stderr` carries its (trimmed) message.
+    /// An unclassified failure: `gh` did not succeed and no narrower
+    /// variant names the cause (a non-zero exit, a lost exit status, or an
+    /// answer this adapter refuses). `stderr` carries the trimmed message.
     Failed { stderr: String },
     /// `gh` produced JSON this parser could not use as the expected shape.
     Json(String),
@@ -63,6 +65,8 @@ impl fmt::Display for GhError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GhError::Spawn(detail) => write!(f, "could not start gh: {detail}"),
+            // A sub-second limit truncates to zero, which is no number to report.
+            GhError::TimedOut { seconds: 0 } => write!(f, "gh call killed at its time limit"),
             GhError::TimedOut { seconds } => {
                 write!(f, "gh call killed after the {seconds}s limit")
             }
@@ -3896,6 +3900,12 @@ fn parse_pr_reviews(value: &Value) -> Vec<spiral_core::review_history::ReviewSub
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_zero_limit_is_never_printed() {
+        let shown = GhError::TimedOut { seconds: 0 }.to_string();
+        assert_eq!(shown, "gh call killed at its time limit");
+    }
 
     #[test]
     fn gh_timeout_is_thirty_seconds() {
