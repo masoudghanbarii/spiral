@@ -1,7 +1,7 @@
 //! spiral_core::connectors - what Spiral can connect to, and what is
 //! connected (issue #3997).
 //!
-//!   - `catalog.txt`: every connector by name. A name alone promises nothing.
+//!   - `catalog.txt`: the connectors the page offers, by group.
 //!   - `manifests/*.toml`: the connectors that exist. A manifest names the
 //!     scopes a person grants, in plain words, and the blocks it adds to the
 //!     factory line: the canvas's palette, the checks and the published

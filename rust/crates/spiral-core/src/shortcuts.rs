@@ -486,6 +486,18 @@ static SECTIONS: [Section; 7] = [
                 "Move the current session in the Projects sidebar.",
             ),
             fixed(
+                &["cmd-o"],
+                MAIN,
+                "Files palette",
+                "Find a file of the project and show it in Finder.",
+            ),
+            fixed(
+                &["ctrl-g"],
+                MAIN,
+                "Go to line",
+                "Go to a line of the factory file.",
+            ),
+            fixed(
                 &["cmd-w"],
                 EVERYWHERE,
                 "Close window",

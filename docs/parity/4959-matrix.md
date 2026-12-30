@@ -16,13 +16,13 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 
 | Section | Rows | By status |
 |---|---|---|
-| A. Kite: Main window (20 of 20) | 20 | 8 missing, 12 unverified |
+| A. Kite: Main window (20 of 20) | 20 | 7 removed, 13 unverified |
 | A. Kite: Menus (10 of 10) | 10 | 10 unverified |
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
-| B. Menu items | 107 | 26 missing, 15 removed, 66 unverified |
-| C. Settings items | 291 | 8 blocked, 8 fake, 11 missing, 151 removed, 113 unverified |
-| D. Main window controls | 100 | 2 blocked, 1 fake, 3 missing, 1 removed, 93 unverified |
-| **Total** | **558** | 10 blocked, 9 fake, 48 missing, 177 removed, 314 unverified |
+| B. Menu items | 107 | 37 removed, 70 unverified |
+| C. Settings items | 291 | 8 blocked, 159 removed, 124 unverified |
+| D. Main window controls | 100 | 2 blocked, 2 missing, 2 removed, 94 unverified |
+| **Total** | **558** | 10 blocked, 2 missing, 215 removed, 331 unverified |
 
 ## Slices and acceptance scripts
 
@@ -61,16 +61,16 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | K8 | Branding: logo and app icon `95ddfcb8` | Matches the frame at the frame size | app icon, kit/loader | none | ---- | unverified | S0 |
 | K9 | Factory blueprint `34203465` | Matches the frame at the frame size | screens/factory.rs | none | ---- | unverified | S1 |
 | K10 | Factory YAML `0b3cfd01` | Matches the frame at the frame size | screens/factory_yaml.rs | none | ---- | unverified | S1 |
-| K11 | Loop 1: Agent loop `022de5cb` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K12 | Loop 2: Verification loop `40b5ff6a` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K13 | Loop 3: Event loop `2e47228f` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K14 | Loop 4: Hill climbing loop `43308797` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K15 | Spiral hierarchy `2d7e39b4` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
-| K16 | Factory overview `f3132956` | Matches the frame at the frame size | none | none | ---- | missing | S4 |
+| K11 | Loop 1: Agent loop `022de5cb` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K12 | Loop 2: Verification loop `40b5ff6a` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K13 | Loop 3: Event loop `2e47228f` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K14 | Loop 4: Hill climbing loop `43308797` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
+| K15 | Spiral hierarchy `2d7e39b4` | Matches the frame at the frame size | none | none | ---- | removed | S4: explanatory diagram of how Factory, Spirals and the project nest, not an app screen; K16 is the screen |
+| K16 | Factory overview `f3132956` | Matches the frame at the frame size | screens/factory_overview.rs | spiral-exec, spiral-gpui | TKEE | unverified | S4: one card, since a project has one line; no search, proposal chip or New Spiral; no click-through |
 | K17 | Dashboard analytics `173368d7` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: real figures only; bars instead of the line and scatter charts, repository chips, no eval score, no click-through |
 | K18 | Dashboard: date filter open `0fe79851` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: presets, month, marked days, Apply; no click-through |
-| K19 | Ship Spiral: merged hill climb sample `f11b3003` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
-| K20 | Port inspector specimen `2af6a1e4` | Matches the frame at the frame size | none | none | ---- | missing | S1 |
+| K19 | Ship Spiral: merged hill climb sample `f11b3003` | Matches the frame at the frame size | none | none | ---- | removed | S1: a marked sample of a merged line, not an app screen; the factory canvas (K9) draws the project's own line |
+| K20 | Port inspector specimen `2af6a1e4` | Matches the frame at the frame size | none | none | ---- | removed | S1: component specimen with sample data, not an app screen; a card's settings on the canvas are the inspector |
 
 ## A. Kite: Menus (10 of 10)
 
@@ -128,7 +128,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 |---|---|---|---|---|---|---|---|
 | MI1 | AI > New Agent Pane (⌃Space) | Does "New Agent Pane" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI2 | AI > Attach Selection as Agent Context (⌃⇧Space) | Puts the selected Terminal blocks (last 40 lines each) on the prompt | menus::Command; prompt | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
-| MI3 | AI > Open AI Command Suggestions (⌃`) | Does "Open AI Command Suggestions" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI3 | AI > Open AI Command Suggestions (⌃`) | Does "Open AI Command Suggestions" | not in the native menu | none | ---- | removed | no command-suggestion feature; ⌘P and the agent prompt are what exists |
 | MI4 | AI > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI5 | AI > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI6 | Blocks > Clear Blocks (⌘K) | Does "Clear Blocks" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -144,8 +144,8 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI16 | Blocks > Copy Command and Output (⌘C) | Does "Copy Command and Output" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI17 | Blocks > Copy Command (⇧⌘C) | Does "Copy Command" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI18 | Blocks > Copy Command Output (⌥⇧⌘C) | Does "Copy Command Output" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI19 | Blocks > Show In-band Command Blocks | Does "Show In-band Command Blocks" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI20 | Blocks > Show Warpified SSH Blocks | Does "Show Warpified SSH Blocks" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI19 | Blocks > Show In-band Command Blocks | Does "Show In-band Command Blocks" | not in the native menu | none | ---- | removed | the Terminal has no in-band command blocks to show or hide |
+| MI20 | Blocks > Show Warpified SSH Blocks | Does "Show Warpified SSH Blocks" | not in the native menu | none | ---- | removed | the Terminal has no warpified SSH blocks to show or hide |
 | MI21 | Drive > New Personal Workflow | Does "New Personal Workflow" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI22 | Drive > New Personal Notebook | Does "New Personal Notebook" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI23 | Drive > New Personal Prompt | Does "New Personal Prompt" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
@@ -168,15 +168,15 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI40 | Edit > Paste (⌘V) | Does "Paste" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI41 | Edit > Select All (⌘A) | Does "Select All" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI42 | Edit > Clear Command Editor (⌃C) | Does "Clear Command Editor" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI43 | Edit > Add Selection for Next Occurrence (⌃G) | Does "Add Selection for Next Occurrence" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI44 | Edit > Add Cursor Above (⌃⇧↑) | Does "Add Cursor Above" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI45 | Edit > Add Cursor Below (⌃⇧↓) | Does "Add Cursor Below" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI43 | Edit > Add Selection for Next Occurrence (⌃G) | Does "Add Selection for Next Occurrence" | not in the native menu | none | ---- | removed | editors keep one caret; several selections need a new editor model |
+| MI44 | Edit > Add Cursor Above (⌃⇧↑) | Does "Add Cursor Above" | not in the native menu | none | ---- | removed | editors keep one caret; several carets need a new editor model |
+| MI45 | Edit > Add Cursor Below (⌃⇧↓) | Does "Add Cursor Below" | not in the native menu | none | ---- | removed | editors keep one caret; several carets need a new editor model |
 | MI46 | Edit > Find in Terminal (⌘F) | Does "Find in Terminal" | the menu and ⌘F open the find line over every block; the Terminal session | viewing.rs | ---- | unverified | S0: click through |
-| MI47 | Edit > Go to Line (⌃G) | Does "Go to Line" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI47 | Edit > Go to Line (⌃G) | Asks for a line number of the factory file and puts the caret there (⌃G) | caret (this run); a toast when no file is open | go_to_line_puts_the_caret_on_the_line | ---- | unverified | S0: click through |
 | MI48 | Edit > Focus Terminal Input (⌘L) | Does "Focus Terminal Input" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI49 | Edit > Synchronize Inputs (›) | Does "Synchronize Inputs" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI50 | Edit > ✓ Use Spiral's Prompt | Does "Use Spiral's Prompt" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI51 | Edit > ✓ Copy on Select within the Terminal | Does "Copy on Select within the Terminal" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI49 | Edit > Synchronize Inputs (›) | Does "Synchronize Inputs" | not in the native menu | none | ---- | removed | no split panes, so there are no inputs to keep in step |
+| MI50 | Edit > ✓ Use Spiral's Prompt | Does "Use Spiral's Prompt" | not in the native menu | none | ---- | removed | commands run without an interactive shell, so there is no shell prompt to swap in |
+| MI51 | Edit > ✓ Copy on Select within the Terminal | Does "Copy on Select within the Terminal" | not in the native menu | none | ---- | removed | Terminal output cannot be selected as text, only as whole blocks |
 | MI52 | Spiral > About Spiral | Does "About Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI53 | Spiral > Invite People… | Does "Invite People…" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI54 | Spiral > ⚙ Settings… (›) | Does "Settings…" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -186,38 +186,38 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI58 | Spiral > Hide Spiral (⌘H) | Does "Hide Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI59 | Spiral > Hide Others (⌥⌘H) | Does "Hide Others" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI60 | Spiral > Show All | Does "Show All" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI61 | Spiral > Set Spiral as Default Terminal | Does "Set Spiral as Default Terminal" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI61 | Spiral > Set Spiral as Default Terminal | Does "Set Spiral as Default Terminal" | not in the native menu | none | ---- | removed | the app opens no scripts or shell links, so it cannot be the default terminal |
 | MI62 | Spiral > Log out | Does "Log out" | not shown in the native menu | none | ---- | removed | B3: no server, left out |
 | MI63 | Spiral > Quit Spiral (⌘Q) | Does "Quit Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI64 | Tab > Rename the Current Tab | Names the current conversation or Terminal from the palette line | session title, lost on restart like the session | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
-| MI65 | Tab > Split Pane Right (⌘D) | Does "Split Pane Right" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI66 | Tab > Split Pane Left | Does "Split Pane Left" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI67 | Tab > Split Pane Down (⇧⌘D) | Does "Split Pane Down" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI68 | Tab > Split Pane Up | Does "Split Pane Up" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI65 | Tab > Split Pane Right (⌘D) | Does "Split Pane Right" | not in the native menu | none | ---- | removed | the app has no split panes; building them is its own feature |
+| MI66 | Tab > Split Pane Left | Does "Split Pane Left" | not in the native menu | none | ---- | removed | the app has no split panes; building them is its own feature |
+| MI67 | Tab > Split Pane Down (⇧⌘D) | Does "Split Pane Down" | not in the native menu | none | ---- | removed | the app has no split panes; building them is its own feature |
+| MI68 | Tab > Split Pane Up | Does "Split Pane Up" | not in the native menu | none | ---- | removed | the app has no split panes; building them is its own feature |
 | MI69 | Tab > Move Tab Up (⌃⇧←) | Does "Move Tab Up" | the menu and ⌃⇧← move the current session up in the sidebar; the window (sessions do not outlive the app) | tabs.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI70 | Tab > Move Tab Down (⌃⇧→) | Does "Move Tab Down" | the menu and ⌃⇧→ move the current session down in the sidebar; the window | tabs.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI71 | Tab > Switch to Next Tab (⌃→) | Does "Switch to Next Tab" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI72 | Tab > Switch to Previous Tab (⌃←) | Does "Switch to Previous Tab" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI73 | Tab > Activate Next Pane (⌘]) | Does "Activate Next Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI74 | Tab > Activate Previous Pane (⌘[) | Does "Activate Previous Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI75 | Tab > Toggle Maximize Active Pane (⇧⌘↵) | Does "Toggle Maximize Active Pane" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI73 | Tab > Activate Next Pane (⌘]) | Does "Activate Next Pane" | not in the native menu | none | ---- | removed | the app has no split panes to move between or maximize |
+| MI74 | Tab > Activate Previous Pane (⌘[) | Does "Activate Previous Pane" | not in the native menu | none | ---- | removed | the app has no split panes to move between or maximize |
+| MI75 | Tab > Toggle Maximize Active Pane (⇧⌘↵) | Does "Toggle Maximize Active Pane" | not in the native menu | none | ---- | removed | the app has no split panes to move between or maximize |
 | MI76 | Tab > Close the Current Tab | Discards the current tab, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI77 | Tab > Close Other Tabs | Discards the project's other tabs, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI78 | Tab > Close Tabs Below | Discards the tabs listed below the current one, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI79 | View > Open Left Panel (⌘\\) | Does "Open Left Panel" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI80 | View > Command Palette (⌘P) | Does "Command Palette" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI81 | View > Navigation Palette (⇧⌘P) | Lists every project's sessions and goes to the one picked | none | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
-| MI82 | View > Launch Configuration Palette (⌃⌘L) | Does "Launch Configuration Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI83 | View > Toggle Files Palette (⌘O) | Does "Toggle Files Palette" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI84 | View > Left Panel: Project Explorer (⌃1) | Does "Left Panel: Project Explorer" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI82 | View > Launch Configuration Palette (⌃⌘L) | Does "Launch Configuration Palette" | not in the native menu | none | ---- | removed | Spiral has no launch configurations |
+| MI83 | View > Toggle Files Palette (⌘O) | Lists the project folder's files by name (⌘O); a pick shows it in Finder | read off the UI thread; nothing kept | the_files_palette_lists_the_projects_files | ---- | unverified | S0: click through |
+| MI84 | View > Left Panel: Project Explorer (⌃1) | Opens the projects sidebar with the keys in its search (menu and palette; ⌃1 stays the first project tab) | left panel, this run | the_project_explorer_opens_the_sidebar_on_its_search | ---- | unverified | S0: click through |
 | MI85 | View > Left Panel: Agent Conversations (⌃2) | Does "Left Panel: Agent Conversations" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI86 | View > Left Panel: Global Search (⌃3) | Does "Left Panel: Global Search" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI87 | View > Show History (▲) | Lists the commands run and puts the picked one on the line | command history (this run) | the_history_puts_a_command_back_on_the_line | ---- | unverified | S0 |
 | MI88 | View > Command Search (⌃R) | Does "Command Search" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI89 | View > Workflows (⌃⇧R) | Does "Workflows" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI90 | View > ✓ Toggle Mouse Reporting | Does "Toggle Mouse Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI91 | View > ✓ Toggle Scroll Reporting | Does "Toggle Scroll Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
-| MI92 | View > ✓ Toggle Focus Reporting | Does "Toggle Focus Reporting" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI89 | View > Workflows (⌃⇧R) | Does "Workflows" | not in the native menu | none | ---- | removed | Spiral keeps no saved workflows |
+| MI90 | View > ✓ Toggle Mouse Reporting | Does "Toggle Mouse Reporting" | not in the native menu | none | ---- | removed | no terminal emulator: nothing reports mouse events |
+| MI91 | View > ✓ Toggle Scroll Reporting | Does "Toggle Scroll Reporting" | not in the native menu | none | ---- | removed | no terminal emulator: nothing reports scroll events |
+| MI92 | View > ✓ Toggle Focus Reporting | Does "Toggle Focus Reporting" | not in the native menu | none | ---- | removed | no terminal emulator: nothing reports focus events |
 | MI93 | View > Compact Mode | Does "Compact Mode" | the menu turns compact blocks on and off; settings.json compact_mode | look.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI94 | View > Zoom In (⌘=) | Does "Zoom In" | the menu and ⌘= enlarge the app, or the canvas on the factory screen; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
 | MI95 | View > Zoom Out (⌘-) | Does "Zoom Out" | the menu and ⌘- shrink the app, or the canvas; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
@@ -228,7 +228,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI100 | Window > Center (⌃C) | Does "Center" | in the native menu | none | ---- | unverified | S0: provided by macOS |
 | MI101 | Window > Move & Resize (›) | Does "Move & Resize" | in the native menu | none | ---- | unverified | S0: provided by macOS |
 | MI102 | Window > Full Screen Tile (›) | Does "Full Screen Tile" | in the native menu | none | ---- | unverified | S0: provided by macOS |
-| MI103 | Window > Move to Built-in Retina Display | Does "Move to Built-in Retina Display" | not shown in the native menu | none | ---- | missing | S0: wire, or record as removed |
+| MI103 | Window > Move to Built-in Retina Display | Does "Move to Built-in Retina Display" | added by macOS to the Window menu when a second display is attached | none | ---- | unverified | S0: provided by macOS |
 | MI104 | Window > Enter Full Screen (F) | Does "Enter Full Screen" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI105 | Window > Bring All to Front | Does "Bring All to Front" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI106 | Window > Remove Window from Set | Does "Remove Window from Set" | in the native menu | none | ---- | unverified | S0: provided by macOS |
@@ -424,24 +424,24 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI195 | third-party-cli-agents > Toggle: submit rich input with ctrl enter | Switches "submit rich input with ctrl enter" and the app obeys it after restart | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
 | SI196 | third-party-cli-agents > Input: command (supports regex) | Takes text for "command (supports regex)", validates and keeps it | not drawn | gen_settings --check | ---- | removed | S3: no coding agent runs inside the Terminal, so there is no toolbar or rich input; the tab is gone |
 | SI197 | Connectors > GitHub: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI198 | Connectors > GitHub: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI198 | Connectors > GitHub: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI199 | Connectors > GitHub Actions: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI200 | Connectors > GitHub Actions: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI200 | Connectors > GitHub Actions: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI201 | Connectors > GitHub Issues: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI202 | Connectors > GitHub Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI202 | Connectors > GitHub Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI203 | Connectors > GitLab: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI204 | Connectors > GitLab: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI204 | Connectors > GitLab: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI205 | Connectors > GitLab CI: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI206 | Connectors > GitLab CI: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI206 | Connectors > GitLab CI: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI207 | Connectors > GitLab Issues: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI208 | Connectors > GitLab Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI208 | Connectors > GitLab Issues: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI209 | Connectors > Linear: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI210 | Connectors > Linear: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
+| SI210 | Connectors > Linear: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
 | SI211 | Connectors > Slack: sign in | Browser sign-in, session kept in the keychain | keychain reference in connections.json | spiral-exec connect | ---- | blocked | S5, B1 |
-| SI212 | Connectors > Slack: token or PAT | Paste in the app, check, keep in the keychain | keychain reference | none | ---- | missing | S5 (closed PR 4962) |
-| SI213 | Connectors > Jira (OAuth and API token, needs site and email) | Connect from the app | keychain reference | none | ---- | missing | S5 |
-| SI214 | Connectors > REST (token, needs host) | Connect from the app | keychain reference | none | ---- | missing | S5 |
-| SI215 | Connectors > Webhook out (secret, needs host) | Connect from the app | keychain reference | none | ---- | missing | S5 |
+| SI212 | Connectors > Slack: token or PAT | Paste in the app, check, keep in the keychain | keychain; connections.json | spiral-gpui settings_window.rs a_token_is_pasted_hidden_checked_kept_and_taken_away | -KEE | unverified | S5: by test, not clicked through |
+| SI213 | Connectors > Jira (OAuth and API token, needs site and email) | Connect from the app | keychain; connections.json | spiral-gpui settings_window.rs a_host_and_an_email_stand_beside_the_token | -KEE | unverified | S5: API token by test, not clicked through; Jira OAuth waits on B5 |
+| SI214 | Connectors > REST (token, needs host) | Connect from the app | keychain; connections.json | spiral-gpui settings_window.rs a_host_and_an_email_stand_beside_the_token | -KEE | unverified | S5: by test, not clicked through; kept unchecked, the service has no check |
+| SI215 | Connectors > Webhook out (secret, needs host) | Connect from the app | keychain; connections.json | spiral-gpui settings_window.rs a_host_and_an_email_stand_beside_the_token | -KEE | unverified | S5: by test, not clicked through; kept unchecked, the service has no check |
 | SI216 | Connectors > Local Git: allow | Allow and revoke on this computer | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI217 | Connectors > Local tests: allow | Allow and revoke on this computer | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI218 | Connectors > Shell: allow | Allow and revoke on this computer | connections.json | spiral-exec connect | ---- | unverified | S5 |
@@ -510,14 +510,14 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | SI286 | Connectors > MCP: scopes | Lists its scopes; only those are asked and used | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI288 | Connectors > MCP: disconnect | Removes the grant | connections.json | spiral-exec connect | ---- | unverified | S5 |
 | SI289 | Connectors > MCP: reconnect and reach | Connects again, for the projects chosen | connections.json | spiral-exec connect | ---- | unverified | S5 |
-| SI290 | Connectors > catalog TICKETING & ISSUES: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI291 | Connectors > catalog SOURCE CONTROL: 7 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI292 | Connectors > catalog CHAT & NOTIFICATIONS: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI293 | Connectors > catalog CI/CD: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI294 | Connectors > catalog CLOUD & DEPLOY: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI295 | Connectors > catalog MODELS & AGENTS: 25 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI296 | Connectors > catalog DOCS & KNOWLEDGE: 10 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
-| SI297 | Connectors > catalog MORE GROUPS: 76 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | none | ---- | fake | S5: remove until built |
+| SI290 | Connectors > catalog TICKETING & ISSUES: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI291 | Connectors > catalog SOURCE CONTROL: 7 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI292 | Connectors > catalog CHAT & NOTIFICATIONS: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI293 | Connectors > catalog CI/CD: 11 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI294 | Connectors > catalog CLOUD & DEPLOY: 15 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI295 | Connectors > catalog MODELS & AGENTS: 25 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI296 | Connectors > catalog DOCS & KNOWLEDGE: 10 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
+| SI297 | Connectors > catalog MORE GROUPS: 76 listed without a manifest | Removed from the page, or built; #3994 tracks each | none | spiral-core the_page_offers_only_what_can_be_connected | ---- | removed | S5: not offered until built (#3994) |
 | SI298 | Connectors > MCP Servers page + Add, server card + | Adds a server | + Add opens ~/.spiral/mcp.toml; the sample server cards are removed | listed.rs what_is_listed_is_what_the_files_say | ---- | unverified | S3: click through the editor opening |
 | SI299 | Settings > appearance-tabs: 4 removable chips | Removes the entry and keeps it | not drawn | gen_settings --check | ---- | removed | S3: there is no header toolbar layout to edit |
 | SI300 | Settings > spiral-agent-attribution: 8 removable chips | Removes the entry and keeps it | not drawn | gen_settings --check | ---- | removed | S3: there is no prompt chip layout to edit; the frame's chips were samples |
@@ -557,7 +557,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | TK-- | unverified | S2 |
 | W24 | Conversation > close notice | Dismisses it | memory | none | ---- | unverified | S2 |
 | W25 | Conversation > Latest updates, View changelog | Shows real release notes or is absent | browser | none | ---- | unverified | S2 |
-| W26 | Conversation > Out of credits, Buy, Add credits | Real balance or absent | none | none | ---- | fake | S2: remove |
+| W26 | Conversation > Out of credits, Buy, Add credits | Real balance or absent | the app never shows it (top_up is always empty); only the Kite frame preview draws it | none | ---- | removed | Spiral sells no credits |
 | W27 | Prompt bar > agent button | Opens a picker of agents (⇧⌘M, palette) | ~/.spiral/session_screen.json, per project | spiral-gpui | TKE- | unverified | S2: by test, not clicked through |
 | W28 | Prompt bar > thinking chip | Picks the effort | memory | spiral-gpui | ---- | unverified | S2 |
 | W29 | Prompt bar > folder chip | Picks a project's folder, or adds one | ~/.spiral/session_screen.json | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
@@ -622,7 +622,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W91 | Hill climb > human approval, proposal reasoning shown at approval | Approve or reject with the analysis visible | approvals | none | ---- | missing | S4 |
 | W92 | Hill climb > boundary policy: may change, never change | Enforced, editable | governance.rs | none | ---- | unverified | S4 |
 | W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | versions | none | ---- | missing | S4 |
-| W94 | Hill climb > rollback | Returns to the earlier version | versions | none | ---- | missing | S4 |
+| W94 | Hill climb > rollback | Returns to the earlier version | commits of spiral.factory.yaml | spiral-exec, spiral-gpui | TKEE | unverified | S4: Factory overview, Restore puts that version on the canvas; Save blueprint writes it |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
 | W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
 | W97 | Factory > pan with space, and zoom | Moves the view | memory, per project | spiral-gpui | -K-- | unverified | S1 |

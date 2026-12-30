@@ -3,12 +3,13 @@
 
 use gpui::prelude::*;
 use gpui::{div, rgb, InteractiveText, StyledText, UnderlineStyle};
-use spiral_core::connectors::sheet::{Does, Sheet, Words};
+use spiral_core::connectors::sheet::{Does, Field, Sheet, Words};
 
 use super::connectors::Act;
 use crate::kit::press::Feel;
+use crate::kit::text_box;
 use crate::look::px;
-use crate::shell::{acts, OnAction, ShellAction};
+use crate::shell::{acts, OnAction, SearchText, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_SIZE, FONT_DISPLAY, GOLD400, HEADING_WEIGHT,
     LABEL_SIZE, ON_GOLD, RADIUS_LG, RADIUS_MD, SPACE_S2, SPACE_S3, SUCCESS, SURFACE1, SURFACE2,
@@ -24,7 +25,11 @@ fn action(does: Does) -> ShellAction {
 }
 
 /// A click outside closes it.
-pub(super) fn connect_sheet(sheet: &Sheet, on: &OnAction) -> impl IntoElement {
+pub(super) fn connect_sheet(
+    sheet: &Sheet,
+    written: &[SearchText; 3],
+    on: &OnAction,
+) -> impl IntoElement {
     let close = on.clone();
     let line = |size: f32, height: f32, color| {
         div()
@@ -62,6 +67,27 @@ pub(super) fn connect_sheet(sheet: &Sheet, on: &OnAction) -> impl IntoElement {
                     )
                     .child(line(CAPTION_SIZE, 14.0, TEXT_MUTED).child(scope.about.clone())),
             )
+    });
+    let fields = sheet.fields().into_iter().map(|field: Field| {
+        let at = field.at();
+        let tip = match field {
+            Field::Key => "Write or paste it; Enter connects",
+            _ => "Tab goes to the next field",
+        };
+        super::listed::hint(
+            ("connect-sheet-tip", at),
+            tip,
+            acts(
+                ("connect-sheet-field", at),
+                on,
+                ShellAction::Connectors(Act::Type(field)),
+                Feel::Field,
+                text_box("".into()).child(
+                    line(LABEL_SIZE, 16.0, TEXT)
+                        .child(written[at].element(sheet.asks(field), true)),
+                ),
+            ),
+        )
     });
     let (foot, wrong) = sheet.foot();
     let buttons = sheet.buttons();
@@ -135,6 +161,7 @@ pub(super) fn connect_sheet(sheet: &Sheet, on: &OnAction) -> impl IntoElement {
                     )
                     .child(line(LABEL_SIZE, 18.0, TEXT_SOFT).child(paragraph(sheet.words(), on)))
                     .children(scopes)
+                    .children(fields)
                     .child(
                         line(CAPTION_SIZE, 16.0, if wrong { WARNING } else { TEXT_MUTED })
                             .child(foot),

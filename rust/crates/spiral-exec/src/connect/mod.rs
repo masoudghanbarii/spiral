@@ -376,6 +376,16 @@ impl Connector {
 
     /// Connect with a key the person made.
     pub fn with_key(&self, wish: &Wish, key: &str) -> Result<Connection, String> {
+        self.with_key_unless(wish, key, &|| false)
+    }
+
+    /// [`Self::with_key`], keeping nothing once `stopped` says so.
+    pub fn with_key_unless(
+        &self,
+        wish: &Wish,
+        key: &str,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Connection, String> {
         let (one, auth) = known(&wish.id)?;
         if auth.flow == Flow::Local {
             return Err(format!("{} needs no key.", one.name));
@@ -392,7 +402,7 @@ impl Connector {
             key: key.into(),
             refresh: None,
         };
-        self.keep(wish, host, key, None, true, &|| false)
+        self.keep(wish, host, key, None, true, stopped)
     }
 
     fn key_in(&self, auth: &Auth, answer: &Value, id: &str) -> Result<(Key, Option<u64>), String> {

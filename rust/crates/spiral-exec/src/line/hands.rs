@@ -146,6 +146,15 @@ impl Hands for Real {
     }
 }
 
+/// What a look for merge conflicts found.
+enum Look {
+    Clear,
+    /// What to say of one. The next agent to write code reads it.
+    Conflicts(String),
+    /// Why nobody looked.
+    Unread(String),
+}
+
 /// One step's work, with the hands that do it.
 pub struct Desk<'a> {
     pub(super) hands: &'a Real,
@@ -705,29 +714,91 @@ impl Desk<'_> {
         let begun = Instant::now();
         let mut wait = 10;
         loop {
-            match self.settled(&code, &commit)? {
+            let stands = self.settled(&code, &commit)?;
+            // Read on every look, the first too: a branch that conflicts
+            // may get no check at all.
+            let (conflict, unread) = match self.conflict(&code, &commit)? {
+                Look::Clear => (None, None),
+                Look::Conflicts(why) => (Some(why), None),
+                Look::Unread(why) => (None, Some(why)),
+            };
+            if let (Some(why), false) = (&conflict, matches!(stands, Checks::Red(_))) {
+                return Err(Trouble::for_good(why.clone()));
+            }
+            // What a failure says of the conflicts, or of not looking.
+            let also = |why: String| match conflict.as_ref().or(unread.as_ref()) {
+                Some(more) => Trouble::for_good(format!("{why} {more}")),
+                None => Trouble::for_good(why),
+            };
+            match stands {
                 Checks::Green => {
                     let mut out = self.outcome(&self.work.about.code);
                     out.values.insert("checked".into(), commit);
+                    if let Some(unread) = unread {
+                        out.values.insert("conflicts".into(), unread);
+                    }
                     out.facts.insert("tests-green".into(), true);
                     return Ok(out);
                 }
                 Checks::Red(names) => {
                     let why = format!("These checks failed: {}.", names.join(", "));
-                    return Err(Trouble::for_good(why));
+                    return Err(also(why));
                 }
                 Checks::None if begun.elapsed() > self.long(NO_CHECKS) => {
                     let why = format!("No check ran for {commit}. Without one nothing is green.");
-                    return Err(Trouble::for_good(why));
+                    return Err(also(why));
                 }
                 _ if begun.elapsed() > self.long(CHECKS) => {
-                    return Err(Trouble::for_good("The checks did not end in 3 hours."));
+                    return Err(also("The checks did not end in 3 hours.".into()));
                 }
                 _ => {}
             }
             self.pause(wait)?;
             wait = (wait * 3 / 2).min(60);
         }
+    }
+
+    /// Whether the run's pull request conflicts at `commit`.
+    fn conflict(&self, code: &Code, commit: &str) -> Result<Look, Trouble> {
+        let (connector, scope) = code.scope(For::Pull);
+        match self.may(connector, scope) {
+            Err(Trouble::Blocked(lacks)) => {
+                let lacks = lacks.join(", ");
+                return Ok(Look::Unread(format!(
+                    "Merge conflicts were not looked for: {lacks}."
+                )));
+            }
+            other => other?,
+        }
+        let tree = self.tree()?;
+        let read = code.pull(For::Pull, &tree.branch).and_then(|pull| {
+            let Some(pull) = pull.filter(|one| one.open && one.head == commit) else {
+                return Ok(None);
+            };
+            let base = code.conflict(&pull)?;
+            Ok(base.map(|base| (pull.url, base)))
+        });
+        // What cannot be read is no conflict: the checks still decide, and
+        // the host refuses a merge that conflicts.
+        let (url, base) = match read {
+            Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+            Ok(Some(found)) => found,
+            _ => return Ok(Look::Clear),
+        };
+        // The agent merges what is here, and the run's base is as old as the
+        // run. Without the newest one, the branch's name is all there is.
+        let newest = code.fetch(&tree).ok();
+        let newest = newest.filter(|commit| tree.found_newest(commit).is_ok());
+        if (self.work.stop)() {
+            return Err(Trouble::Stopped);
+        }
+        let merge = match newest {
+            Some(newest) => format!("Merge {newest} (the newest {base})"),
+            None => format!("Merge `{base}`"),
+        };
+        Ok(Look::Conflicts(format!(
+            "The pull request {url} conflicts with `{base}`. {merge} into the branch and resolve the conflicts."
+        )))
     }
 
     pub(super) fn long(&self, time: Duration) -> Duration {

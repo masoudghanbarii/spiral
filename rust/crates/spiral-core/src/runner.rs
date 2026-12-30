@@ -1202,6 +1202,10 @@ pub fn checkpoint_span(
     let mut attrs = Map::new();
     attrs.insert("token".into(), json!(token));
     attrs.insert("question".into(), json!(request.question));
+    attrs.insert(
+        "provenance".into(),
+        json!(crate::notifications::AGENT_QUESTION),
+    );
     attrs.insert("position".into(), json!(request.position));
     if let Some(worktree) = worktree {
         attrs.insert("worktree".into(), json!(worktree));

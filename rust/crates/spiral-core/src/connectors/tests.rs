@@ -46,23 +46,28 @@ fn a_secret_has_no_place_in_a_manifest() {
 }
 
 #[test]
-fn the_page_opens_on_the_first_rows_and_tells_the_rest() {
+fn the_page_offers_only_what_can_be_connected() {
+    let offered = catalog().iter().flat_map(|group| &group.entries);
+    for entry in offered {
+        let auth = entry.manifest().and_then(|manifest| manifest.auth());
+        assert!(auth.is_some(), "{} cannot be connected", entry.name);
+    }
+    assert_eq!(counts(), (manifests().len(), manifests().len()));
     let page = sections(&connected(), Filter::All, "", &Folds::new());
-    assert_eq!(page.len(), 8);
+    assert_eq!(page.len(), 5);
     assert_eq!(page[0].rows.len(), 4);
-    assert_eq!(page[0].hint, "15 more in group");
+    assert_eq!(page[0].hint, "");
     assert_eq!(page[0].rows[1].state, State::Expired);
     assert_eq!(page[0].rows[1].scope, "Shared · token expired");
     assert_eq!(page[1].rows[0].scope, "Shared · repos read · PR write");
-    assert_eq!(page[1].rows[2].state, State::Planned);
-    assert_eq!(page[3].hint, "GitHub Actions ✓ · GitLab CI · Jenkins");
+    assert_eq!(page[3].hint, "GitHub Actions ✓ · GitLab CI · Local tests");
     assert!(page[3].rows.is_empty());
     let total: usize = page.iter().map(|section| section.count).sum();
     assert_eq!((total, 17), counts());
     assert_eq!(standing(&connected()), (2, 1));
     let folds = Folds::from([("CI/CD", Fold::Open), ("SOURCE CONTROL", Fold::Closed)]);
     let page = sections(&connected(), Filter::All, "", &folds);
-    assert_eq!((page[1].rows.len(), page[3].rows.len()), (0, 14));
+    assert_eq!((page[1].rows.len(), page[3].rows.len()), (0, 3));
 }
 
 #[test]
@@ -74,9 +79,9 @@ fn a_search_opens_what_it_finds() {
     };
     assert_eq!(find(Filter::Connected, ""), ["GitHub", "GitHub Actions"]);
     assert_eq!(find(Filter::Attention, ""), ["Linear"]);
-    assert_eq!(find(Filter::All, " kUBER "), ["Kubernetes"]);
-    assert_eq!(find(Filter::All, "microsoft teams"), ["Teams"]);
-    assert_eq!(find(Filter::All, "docs & know").len(), 10);
+    assert_eq!(find(Filter::All, " tMUX "), ["Shell"]);
+    assert_eq!(find(Filter::All, "atlassian"), ["Jira"]);
+    assert_eq!(find(Filter::All, "source cont").len(), 3);
     assert!(find(Filter::Connected, "jira").is_empty());
 }
 
