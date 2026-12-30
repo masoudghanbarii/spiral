@@ -112,8 +112,13 @@ pub fn switch(dir: &Path, name: &str) -> Result<(), String> {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&done.stderr);
-    let first = said.lines().map(str::trim).find(|line| !line.is_empty());
-    Err(first.unwrap_or("git did not switch").to_string())
+    // Git names the files in the lines under its first.
+    let lines = said.lines().map(str::trim).filter(|line| !line.is_empty());
+    let why = lines.take(4).collect::<Vec<_>>().join(" ");
+    Err(match why.is_empty() {
+        true => "git did not switch".into(),
+        false => why,
+    })
 }
 
 /// The file in Spiral's home.
@@ -203,7 +208,7 @@ mod tests {
         run(&["commit", "-qm", "env"])?;
         run(&["switch", "-q", "work"])?;
         std::fs::write(dir.join(".env"), "mine\n")?;
-        assert!(switch(&dir, "other").is_err());
+        assert!(switch(&dir, "other").is_err_and(|why| why.contains(".env")));
         assert_eq!(std::fs::read_to_string(dir.join(".env"))?, "mine\n");
 
         run(&["switch", "-q", "--detach"])?;
