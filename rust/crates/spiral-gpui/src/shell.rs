@@ -19,8 +19,8 @@ use spiral_core::state::{ItemState, RunChild};
 
 use crate::kit::press::{press, Feel};
 use crate::kit::{
-    block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip, BlockCard,
-    BlockLine, ButtonKind, Tip,
+    badge, block_card, compact_button, line_of, loader, logo, menu_item, menu_panel, mono_chip,
+    BlockCard, BlockLine, ButtonKind, Tip,
 };
 use crate::layout::{Panel, FRAME_WIDTH};
 use crate::menus;
@@ -1529,6 +1529,12 @@ pub struct InspectorActions {
     pub rename: Rename,
 }
 
+/// The badge of the live run's worktree (issue #5299); `None` when no
+/// worktree was read.
+fn ownership(branch: Option<&Result<BranchStatus, String>>) -> Option<&'static str> {
+    branch.map(|read| read.as_ref().map_or("unknown", BranchStatus::ownership))
+}
+
 /// The core's Details rows with what was last read of the item's change
 /// (issue #3787) put in their places. `branch` is the live read of the run's
 /// worktree; without one, only a pull request's branch is shown, as such.
@@ -1761,6 +1767,7 @@ pub fn inspector(
                 .child("Details"),
         )
         .children(details.into_iter().map(|(name, value)| {
+            let owner = ownership(branch).filter(|_| name == "Branch");
             div()
                 .flex()
                 .flex_row()
@@ -1772,7 +1779,13 @@ pub fn inspector(
                 .text_size(px(LABEL_SIZE))
                 .line_height(px(16.0))
                 .child(div().text_color(rgb(TEXT_MUTED)).child(name))
-                .child(div().font_family(FONT_MONO).child(value))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .children(owner.map(|owner| badge(owner.into())))
+                        .child(div().font_family(FONT_MONO).child(value)),
+                )
         }))
         .child(
             div()
@@ -2470,6 +2483,11 @@ mod tests {
         let filled = super::inspector_details(&view, Some(&change), None);
         // A worktree's branch comes from the live read alone.
         assert_eq!(filled[0], ("Branch", "-".to_string()));
+        assert_eq!(super::ownership(None), None);
+        let held = Ok(BranchStatus::RebaseInProgress(Some("fix".into())));
+        assert_eq!(super::ownership(Some(&held)), Some("reserved"));
+        let bad = Err("bad config".to_string());
+        assert_eq!(super::ownership(Some(&bad)), Some("unknown"));
         let detached = Ok(BranchStatus::Detached);
         let live = super::inspector_details(&view, Some(&change), Some(&detached));
         assert_eq!(live[0], ("Branch", "unknown (detached HEAD)".to_string()));
