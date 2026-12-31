@@ -187,7 +187,33 @@ pub fn changes_panel(
             )
             .into_any_element(),
         ),
-        Changes::Failed(why) => (SharedString::default(), said(why.clone())),
+        Changes::Failed(why) => {
+            let retry = acts(
+                "retry-changes",
+                on,
+                ShellAction::Session(Act::RetryChanges),
+                Feel::Fitted(RADIUS_CONTROL),
+                compact_button("Retry".into(), ButtonKind::Secondary, 12.0, 4.0),
+            );
+            let body = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .child(
+                    div()
+                        .p(px(SPACE_S4))
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(why.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .px(px(SPACE_S4))
+                        .child(div().debug_selector(|| "retry-changes".into()).child(retry)),
+                )
+                .into_any_element();
+            (SharedString::default(), body)
+        }
         Changes::Read { view, hidden } => {
             let body = if view.cards.is_empty() {
                 said("No changes since the last commit.".into())

@@ -5332,6 +5332,11 @@ impl Shell {
                 self.read_changes(cx);
             }
             Act::CloseChanges => self.close_changes(),
+            Act::RetryChanges => {
+                // Forgotten first, so the panel says it is reading.
+                self.changes = None;
+                self.read_changes(cx);
+            }
             Act::PickFolder(project) => {
                 if self.enter(&project, true, cx) {
                     self.read_changes(cx);
@@ -10519,6 +10524,28 @@ mod tests {
         settle(cx, |cx| {
             shell.read_with(cx, |shell, _| {
                 matches!(shell.changes, Some((_, Changes::Failed(_))))
+            })
+        });
+        cx.run_until_parked();
+        // Still no repository: Retry reads again and says why again.
+        click(cx, "retry-changes");
+        settle(cx, |cx| {
+            shell.read_with(cx, |shell, _| {
+                matches!(shell.changes, Some((_, Changes::Failed(_))))
+            })
+        });
+        // Once the folder reads, Retry is all it takes.
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["init", "-q"])
+            .status();
+        assert!(init.is_ok_and(|status| status.success()));
+        cx.run_until_parked();
+        click(cx, "retry-changes");
+        settle(cx, |cx| {
+            shell.read_with(cx, |shell, _| {
+                matches!(shell.changes, Some((_, Changes::Read { .. })))
             })
         });
         let _ = std::fs::remove_dir_all(dir);

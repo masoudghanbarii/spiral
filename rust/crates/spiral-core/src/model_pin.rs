@@ -8,7 +8,7 @@
 //!
 //! Pure: data in, data out (ADR-0001 D2).
 
-use crate::span::{span_id, ItemRef, Span, Stage};
+use crate::span::{span_id, ts_key, ItemRef, Span, Stage};
 use crate::state::ItemState;
 use serde_json::{json, Map, Value};
 
@@ -40,6 +40,24 @@ pub fn chain_for(chain: &[String], spans: &[Span]) -> Vec<String> {
         chain[..=at].rotate_right(1);
     }
     chain
+}
+
+/// The chain a run resumed from a pause walks (issue #5037): the entry the
+/// paused run was bound to, alone, so a changed default never takes it
+/// over. A switch of the item made since the pause is the operator's new
+/// choice and walks `chain` as [`chain_for`] orders it. `None` when the
+/// bound entry is no longer in `chain`: nothing may stand in for it.
+pub fn resume_chain(
+    chain: &[String],
+    spans: &[Span],
+    bound: &str,
+    paused_at: &str,
+) -> Option<Vec<String>> {
+    if newest(spans).is_some_and(|span| ts_key(&span.ts) > ts_key(paused_at)) {
+        return Some(chain_for(chain, spans));
+    }
+    let bound = chain.iter().find(|entry| *entry == bound)?;
+    Some(vec![bound.clone()])
 }
 
 /// Whether an item in `state` may be switched: only an idle or waiting
