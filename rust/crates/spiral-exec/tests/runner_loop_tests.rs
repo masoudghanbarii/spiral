@@ -1312,6 +1312,8 @@ struct TuneRecordingHarness {
     fail_once: Vec<String>,
     /// One record per build call, in call order.
     calls: RefCell<Vec<TuneCall>>,
+    /// The model each call's transcript names, in call order.
+    answers: Vec<Option<&'static str>>,
 }
 
 impl TuneRecordingHarness {
@@ -1366,7 +1368,14 @@ impl AgentRunner for TuneRecordingHarness {
 
     fn model_turns(&self, session: &str, since_ms: u64) -> Result<Vec<Turn>, String> {
         assert_eq!(session, "ses_tuned");
+        let call = self.calls.borrow().len().saturating_sub(1);
         Ok(vec![Turn {
+            model: self
+                .answers
+                .get(call)
+                .copied()
+                .flatten()
+                .map(str::to_string),
             usage: TokenBuckets {
                 output: 40,
                 ..TokenBuckets::default()
@@ -1384,6 +1393,7 @@ fn a_runs_scorecard_reads_what_the_transcript_reported() {
     let agent = TuneRecordingHarness {
         fail_once: vec!["test/alpha".into()],
         calls: RefCell::default(),
+        answers: Vec::new(),
     };
     let store = store("throughput");
     let mut now = clock(&[
@@ -1411,6 +1421,69 @@ fn a_runs_scorecard_reads_what_the_transcript_reported() {
     let throughput = cards[0].throughput.expect("the run reported turns");
     assert_eq!(throughput.usage.output, 80);
     assert!(throughput.tokens_per_second.is_some());
+}
+
+#[test]
+fn spans_name_the_model_that_answered_across_a_fallback() {
+    let gh = FakeGitHub::new();
+    // The first attempt is answered by another model than asked for;
+    // the second transcript names the fallback's own answer.
+    for (answers, want) in [
+        (
+            vec![Some("p/routed"), Some("p/other")],
+            ["p/routed", "p/other"],
+        ),
+        // No model in the response: the requested name stands.
+        (vec![None, None], ["test/alpha", "test/beta"]),
+    ] {
+        let agent = TuneRecordingHarness {
+            fail_once: vec!["test/alpha".into()],
+            calls: RefCell::default(),
+            answers,
+        };
+        let store = store(&format!("answered-{}", want[1].replace('/', "-")));
+        let mut now = clock(&[
+            1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0, 1005.0, 1006.0,
+        ]);
+        run_one(
+            &gh,
+            &agent,
+            &store,
+            &config(&["test/alpha", "test/beta"]),
+            None,
+            None,
+            &job(998.0),
+            7,
+            None,
+            &mut now,
+        );
+
+        let mut spans = store.read_item(&item()).spans;
+        spans.extend(store.read_fleet("1970-01-01").spans);
+        let pair = |kind: &str| -> Vec<(String, String)> {
+            let attr = |span: &spiral_core::span::Span, key: &str| {
+                let value = span.attrs.get(key).and_then(|v| v.as_str());
+                value.unwrap_or_default().to_string()
+            };
+            let of_kind = spans.iter().filter(|span| span.kind == kind);
+            of_kind
+                .map(|span| (attr(span, "model"), attr(span, "requested_model")))
+                .collect()
+        };
+        let both = [
+            (want[0].to_string(), "test/alpha".to_string()),
+            (want[1].to_string(), "test/beta".to_string()),
+        ];
+        assert_eq!(pair("agent_exit"), both);
+        assert_eq!(pair("model_turns"), both);
+        assert_eq!(pair("model_retry"), both[..1]);
+        assert_eq!(pair("run_finished"), both[1..]);
+        let cards = spiral_core::scorecard::scorecards(&spans);
+        let card = cards.iter().find(|card| card.run == 7);
+        assert_eq!(card.and_then(|card| card.model.as_deref()), Some(want[1]));
+        let executed = card.and_then(|card| card.model_executed.as_deref());
+        assert_eq!(executed, Some(want[1]));
+    }
 }
 
 #[test]
@@ -1597,6 +1670,7 @@ fn the_resolved_tuning_survives_a_switch_of_harnesses() {
     let second = TuneRecordingHarness {
         fail_once: vec!["test/alpha".to_string()],
         calls: RefCell::new(Vec::new()),
+        answers: Vec::new(),
     };
     let second_store = store("tuning-harness-two");
     let mut now_second = clock(&[

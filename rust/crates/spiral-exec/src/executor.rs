@@ -166,6 +166,7 @@ pub fn execute(
         prober,
         template,
         models,
+        run.verifier_models.as_deref(),
         store,
         now,
         factory_version,
@@ -278,6 +279,7 @@ fn perform(
     prober: &dyn Prober,
     template: &str,
     models: &[String],
+    pinned: Option<&[String]>,
     store: &TraceStore,
     now: &str,
     factory_version: &str,
@@ -333,6 +335,7 @@ fn perform(
             agent,
             template,
             models,
+            pinned,
             store,
             now,
             factory_version,
@@ -849,6 +852,7 @@ fn run_verifier(
     agent: &dyn AgentRunner,
     template: &str,
     models: &[String],
+    pinned: Option<&[String]>,
     store: &TraceStore,
     now: &str,
     factory_version: &str,
@@ -930,11 +934,15 @@ fn run_verifier(
         VERIFIER_PROMPT_MAX_CHARS,
     );
 
-    // The model chain, first model first, one fallback after it. The
+    // The pinned verifier models in order (issue #4971), else the
+    // chain's first model and one fallback after it. The
     // first usable verdict ends the chain: only an `error` verdict, like
     // an outright runner failure, hands over to the next model - and
     // then only its final answer's verdict lands.
-    let chain: Vec<&String> = models.iter().take(2).collect();
+    let (chain, source): (Vec<&String>, &str) = match pinned {
+        Some(pinned) => (pinned.iter().collect(), "verify"),
+        None => (models.iter().take(2).collect(), "chain"),
+    };
     for (n, model) in chain.iter().enumerate() {
         let last = n + 1 == chain.len();
         let answer = match agent.complete(&prompt, model, VERIFIER_TIMEOUT_SECS) {
@@ -979,6 +987,10 @@ fn run_verifier(
             for (key, value) in assessment.attrs() {
                 span.attrs.insert(key, value);
             }
+            // Where the model came from and its place there (issue
+            // #4971).
+            span.attrs.insert("model_source".into(), source.into());
+            span.attrs.insert("model_position".into(), n.into());
             span
         });
         return match verdict.overall {

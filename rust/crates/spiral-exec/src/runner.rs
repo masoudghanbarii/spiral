@@ -40,12 +40,13 @@ use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload};
 use spiral_core::runner::{
-    agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
-    checkpoint_span, credential_divergence_warning_span, credential_resolved_span, display_model,
-    empty_run_span, model_chain_span, model_retry_span, model_turns_span, next_model,
-    parse_checkpoint_request, render_builder_prompt, report_comment, run_denied_span,
-    run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span, worktree_name,
-    BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
+    agent_exit_span, attribute_model, checkpoint_cancelled_span, checkpoint_expired_span,
+    checkpoint_resumed_span, checkpoint_span, credential_divergence_warning_span,
+    credential_resolved_span, display_model, empty_run_span, model_chain_span, model_retry_span,
+    model_turns_span, next_model, parse_checkpoint_request, render_builder_prompt, report_comment,
+    run_denied_span, run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span,
+    worktree_name, BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS,
+    STATUS_CHECKPOINT,
 };
 use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
@@ -3050,6 +3051,8 @@ pub fn run_one(
     let mut started: Option<(String, Option<String>)> = None;
     // The newest attempt's last words (issue #5100), for the finish.
     let mut last_reply: Option<String> = None;
+    // The model that answered the successful attempt (issue #4935).
+    let mut started_answered: Option<String> = None;
     let mut started_effort: Option<EffortLevel> = None;
     // The successful attempt's resolved advisor (issue #213), tracked
     // beside the effort for the run's finish span - the dashboard's
@@ -3517,34 +3520,42 @@ pub fn run_one(
         ) {
             append(store, &span);
         }
+        // The attempt's tokens and streaming time (issue #5292), read
+        // first: the turns also name the model that answered (issue
+        // #4935). An unreadable transcript records nothing and fails
+        // nothing.
+        let turns = session.as_deref().map_or_else(Vec::new, |session| {
+            agent
+                .model_turns(session, (attempt_start * 1000.0) as u64)
+                .unwrap_or_else(|why| {
+                    eprintln!("spiral runner: run {run} token counts: {why}");
+                    Vec::new()
+                })
+        });
+        let answered = spiral_core::throughput::answering_model(&turns);
         append(
             store,
-            &agent_exit_span(
-                item,
-                attempts - 1,
-                &display,
-                code,
-                duration_s,
-                session.as_deref(),
-                effort_text,
-                advisor_text,
-                terminating_signal,
-                terminator.as_deref(),
-                &ts,
-                version,
+            &attribute_model(
+                agent_exit_span(
+                    item,
+                    attempts - 1,
+                    &display,
+                    code,
+                    duration_s,
+                    session.as_deref(),
+                    effort_text,
+                    advisor_text,
+                    terminating_signal,
+                    terminator.as_deref(),
+                    &ts,
+                    version,
+                ),
+                answered,
             ),
         );
-        // The attempt's tokens and streaming time (issue #5292). An
-        // unreadable transcript records nothing and fails nothing.
-        if let Some(session) = session.as_deref() {
-            match agent.model_turns(session, (attempt_start * 1000.0) as u64) {
-                Ok(turns) if !turns.is_empty() => append(
-                    store,
-                    &model_turns_span(item, run, attempts - 1, &display, &turns, &ts, version),
-                ),
-                Ok(_) => {}
-                Err(why) => eprintln!("spiral runner: run {run} token counts: {why}"),
-            }
+        if !turns.is_empty() {
+            let span = model_turns_span(item, run, attempts - 1, &display, &turns, &ts, version);
+            append(store, &attribute_model(span, answered));
         }
         // The startup failure's own span (issue #169): an attempt that
         // never started is recorded beside its `agent_exit` (which
@@ -3620,6 +3631,7 @@ pub fn run_one(
         }
 
         if code == 0 {
+            started_answered = answered.map(str::to_string);
             started = Some((model.to_string(), session));
             started_effort = applied;
             started_advisor = advisor_text.map(str::to_string);
@@ -3630,7 +3642,10 @@ pub fn run_one(
         let ts = iso(Some(now())).unwrap_or_default();
         append(
             store,
-            &model_retry_span(item, run, attempts - 1, &display, code, &ts, version),
+            &attribute_model(
+                model_retry_span(item, run, attempts - 1, &display, code, &ts, version),
+                answered,
+            ),
         );
         // The quota probe (issue #158): the failed attempt's own words
         // decide whether a provider quota refusal is walking the chain
@@ -4572,7 +4587,7 @@ pub fn run_one(
     // refusal's record, and the item's fold keeps the park).
     if budget_refused.is_none() {
         {
-            let mut finished = run_finished_for(
+            let finished = run_finished_for(
                 &material.labels,
                 run,
                 &status,
@@ -4584,6 +4599,7 @@ pub fn run_one(
                 &ts,
                 version,
             );
+            let mut finished = attribute_model(finished, started_answered.as_deref());
             if let Some(words) = last_reply.filter(|_| status != "success") {
                 finished.attrs.insert(
                     spiral_core::failure_reason::LAST_REPLY_ATTR.into(),

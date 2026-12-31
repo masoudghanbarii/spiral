@@ -592,6 +592,7 @@ mod tests {
         // order.
         let models = Models {
             paused: Vec::new(),
+            verify: Vec::new(),
             chain: vec![
                 "ollama-cloud/glm-5.3-flash:cloud".to_owned(),
                 "llamacpp/qwen4".to_owned(),
@@ -622,6 +623,7 @@ mod tests {
         let mut models = Models {
             chain: vec!["a/x".into(), "b/y".into(), "c/z".into()],
             paused: vec!["a/x".into()],
+            verify: Vec::new(),
             efforts: BTreeMap::new(),
             effort: None,
             advisor: None,

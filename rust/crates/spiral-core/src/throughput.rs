@@ -29,8 +29,12 @@ fn is_zero(count: &u64) -> bool {
 }
 
 /// One model turn as the transcript reported it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Turn {
+    /// `provider/model` the transcript records for the turn (issue
+    /// #4935); absent when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Its token counts; `output` leaves reasoning out.
     #[serde(flatten)]
     pub usage: TokenBuckets,
@@ -76,6 +80,7 @@ pub fn turns_of(messages: &[Value], since_ms: u64) -> Vec<Turn> {
             let tokens = message.get("tokens")?;
             let count = |at: &str| tokens.pointer(at).and_then(Value::as_u64).unwrap_or(0);
             Some(Turn {
+                model: model_of(&message["model"]),
                 usage: TokenBuckets {
                     input: count("/input"),
                     cached_input: count("/cache/read").saturating_add(count("/cache/write")),
@@ -88,6 +93,19 @@ pub fn turns_of(messages: &[Value], since_ms: u64) -> Vec<Turn> {
             })
         })
         .collect()
+}
+
+fn model_of(model: &Value) -> Option<String> {
+    let id = model["id"].as_str().filter(|id| !id.is_empty())?;
+    Some(match model["providerID"].as_str() {
+        Some(provider) if !provider.is_empty() => format!("{provider}/{id}"),
+        _ => id.to_string(),
+    })
+}
+
+/// The model that answered an attempt: the newest turn that names one.
+pub fn answering_model(turns: &[Turn]) -> Option<&str> {
+    turns.iter().rev().find_map(|turn| turn.model.as_deref())
 }
 
 /// The turns a [`MODEL_TURNS_KIND`] span carries; none when unreadable.
@@ -142,6 +160,7 @@ mod tests {
 
     fn turn(output: u64, reasoning: u64, window: Option<(u64, u64)>) -> Turn {
         Turn {
+            model: None,
             usage: TokenBuckets {
                 output,
                 reasoning,
@@ -188,6 +207,24 @@ mod tests {
         // The tool's time does not enter; the thinking tokens do.
         assert_eq!(total.generation_s, 2.0);
         assert_eq!(total.tokens_per_second, Some(46.5));
+    }
+
+    #[test]
+    fn the_answering_model_is_the_newest_one_named() {
+        let said = |model: Value| {
+            json!({"type": "assistant", "time": {"created": 1}, "model": model,
+                "tokens": {"input": 1, "output": 1}})
+        };
+        let messages = [
+            said(json!({"providerID": "p", "id": "first"})),
+            said(json!({"providerID": "p", "id": "second:cloud", "variant": "high"})),
+            said(Value::Null),
+        ];
+        assert_eq!(
+            answering_model(&turns_of(&messages, 0)),
+            Some("p/second:cloud")
+        );
+        assert_eq!(answering_model(&turns_of(&messages[2..], 0)), None);
     }
 
     #[test]

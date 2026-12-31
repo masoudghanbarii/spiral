@@ -145,6 +145,9 @@ pub struct RunContext {
     /// scoped run denies actions naming an undeclared target before any
     /// effect.
     pub in_scope: Option<BTreeSet<String>>,
+    /// The models the definition pins for the verifier (issue #4971);
+    /// `None` leaves the verifier on the pass's chain.
+    pub verifier_models: Option<Vec<String>>,
     /// Whether the guarded routine verified the full merge-gate
     /// sequence for this dispatch: only then is a
     /// [`ActionClass::Merge`] action performable, and only from the
@@ -164,6 +167,7 @@ impl RunContext {
             closing: false,
             budget_exhausted: false,
             in_scope: None,
+            verifier_models: None,
             gate_open: false,
         }
     }
@@ -176,6 +180,13 @@ impl RunContext {
             in_scope: Some(targets.into_iter().collect()),
             ..RunContext::new(mode)
         }
+    }
+
+    /// The same context with the definition's pinned verifier models
+    /// (issue #4971).
+    pub fn with_verifier_models(mut self, models: Option<Vec<String>>) -> RunContext {
+        self.verifier_models = models;
+        self
     }
 
     /// A cancelled context (issue #207's context pitfall): the same

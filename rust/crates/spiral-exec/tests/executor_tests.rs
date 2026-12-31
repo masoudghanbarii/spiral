@@ -244,6 +244,7 @@ fn factory() -> Factory {
         },
         models: spiral_core::factory::Models {
             paused: Vec::new(),
+            verify: Vec::new(),
             chain: vec!["model/one".into(), "model/two".into()],
             efforts: std::collections::BTreeMap::new(),
             effort: None,
@@ -887,6 +888,41 @@ fn an_error_answer_falls_back_to_the_next_model_once() {
         spans[0].attrs.get("overall").and_then(Value::as_str),
         Some("pass")
     );
+}
+
+#[test]
+fn pinned_verifier_models_replace_the_chain_and_are_stamped() {
+    let mut h = Harness::new("verifier-pinned");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new()
+        .with_answer("judge/one", ERROR_ANSWER)
+        .with_answer("judge/two", ERROR_ANSWER)
+        .with_answer("judge/three", PASS_ANSWER);
+    let pinned = ["judge/one", "judge/two", "judge/three"].map(String::from);
+    let run = RunContext::new(Mode::On).with_verifier_models(Some(pinned.to_vec()));
+
+    assert_eq!(h.exec_ctx(&run_verifier_action(), &run), Outcome::Done);
+    assert_eq!(h.agent.calls(), 3, "the whole pinned list is walked");
+    let spans = verdict_spans(&h.store);
+    let attr = |key: &str| spans.first().and_then(|span| span.attrs.get(key).cloned());
+    assert_eq!(attr("model"), Some(json!("judge/three")));
+    assert_eq!(attr("model_source"), Some(json!("verify")));
+    assert_eq!(attr("model_position"), Some(json!(2)));
+}
+
+#[test]
+fn an_unpinned_verifier_says_its_model_came_from_the_chain() {
+    let mut h = Harness::new("verifier-unpinned");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    assert_eq!(h.exec(&run_verifier_action(), Mode::On), Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    let attr = |key: &str| spans.first().and_then(|span| span.attrs.get(key).cloned());
+    assert_eq!(attr("model_source"), Some(json!("chain")));
+    assert_eq!(attr("model_position"), Some(json!(0)));
 }
 
 #[test]

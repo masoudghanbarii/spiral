@@ -1234,6 +1234,7 @@ fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
     // nothing and is not on the chain, resolved as the defaults say).
     let models = Models {
         paused: Vec::new(),
+        verify: Vec::new(),
         chain: vec!["a/one".into(), "a/two".into()],
         efforts: [("a/one".to_string(), "high".to_string())].into(),
         effort: Some("low".into()),
@@ -1272,6 +1273,7 @@ fn the_resolved_ladder_wins_the_step_fills_the_default_steps_none() {
     // default and no advisor company.
     let bare = Models {
         paused: Vec::new(),
+        verify: Vec::new(),
         chain: vec!["a/one".into()],
         efforts: Default::default(),
         effort: None,
@@ -1914,5 +1916,50 @@ fn a_paused_entry_must_name_a_chain_entry_and_leave_one_to_dispatch() {
             .iter()
             .any(|e| e.contains("models.chain does not dispatch")),
         "{errors:?}"
+    );
+}
+
+#[test]
+fn verifier_models_are_validated_at_load_and_kept_apart_from_the_chain() {
+    let invariants = committed_invariants();
+    let mut factory = committed_factory();
+    let chain = factory.models.chain.clone();
+    assert_eq!(
+        factory.models.pinned_verifiers(),
+        None,
+        "unset pins nothing"
+    );
+
+    // A model the coding chain does not list, on a declared provider,
+    // ahead of a chain entry.
+    factory.models.verify = vec!["llamacpp/judge".into(), chain[0].clone()];
+    assert!(validate(&factory, &invariants).is_ok());
+    assert_eq!(
+        factory.models.pinned_verifiers(),
+        Some(factory.models.verify.clone())
+    );
+    assert_eq!(factory.models.chain, chain);
+
+    let refused = |verify: &[&str], paused: &[&str], says: &str| {
+        let mut bad = committed_factory();
+        bad.models.verify = verify.iter().map(|m| m.to_string()).collect();
+        bad.models.paused = paused.iter().map(|m| m.to_string()).collect();
+        let errors = validate(&bad, &invariants).err().unwrap_or_default();
+        assert!(
+            errors.iter().any(|error| error.contains(says)),
+            "{verify:?}: {errors:?}"
+        );
+    };
+    for unpermitted in ["elsewhere/judge", "judge", ""] {
+        refused(
+            &[unpermitted],
+            &[],
+            &format!("models.verify entry {unpermitted:?} is not permitted here"),
+        );
+    }
+    refused(
+        &["llamacpp/judge"],
+        &["llamacpp/judge"],
+        "every models.verify entry is paused",
     );
 }

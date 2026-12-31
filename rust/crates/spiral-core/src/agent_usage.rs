@@ -5,6 +5,7 @@
 //!
 //! Pure: takes data and returns data (ADR-0001 D2).
 
+use crate::runner::ATTR_REQUESTED_MODEL;
 use crate::scorecard::rfc3339_utc_to_epoch;
 use crate::span::Span;
 use crate::throughput::{turns_of_span, MODEL_TURNS_KIND};
@@ -107,7 +108,10 @@ pub fn report(spans: &[Span], from: f64, until: f64, prices: &Prices) -> Report 
             .as_ref()
             .zip(span.run)
             .and_then(|key| assigned.get(&key));
-        let price = text(span, "model").and_then(|model| prices.get(&model));
+        // A turn whose own model has no price takes the span's, and
+        // then the requested name's (issue #4935).
+        let priced = |key| text(span, key).and_then(|model| prices.get(&model));
+        let fallback = priced("model").or_else(|| priced(ATTR_REQUESTED_MODEL));
         for turn in turns_of_span(span) {
             let at = turn
                 .end_ms
@@ -132,7 +136,8 @@ pub fn report(spans: &[Span], from: f64, until: f64, prices: &Prices) -> Report 
             row.cache_write_tokens = row.cache_write_tokens.saturating_add(written);
             row.output_tokens = row.output_tokens.saturating_add(usage.output);
             row.reasoning_tokens = row.reasoning_tokens.saturating_add(usage.reasoning);
-            match price {
+            let own = turn.model.as_ref().and_then(|model| prices.get(model));
+            match own.or(fallback) {
                 Some(price) => {
                     row.cost += (usage.input as f64 * price.input
                         + read as f64 * price.cache_read
@@ -151,7 +156,7 @@ pub fn report(spans: &[Span], from: f64, until: f64, prices: &Prices) -> Report 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::{model_turns_span, run_started_span};
+    use crate::runner::{attribute_model, model_turns_span, run_started_span};
     use crate::span::ItemRef;
     use crate::throughput::Turn;
     use crate::usage::TokenBuckets;
@@ -182,6 +187,7 @@ mod tests {
         let turns: Vec<Turn> = days
             .iter()
             .map(|day| Turn {
+                model: None,
                 usage: TokenBuckets {
                     input: 1_000_000,
                     cached_input: 5_000_000,
@@ -262,5 +268,52 @@ mod tests {
     #[test]
     fn an_unknown_price_key_is_refused() {
         assert!(parse_prices("[models.m]\ninput=1\ncached=1\n").is_err());
+    }
+
+    /// One turn per model named, asked for `requested`; the newest
+    /// named one is the span's model, as the runner attributes it.
+    fn answered(item: &ItemRef, requested: &str, models: &[Option<&str>]) -> Span {
+        let turns: Vec<Turn> = models
+            .iter()
+            .map(|model| Turn {
+                model: model.map(str::to_string),
+                usage: TokenBuckets {
+                    input: 1_000_000,
+                    ..TokenBuckets::default()
+                },
+                cache_write: 0,
+                start_ms: None,
+                end_ms: Some(1),
+            })
+            .collect();
+        let span = model_turns_span(item, 1, 0, requested, &turns, "1970-01-01T00:00:00Z", "v1");
+        attribute_model(span, crate::throughput::answering_model(&turns))
+    }
+
+    #[test]
+    fn each_turn_is_priced_by_its_own_model_then_the_span_then_the_request() -> Result<(), String> {
+        let item = ItemRef::parse("o/r#1").map_err(|e| e.to_string())?;
+        let rate = |input| Price {
+            input,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            output: 0.0,
+        };
+        let prices: Prices = [("a", 1.0), ("b", 10.0), ("asked", 100.0)]
+            .map(|(model, input)| (model.to_string(), rate(input)))
+            .into();
+        let cost = |span: Span| {
+            let row = report(&[span], 0.0, DAY, &prices).unattributed;
+            (row.cost, row.unpriced_tokens)
+        };
+        // Each turn its own; the unpriced and unnamed ones the span's.
+        let span = answered(&item, "asked", &[Some("a"), Some("x"), None, Some("b")]);
+        assert_eq!(cost(span), (1.0 + 10.0 + 10.0 + 10.0, 0));
+        // The answering model has no key: the requested name's price.
+        let span = answered(&item, "asked", &[Some("a"), Some("x")]);
+        assert_eq!(cost(span), (1.0 + 100.0, 0));
+        let span = answered(&item, "unlisted", &[Some("x")]);
+        assert_eq!(cost(span), (0.0, 1_000_000));
+        Ok(())
     }
 }

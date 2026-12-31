@@ -856,6 +856,7 @@ fn denied_sdk_op_ends_the_script_with_the_error() {
         closing: false,
         budget_exhausted: false,
         in_scope: Some(scope),
+        verifier_models: None,
         gate_open: false,
     };
     let result = run_pipeline_def(
