@@ -1398,6 +1398,69 @@ impl AgentRunner for TuneRecordingHarness {
     }
 }
 
+/// An agent whose command was refused a window (issue #5197): the
+/// stand-in's record lies beside its transcript.
+struct WindowHarness(std::path::PathBuf);
+
+impl AgentRunner for WindowHarness {
+    fn complete(&self, _prompt: &str, _model: &str, _timeout_s: u64) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    fn run_build(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+        _model: &str,
+        _prompt: &str,
+        _timeout_s: u64,
+        _tuning: StepTuning<'_>,
+    ) -> Result<AgentExit, AgentError> {
+        let record = spiral_exec::headless::record_beside(&self.0);
+        std::fs::write(record, "open\tnotes.zzz\n")
+            .map_err(|e| AgentError::Spawn(e.to_string()))?;
+        Ok(AgentExit {
+            log: self.0.to_string_lossy().into_owned(),
+            ..AgentExit::default()
+        })
+    }
+}
+
+#[test]
+fn a_refused_window_is_on_the_items_trace() {
+    let gh = FakeGitHub::new();
+    let store = store("windows");
+    let log = std::env::temp_dir().join(format!("spiral-window-run-{}.log", std::process::id()));
+    let mut now = clock(&[1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0]);
+
+    run_one(
+        &gh,
+        &WindowHarness(log),
+        &store,
+        &config(&["test/alpha"]),
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let spans = store.read_item(&item()).spans;
+    let seen: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "window_attempt")
+        .map(|span| {
+            let attr = |key: &str| span.attrs.get(key).and_then(|v| v.as_str());
+            (span.run, attr("command"), attr("reason"))
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [(Some(7), Some("open notes.zzz"), Some("desktop handler"))]
+    );
+}
+
 #[test]
 fn a_runs_scorecard_reads_what_the_transcript_reported() {
     let gh = FakeGitHub::new();

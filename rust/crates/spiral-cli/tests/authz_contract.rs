@@ -902,3 +902,20 @@ fn test_health_names_the_state_root_only_to_provenance_readers() {
     assert_eq!(status, 200);
     assert_eq!(json(&body)["state"]["root"], serde_json::json!(home));
 }
+
+/// The one write that had no permission entry (issue #5190): a caller
+/// without the scope is refused before the handler.
+#[test]
+fn agent_archive_refuses_a_caller_without_the_scope() {
+    let home = make_store(&tmp_home("unmapped"));
+    let port = start_server(&home);
+    let reader = scopes(&["read:workitems"]);
+    for path in [
+        "/api/runs/o%2Fr%231/agent_archive",
+        "/api/v1/items/o%2Fr%231/agent_archive",
+    ] {
+        let (status, body, _) = request(port, "POST", path, &reader, Some(b"{}"));
+        assert_eq!(status, 403, "{path}");
+        assert_eq!(json(&body)["error"], "insufficient_scope", "{path}");
+    }
+}

@@ -924,6 +924,32 @@ pub fn model_retry_span(
     )
 }
 
+/// `window_attempt` (issue #5197): the attempt tried to open a window on
+/// an unattended host and was refused.
+pub fn window_attempt_span(
+    item: &ItemRef,
+    run: u64,
+    // The attempt, and the refusal's number within it.
+    (attempt, n): (usize, usize),
+    command: &str,
+    reason: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("command".into(), json!(command));
+    attrs.insert("reason".into(), json!(reason));
+    runner_span(
+        format!("window_attempt:{}:{run}:{attempt}:{n}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "window_attempt",
+        attrs,
+        factory_version,
+    )
+}
+
 /// `model_chain` (issue #5115): the run dispatches a saved chain with
 /// paused entries. `attrs` keep `chain` (what it walks, in order) and
 /// `skipped` (each entry passed over, with its reason).
