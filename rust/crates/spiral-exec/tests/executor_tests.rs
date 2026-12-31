@@ -199,6 +199,7 @@ fn factory() -> Factory {
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         contention: spiral_core::factory::ContentionConfig::default(),
         alerting: None,
+        alert: Vec::new(),
         stuck: None,
         holds: Default::default(),
         merge_gate: Default::default(),

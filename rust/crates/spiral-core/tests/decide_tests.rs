@@ -80,6 +80,7 @@ fn empty_factory() -> Factory {
         contention: spiral_core::factory::ContentionConfig::default(),
         outbox: None,
         alerting: None,
+        alert: Vec::new(),
         stuck: None,
         holds: Default::default(),
         merge_gate: Default::default(),

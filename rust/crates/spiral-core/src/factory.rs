@@ -798,6 +798,57 @@ pub struct Alerting {
     pub escalate_to: String,
 }
 
+/// The signal an alert rule watches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertSignal {
+    /// The intake relay's stream.
+    #[default]
+    StreamHealth,
+}
+
+/// One `[[alert]]` of `factory.toml` (issue #5240): the signal is
+/// unhealthy for a share of a trailing window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AlertRule {
+    pub name: String,
+    #[serde(default)]
+    pub signal: AlertSignal,
+    /// 1 to 1440 (default 30).
+    #[serde(default = "default_alert_window")]
+    pub window_minutes: u64,
+    /// The unhealthy share of the window that fires, 1 to 100 (default 50).
+    #[serde(default = "default_alert_fire")]
+    pub fire_percent: u64,
+    /// A firing rule clears at or under this share; below `fire_percent`
+    /// (default half of it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear_percent: Option<u64>,
+    #[serde(default = "default_alert_enabled")]
+    pub enabled: bool,
+}
+
+impl AlertRule {
+    /// The share a firing rule clears at.
+    #[must_use]
+    pub fn clear_at(&self) -> u64 {
+        self.clear_percent.unwrap_or(self.fire_percent / 2)
+    }
+}
+
+fn default_alert_window() -> u64 {
+    30
+}
+
+fn default_alert_fire() -> u64 {
+    50
+}
+
+fn default_alert_enabled() -> bool {
+    true
+}
+
 /// The `[release]` table of `factory.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1707,6 +1758,9 @@ pub struct Factory {
     /// The `[alerting]` table (issue #5169). Absent is no repeat alerts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerting: Option<Alerting>,
+    /// The `[[alert]]` rules (issue #5240). Absent is no rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alert: Vec<AlertRule>,
     /// The `[stuck]` table (issue #241): the stuck-work-item detector's
     /// per-state thresholds, staleness window and alert cooldown. Absent
     /// keeps the module defaults.
@@ -2951,6 +3005,24 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
             errors.push("factory.toml: alerting.escalate_to must name an owner".to_string());
         }
     }
+    // The [[alert]] rules (issue #5240): named once, limits in range.
+    let mut names = std::collections::BTreeSet::new();
+    for rule in &factory.alert {
+        let name = rule.name.trim();
+        if name.is_empty() || !names.insert(name) {
+            errors.push("factory.toml: every alert needs a name of its own".to_string());
+        }
+        if !(1..=1440).contains(&rule.window_minutes) {
+            errors.push("factory.toml: alert.window_minutes must be 1 to 1440".to_string());
+        }
+        if !(1..=100).contains(&rule.fire_percent) || rule.clear_at() >= rule.fire_percent {
+            errors.push(
+                "factory.toml: alert.fire_percent must be 1 to 100 and above clear_percent"
+                    .to_string(),
+            );
+        }
+    }
+
     // The [merge_gate] table (issue #235): rule hygiene - unique ids,
     // non-empty reasons, at least one matcher per rule, no empty glob or
     // pattern, a label prefix of the `name-` shape, and a mode spelled
