@@ -112,6 +112,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         hold_resume: Default::default(),
         relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),

@@ -68,6 +68,7 @@ fn done_keys(keys: &[&str]) -> std::collections::HashSet<String> {
 /// in V2; the signature keeps the factory in, per ADR-0001 D5).
 fn empty_factory() -> Factory {
     Factory {
+        instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         providers: Vec::new(),
@@ -81,6 +82,7 @@ fn empty_factory() -> Factory {
         contention: spiral_core::factory::ContentionConfig::default(),
         outbox: None,
         alerting: None,
+        alert: Vec::new(),
         stuck: None,
         holds: Default::default(),
         merge_gate: Default::default(),

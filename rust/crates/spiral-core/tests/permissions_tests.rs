@@ -449,6 +449,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     spiral_core::factory::Factory {
+        instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         providers: Vec::new(),
@@ -460,6 +461,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         contention: spiral_core::factory::ContentionConfig::default(),
         alerting: None,
+        alert: Vec::new(),
         stuck: None,
         holds: Default::default(),
         relay: Default::default(),

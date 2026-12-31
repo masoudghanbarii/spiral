@@ -709,6 +709,7 @@ fn build_runner_wiring<'a>(
         hold_resume: factory.holds.resume,
         relay: factory.relay,
         template,
+        instructions: factory.instructions.clone(),
         factory_version: version.to_string(),
         proxy: None,
         // The fleet scheduler's configuration (issue #242): the

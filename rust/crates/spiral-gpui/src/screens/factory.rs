@@ -73,6 +73,11 @@ pub enum Act {
     /// at this point of the canvas.
     Drop(Dragged, Option<Place>, (i64, i64)),
     Pick(Place),
+    /// A press on the canvas's empty ground lets the picked card go.
+    Unpick,
+    /// The pointer came onto a card, or onto one of its ports; `false` when
+    /// it left.
+    Hover(Pointed, bool),
     /// Take the wire of a port in hand: the next card clicked gets it.
     Arm(Place, Out),
     /// Remove the wire of the port in hand.
@@ -122,6 +127,22 @@ pub enum Act {
     /// Select the word there; `true` takes the whole line.
     Take(usize, bool),
 }
+
+/// What lies over the cards, each to be drawn at its place: filled while the
+/// cards are laid out, drawn once they all are.
+#[derive(Clone, Default)]
+pub struct Lifted(std::rc::Rc<std::cell::RefCell<Vec<Raised>>>);
+
+type Raised = (gpui::Point<gpui::Pixels>, gpui::AnyElement);
+
+impl std::fmt::Debug for Lifted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lifted")
+    }
+}
+
+/// What the pointer is on: a card, or one port of it.
+pub type Pointed = (Place, Option<Out>);
 
 /// What the mouse carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,6 +257,12 @@ pub struct View {
     pub origin: SharedString,
     pub unsaved: bool,
     pub picked: Option<Place>,
+    /// The card under the pointer, and the port.
+    pub hovered: [Option<Pointed>; 2],
+    /// Set by the press that lands on a card, for the ground under it.
+    pub on_card: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The port names and the rename box of the cards being drawn.
+    pub lifted: Lifted,
     /// The port whose wire is in hand.
     pub armed: Option<(Place, Out)>,
     /// The card the keyboard points that wire at.
@@ -297,6 +324,16 @@ pub fn factory(
         .id("factory-flow")
         .size_full()
         .track_scroll(flow)
+        // A card's own press comes first and says so: any other is on the
+        // empty ground, which lets the picked card go.
+        .on_mouse_down(gpui::MouseButton::Left, {
+            let (on_card, on) = (view.on_card.clone(), on.clone());
+            move |_, window, cx| {
+                if !on_card.take() {
+                    on(act(Act::Unpick), window, cx)
+                }
+            }
+        })
         .map(|area| match free || zoom.0 > 100 {
             true => area.overflow_scroll(),
             false => area.overflow_y_scroll(),
@@ -329,7 +366,9 @@ pub fn factory(
                 .into_any_element(),
         })
         // The panel lies over the end of the line; this lets it scroll out.
-        .child(div().h(px(if view.folded { 60.0 } else { 300.0 })));
+        .child(div().h(px(if view.folded { 60.0 } else { 300.0 })))
+        // Over every card, and still cut off and covered as they are.
+        .child(layer(view.lifted.clone()));
     // While space is down the whole canvas is one thing to drag, its cards
     // too.
     let hand = view.hand.then(|| {
@@ -347,6 +386,7 @@ pub fn factory(
         .relative()
         .flex_1()
         .min_h(px(0.0))
+        .overflow_hidden()
         .child(match &view.start {
             Some(start) => factory_start::start(start, on).into_any_element(),
             None => area.into_any_element(),
@@ -399,6 +439,44 @@ pub fn factory(
                 .children((!empty).then(|| panel(view, file, on)))
                 .children(view.settings.as_ref().map(|open| inspector(open, on))),
         )
+}
+
+/// Note where `of` puts an element by the box this stands in, for [`layer`].
+fn lift(
+    onto: &Lifted,
+    element: gpui::AnyElement,
+    of: impl FnOnce(gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> + 'static,
+) -> impl IntoElement {
+    let onto = onto.clone();
+    gpui::canvas(
+        move |bounds, _, _| onto.0.borrow_mut().push((of(bounds), element)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Draw what was lifted off the cards. It comes after them all, so it lies
+/// over them; it is part of the canvas, so whatever covers or cuts off the
+/// canvas does the same to it.
+fn layer(lifted: Lifted) -> impl IntoElement {
+    gpui::canvas(
+        move |_, window, cx| {
+            let lifted = std::mem::take(&mut *lifted.0.borrow_mut());
+            let lifted = lifted.into_iter().map(|(at, mut element)| {
+                let room = gpui::AvailableSpace::MinContent;
+                element.prepaint_as_root(at, gpui::size(room, room), window, cx);
+                element
+            });
+            lifted.collect::<Vec<_>>()
+        },
+        |_, lifted, window, cx| {
+            for mut element in lifted {
+                element.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
 }
 
 fn act(act: Act) -> ShellAction {
@@ -992,8 +1070,9 @@ pub fn spots(canvas: &Canvas) -> Vec<(f32, f32)> {
     canvas.cards.iter().map(spot).collect()
 }
 
-/// A wire's turns, whether it is the failing way, and its name.
-type Drawn = (Vec<(f32, f32)>, bool, String);
+/// A wire's turns, and whether it is the failing way. It is named at its port
+/// only, while that or its card is picked or pointed at.
+type Drawn = (Vec<(f32, f32)>, bool);
 
 /// The turns a wire takes from the right of one card to the left of another.
 fn wire(from: (f32, f32), port: f32, to: (f32, f32)) -> Vec<(f32, f32)> {
@@ -1033,25 +1112,11 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
             let port = card.ports.iter().position(|out| *out == link.out);
             let port = port.map_or(PORT, |at| port_top(&card.ports, at));
             let turns = wire(*spots.get(link.from)?, port, *spots.get(link.to)?);
-            Some((turns, link.fails, link.name.clone()))
+            Some((turns, link.fails))
         })
         .collect();
     let color = |fails: bool| rgb(if fails { WARNING } else { TEXT_MUTED });
     let z = view.zoom.scale();
-    let labels: Vec<_> = wires
-        .iter()
-        .filter(|(_, _, name)| !name.is_empty())
-        .map(|(turns, fails, name)| {
-            let (x, y) = turns[turns.len() / 2];
-            div()
-                .absolute()
-                .left(px((FLOW_SIDE + x + 3.0) * z))
-                .top(px((FLOW_TOP + y - 14.0) * z))
-                .text_size(px(BADGE_SIZE * z))
-                .text_color(rgb(if *fails { WARNING } else { TEXT_SOFT }))
-                .child(name.clone())
-        })
-        .collect();
     let lines = gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -1059,7 +1124,7 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
             let at = |(x, y): (f32, f32)| {
                 origin + gpui::point(px((FLOW_SIDE + x) * z), px((FLOW_TOP + y) * z))
             };
-            for (turns, fails, _) in &wires {
+            for (turns, fails) in &wires {
                 let mut path = gpui::PathBuilder::stroke(px(1.0));
                 for (step, turn) in turns.iter().enumerate() {
                     match step {
@@ -1087,7 +1152,6 @@ fn moved(view: &View, flow: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         .w(px((wide + 2.0 * FLOW_SIDE) * z))
         .h(px((high + ROW_PITCH + 2.0 * FLOW_TOP) * z))
         .child(lines)
-        .children(labels)
         .children(spots.iter().enumerate().map(|(at, (x, y))| {
             div()
                 .absolute()
@@ -1305,11 +1369,8 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
             .child(format!("id: {id}"));
         // Laid over what is below, so that no card moves to make room.
         let popover = div()
-            .absolute()
-            .top_full()
-            .left_0()
+            .font_family(FONT_UI)
             .w(px(CARD * z))
-            .mt(px(4.0))
             .px(px(10.0))
             .pb(px(8.0))
             .border_1()
@@ -1319,11 +1380,20 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
             .occlude()
             .child(name)
             .child(control);
-        Some(gpui::deferred(popover))
+        Some(lift(&view.lifted, popover.into_any_element(), |card| {
+            card.bottom_left() + gpui::point(px(0.0), px(4.0))
+        }))
     });
+    let (on_card, pointed, onto) = (view.on_card.clone(), card.place.clone(), on.clone());
     div()
+        .id(("factory-spot", at))
         .relative()
         .flex_shrink_0()
+        .on_any_mouse_down(move |_, _, _| on_card.set(true))
+        .on_hover(move |over, window, cx| {
+            let what = Act::Hover((pointed.clone(), None), *over);
+            onto(act(what), window, cx)
+        })
         .child(part)
         .when(card.place != Place::Trigger, |look| {
             look.child(
@@ -1337,6 +1407,12 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         .children(control)
 }
 
+/// How far apart the ports of a card's ways on stand.
+fn apart(ports: &[Out]) -> f32 {
+    let count = ports.iter().filter(|out| **out != Out::Error).count();
+    14.0_f32.min(52.0 / count.saturating_sub(1).max(1) as f32)
+}
+
 /// How far below its card's top a port stands: the ways on around the
 /// middle, the failing way at the foot.
 fn port_top(ports: &[Out], at: usize) -> f32 {
@@ -1344,8 +1420,28 @@ fn port_top(ports: &[Out], at: usize) -> f32 {
         return CARD_HEIGHT - 10.0;
     }
     let count = ports.iter().filter(|out| **out != Out::Error).count();
-    let apart = 14.0_f32.min(52.0 / count.saturating_sub(1).max(1) as f32);
-    PORT + (at as f32 - count.saturating_sub(1) as f32 / 2.0) * apart
+    PORT + (at as f32 - count.saturating_sub(1) as f32 / 2.0) * apart(ports)
+}
+
+/// The height of a port's name, at every size of the canvas.
+const NAME_LINE: f32 = 12.0;
+
+/// How far from its port's middle a name stands, on a canvas drawn `z` times
+/// as large. The names keep their size, so where the ports are closer than a
+/// name is high they spread about the middle one, and the failing way's stays
+/// under the lowest way on.
+fn name_shift(ports: &[Out], at: usize, z: f32) -> f32 {
+    let spread = z.max(NAME_LINE / apart(ports));
+    let middle = |way: usize| PORT * z + (port_top(ports, way) - PORT) * spread;
+    let top = port_top(ports, at) * z;
+    if ports.get(at) != Some(&Out::Error) {
+        return middle(at) - top;
+    }
+    let lowest = (0..ports.len())
+        .filter(|way| ports[*way] != Out::Error)
+        .map(middle)
+        .reduce(f32::max);
+    lowest.map_or(0.0, |low| (low + NAME_LINE - top).max(0.0))
 }
 
 fn square(color: u32) -> Div {
@@ -1362,8 +1458,16 @@ fn port(view: &View, card_at: usize, at: usize, on: &OnAction) -> impl IntoEleme
     let card = &view.canvas.cards[card_at];
     let out = card.ports[at].clone();
     let armed = view.armed.as_ref() == Some(&(card.place.clone(), out.clone()));
-    // Its name shows while its card is picked or it is in hand.
-    let named = armed || view.picked.as_ref() == Some(&card.place);
+    // Its name shows while its card is picked or pointed at, or while the
+    // wire is in hand or pointed at.
+    let pointed: Pointed = (card.place.clone(), Some(out.clone()));
+    let named = armed
+        || view.picked.as_ref() == Some(&card.place)
+        || view.hovered.iter().flatten().any(|(place, port)| {
+            *place == card.place && port.as_ref().is_none_or(|port| *port == out)
+        });
+    let shift = name_shift(&card.ports, at, view.zoom.scale());
+    let name_selector = format!("port-label-{}-{}", card.place.key(), out.label());
     let color = match &out {
         _ if armed => GOLD400,
         Out::Error => WARNING,
@@ -1375,7 +1479,7 @@ fn port(view: &View, card_at: usize, at: usize, on: &OnAction) -> impl IntoEleme
     ));
     let dragged = Dragged::Wire(card.place.clone(), out.clone(), label.clone());
     let arm = Act::Arm(card.place.clone(), out);
-    let on = on.clone();
+    let (on, onto) = (on.clone(), on.clone());
     let selector = format!("port-{}-{label}", card.place.key());
     let part = div()
         .id(("factory-port", card_at * 64 + at))
@@ -1395,19 +1499,25 @@ fn port(view: &View, card_at: usize, at: usize, on: &OnAction) -> impl IntoEleme
         .on_drag(dragged, |dragged, _, _, cx: &mut App| {
             cx.new(|_| dragged.clone())
         })
+        .on_hover(move |over, window, cx| {
+            let what = Act::Hover(pointed.clone(), *over);
+            onto(act(what), window, cx)
+        })
         .when(named, |port| {
-            port.child(
-                div()
-                    .absolute()
-                    .left(px(PORT_REACH))
-                    .top_0()
-                    .px(px(3.0))
-                    .bg(rgb(GROUND))
-                    .whitespace_nowrap()
-                    .text_size(px(BADGE_SIZE))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(label),
-            )
+            let name = div()
+                .debug_selector(move || name_selector.clone())
+                .px(px(3.0))
+                .bg(rgb(GROUND))
+                .font_family(FONT_UI)
+                .whitespace_nowrap()
+                .text_size(px(BADGE_SIZE))
+                .line_height(px(NAME_LINE))
+                .text_color(rgb(TEXT_SOFT))
+                .child(label);
+            port.child(lift(&view.lifted, name.into_any_element(), move |port| {
+                let top = px((PORT_REACH - NAME_LINE) / 2.0 + shift);
+                port.origin + gpui::point(px(PORT_REACH), top)
+            }))
         });
     press(part, Feel::Fitted(2.0), move |_, window, cx| {
         on(act(arm.clone()), window, cx)

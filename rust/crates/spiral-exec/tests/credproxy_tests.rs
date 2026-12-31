@@ -934,6 +934,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         hold_resume: Default::default(),
         relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: Some(ProxyConfig {
             store_path: store_path.to_path_buf(),
@@ -988,6 +989,7 @@ fn no_proxy_config() -> RunnerConfig {
         hold_resume: Default::default(),
         relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),

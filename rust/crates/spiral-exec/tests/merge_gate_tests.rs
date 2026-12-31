@@ -100,6 +100,7 @@ fn config_with_merge(table: Option<&str>) -> RunnerConfig {
         hold_resume: Default::default(),
         relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         image_variant_name: None,
         image_compressed_size_bytes: None,

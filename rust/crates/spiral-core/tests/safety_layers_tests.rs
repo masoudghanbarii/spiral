@@ -158,6 +158,7 @@ fn test_factory() -> Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     Factory {
+        instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         providers: Vec::new(),
@@ -171,6 +172,7 @@ fn test_factory() -> Factory {
         contention: spiral_core::factory::ContentionConfig::default(),
         outbox: None,
         alerting: None,
+        alert: Vec::new(),
         stuck: None,
         holds: Default::default(),
         merge_gate: Default::default(),
