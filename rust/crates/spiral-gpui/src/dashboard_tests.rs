@@ -209,6 +209,17 @@ fn the_filters_scope_the_figures_by_mouse_and_keys(cx: &mut TestAppContext) {
 
     click(cx, "date");
     hovers(cx, "calendar-apply", "Count only the picked days (A)");
+    // A week is one row: its Monday and Sunday sit level. Of three weeks
+    // around today, at least one lies wholly in the month shown.
+    let today = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| (since.as_secs() / 86_400) as i64);
+    let monday = today - (today + 3).rem_euclid(7);
+    let row = [monday - 7, monday, monday + 7].iter().find_map(|first| {
+        let mon = cx.debug_bounds(format!("day-{first}").leak())?;
+        Some((mon, cx.debug_bounds(format!("day-{}", first + 6).leak())?))
+    });
+    assert!(row.is_some_and(|(mon, sun)| mon.origin.y == sun.origin.y));
     // The calendar opens on today: two ends, a week apart, then Apply.
     cx.simulate_keystrokes("enter up enter a");
     let range = filter(cx).range;
