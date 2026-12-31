@@ -10856,6 +10856,20 @@ mod tests {
         cx.simulate_keystrokes("up enter");
         settle(cx, |cx| !shell.read_with(cx, |shell, _| shell.switching));
         assert_eq!(current_branch(&dir).as_deref(), Some("other"));
+        // A command still running here: the branch stays.
+        shell.update(cx, |shell, _| {
+            assert!(shell.blocks.start("sleep 9", None, 1).is_some());
+        });
+        open(&shell, cx, Menu::Branch);
+        shell.read_with(cx, |shell, _| {
+            let picker = shell.picker.as_ref();
+            let said = picker.and_then(|picker| picker.said.as_deref());
+            assert!(said.is_some_and(|said| said.contains("still at work")));
+            // `work`, the branch not checked out, is refused.
+            assert!(picker.is_some_and(|picker| picker.rows[1].act.is_err()));
+        });
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(current_branch(&dir).as_deref(), Some("other"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

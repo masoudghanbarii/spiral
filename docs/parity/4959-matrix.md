@@ -21,10 +21,12 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
 | B. Menu items | 107 | 37 removed, 70 unverified |
 | C. Settings items | 291 | 8 blocked, 159 removed, 124 unverified |
-| D. Main window controls | 100 | 2 blocked, 2 removed, 93 unverified, 3 works |
-| **Total** | **558** | 10 blocked, 215 removed, 330 unverified, 3 works |
+| D. Main window controls | 100 | 2 blocked, 2 removed, 87 unverified, 9 works |
+| **Total** | **558** | 10 blocked, 215 removed, 324 unverified, 9 works |
 
 Click-through of 12-30 (commit 4d990d38, fresh `SPIRAL_HOME`, background control): hover and typing could not be exercised reliably, so no tooltip was proven. W13, W14 and W20 rest on the TKEE and test already recorded on the row plus this click-through.
+
+Click-through of 12-31 (fresh `SPIRAL_HOME`, background control): W1, W3, W15, W27, W30 and W31 clicked. Their tooltip, keyboard, error and empty states rest on the tests recorded on each row.
 
 ## Slices and acceptance scripts
 
@@ -70,7 +72,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | K15 | Spiral hierarchy `2d7e39b4` | Matches the frame at the frame size | none | none | ---- | removed | S4: explanatory diagram of how Factory, Spirals and the project nest, not an app screen; K16 is the screen |
 | K16 | Factory overview `f3132956` | Matches the frame at the frame size | screens/factory_overview.rs | spiral-exec, spiral-gpui | TKEE | unverified | S4: one card, since a project has one line; no search, proposal chip or New Spiral (proposals are listed below, W91); no click-through |
 | K17 | Dashboard analytics `173368d7` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: real figures only; bars instead of the line and scatter charts, repository chips, no eval score, no click-through |
-| K18 | Dashboard: date filter open `0fe79851` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: presets, month, marked days, Apply; no click-through |
+| K18 | Dashboard: date filter open `0fe79851` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: presets, month, marked days, Apply; no click-through; 12-31: calendar showed six columns (Sunday wrapped), fixed; range presets apply; frame match not proven |
 | K19 | Ship Spiral: merged hill climb sample `f11b3003` | Matches the frame at the frame size | none | none | ---- | removed | S1: a marked sample of a merged line, not an app screen; the factory canvas (K9) draws the project's own line |
 | K20 | Port inspector specimen `2af6a1e4` | Matches the frame at the frame size | none | none | ---- | removed | S1: component specimen with sample data, not an app screen; a card's settings on the canvas are the inspector |
 
@@ -536,9 +538,9 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 
 | ID | Item | Expected behaviour | State and persistence | Test | TKEE | Status | Plan |
 |---|---|---|---|---|---|---|---|
-| W1 | Title bar > search box | Searches sessions, agents, files | git file list, sessions, agents | shell_tests.rs | TKEE | unverified | S2: opens a search of sessions, agents, files and work items; ⌘F still filters the work items; proven: rows, no match, keyboard, unreadable folder; not clicked through |
+| W1 | Title bar > search box | Searches sessions, agents, files | git file list, sessions, agents | shell_tests.rs | TKEE | works | S2: opens a search of sessions, agents, files and work items; ⌘F still filters the work items; proven: rows, no match, keyboard, unreadable folder; click-through 12-31: listed agents and files, opened a file result |
 | W2 | Title bar > stream state | Says whether the agent stream is live | issue agent store | spiral-gpui, fleet_tests.rs the_stream_and_the_diff_controls_are_said_and_keyed | T--- | unverified | S4, B4; proven by test: tooltip; a status, so no key; B4 still open |
-| W3 | Title bar > diff counter | Opens the changes sidebar | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: proven: click, tooltip, palette, Esc, unreadable folder; not clicked through |
+| W3 | Title bar > diff counter | Opens the changes sidebar | git, read only; panel open is memory | spiral-gpui | TKEE | works | S2: proven: click, tooltip, palette, Esc, unreadable folder; click-through 12-31: opened the changes sidebar, Esc closed it |
 | W4 | Title bar > logo menu (every line) | Each line acts | menus | shell, the_logos_menu_closes_on_escape_a_click_outside_and_a_pick, the_projects_buttons_say_what_they_do | TK-- | unverified | S0; click-through 12-30: the menu has one line, Settings, which opened the Settings window; logo tooltip; Settings also on ⌘, |
 | W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | removed | B3: no server, left out |
 | W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | memory | spiral-gpui, back_and_forward_walk_the_screens, the_mouse_buttons_go_back_and_forward | -K-- | unverified | S0: Backspace clicked through; mouse buttons and tooltip not; click-through 12-30: Backspace went back from Factory templates and from Fleet; mouse buttons not tried; mouse side buttons now tested; no on-screen control, so no tooltip |
@@ -548,7 +550,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W12 | Sidebar > project row, fold | Opens the project | folder read | sessions_tests | TK-E | unverified | S2: proven: fold by click and palette, tooltip, no sessions; click-through 12-30: clicking the project row folded and unfolded it |
 | W13 | Sidebar > session row | Reopens that session | sessions.json | shell_tests.rs | TKEE | works | S2: kept in sessions.json in Spiral's home; proven: reopen after restart, unreadable file left as it is; click-through 12-30: reopened the Terminal session with its blocks after restart |
 | W14 | Sidebar > New session | Starts a blank session, keeps the old | sessions.json | shell_tests.rs | TKEE | works | S2: kept in sessions.json in Spiral's home; proven: tooltip, old sessions kept over a restart; click-through 12-30: opened a blank conversation, the old Terminal session kept, also after restart (the blank one is not listed until used) |
-| W15 | Sidebar > Agents | Lists the project agents (opens all of Fleet today) | agents.toml, installed programs | shell_tests.rs, sessions_tests | TKEE | unverified | S2: lists the agents here, and those on work items; proven: tooltip, unreadable agents.toml, empty page (rows emptied in the test); not clicked through |
+| W15 | Sidebar > Agents | Lists the project agents | agents.toml, installed programs | shell_tests.rs, sessions_tests | TKEE | works | S2: lists the agents here, and those on work items; proven: tooltip, unreadable agents.toml, empty page (rows emptied in the test); click-through 12-31: listed the two installed agents |
 | W16 | Sidebar > Skills | Skills page, visual editor, import from .claude and .opencode | skill folders, read only | shell_tests.rs | TKEE | unverified | S3: list only; no editor and no import is drawn; also proven: the empty list's words |
 | W17 | Sidebar > Factory | Opens the factory, empty for a new project | spiral.factory.yaml | spiral-gpui, a_new_canvas_keeps_what_was_put_on_it | T--E | unverified | S1; click-through 12-30: the sidebar row opened the factory; tooltip and empty canvas |
 | W18 | Sidebar > Shared agents | Page: agents by project, add and remove | agents.toml, installed programs | shell_tests.rs, screens/library.rs an_empty_list_says_how_to_fill_it | TKEE | unverified | S3: list only; no add or remove is drawn; proven by test: empty list's words (list only; no add or remove is drawn) |
@@ -560,11 +562,11 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W24 | Conversation > close notice | Dismisses it | memory | sessions_tests | TK-- | unverified | S2: proven: ✕ and palette; not clicked through |
 | W25 | Conversation > Latest updates, View changelog | Shows real release notes or is absent | browser | spiral-gpui, sessions_tests | TK-E | unverified | S2: proven: both links and the palette open the releases page, card can be off; no update count is shown; not clicked through |
 | W26 | Conversation > Out of credits, Buy, Add credits | Real balance or absent | the app never shows it (top_up is always empty); only the Kite frame preview draws it | none | ---- | removed | Spiral sells no credits |
-| W27 | Prompt bar > agent button | Opens a picker of agents (⇧⌘M, palette) | ~/.spiral/session_screen.json, per project | spiral-gpui, sessions_tests | TKEE | unverified | S2: by test, not clicked through |
+| W27 | Prompt bar > agent button | Opens a picker of agents (⇧⌘M, palette) | ~/.spiral/session_screen.json, per project | spiral-gpui, sessions_tests | TKEE | works | S2: by test; click-through 12-31: picked claude; kept after restart |
 | W28 | Prompt bar > thinking chip | Picks the effort | memory | sessions_tests | TKEE | unverified | S2: the chip now opens the levels; proven: click, palette, ↑↓⏎, no levels; not clicked through |
 | W29 | Prompt bar > folder chip | Picks a project's folder, or adds one | ~/.spiral/session_screen.json | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
-| W30 | Prompt bar > branch chip | Lists and switches branches; refuses a dirty tree or a busy session | git | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
-| W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
+| W30 | Prompt bar > branch chip | Lists and switches branches; refuses a dirty tree or a busy session | git | spiral-gpui | TKEE | works | S2: by test; click-through 12-31: refused a dirty tree, then switched other to main |
+| W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only; panel open is memory | spiral-gpui | TKEE | works | S2: by test; click-through 12-31: opened the changes sidebar with diffs |
 | W32 | Terminal > command line, run, stop | Runs in the project folder | process | spiral-gpui, sessions_tests | TKEE | unverified | S2: proven: Return, click and key stop, tooltip, exit code, empty line; not clicked through |
 | W33 | Terminal > history after restart | Kept | sessions.json | shell_tests.rs, sessions_tests | TKEE | unverified | S2, issue 3955: blocks and ↑ lines kept, keys struck out; proven: restart, tooltip on the command line; click-through 12-30: blocks and the up-arrow line came back after restart |
 | W34 | Terminal > blocks select and copy | Selects and copies | memory | spiral-gpui, sessions_tests | -KEE | unverified | S2: proven: keys and menu select, copy, nothing to select or copy; no mouse selection, so no tooltip; not clicked through |

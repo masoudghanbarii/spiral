@@ -658,7 +658,8 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
         .flex_col()
         .flex_shrink_0()
         .gap(px(SPACE_S3))
-        .w(px(7.0 * 40.0 + 2.0 * SPACE_S4))
+        // Seven days, the padding and the 1px border on each side.
+        .w(px(7.0 * 40.0 + 2.0 * SPACE_S4 + 2.0))
         .p(px(SPACE_S4))
         .rounded(px(RADIUS_LG))
         .border_1()
