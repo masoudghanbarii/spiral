@@ -686,6 +686,8 @@ mod tests {
             detail: "the run failed".into(),
             factory: "3fa9c1e2b7d0".into(),
             source: "daemon".into(),
+            origin: None,
+            tool_output: None,
         };
         let payload = NotificationPayload::from_event(&event);
         assert_eq!(payload.kind, "run_failed");

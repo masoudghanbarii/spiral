@@ -3107,6 +3107,8 @@ pub fn run_one(
     let mut started: Option<(String, Option<String>)> = None;
     // The newest attempt's last words (issue #5100), for the finish.
     let mut last_reply: Option<String> = None;
+    // What its notification will say (issue #5007).
+    let mut notice = None;
     // The model that answered the successful attempt (issue #4935).
     let mut started_answered: Option<String> = None;
     let mut started_effort: Option<EffortLevel> = None;
@@ -3585,10 +3587,12 @@ pub fn run_one(
         // - a missing log is never a failure, it is nothing to judge.
         let transcript =
             std::fs::read_to_string(store.home().join("runs").join(&log_name)).unwrap_or_default();
-        last_reply = spiral_core::failure_reason::excerpt(&match lease.as_ref() {
+        let said = match lease.as_ref() {
             Some(ticket) => ticket.redact_output(&transcript),
             None => transcript.clone(),
-        });
+        };
+        last_reply = spiral_core::failure_reason::excerpt(&said);
+        notice = Some(spiral_core::notification_content::build(&said));
         for span in spiral_core::cmd_safety::guard_spans_for_attempt(
             &transcript,
             item,
@@ -4706,6 +4710,12 @@ pub fn run_one(
                 finished.attrs.insert(
                     spiral_core::failure_reason::LAST_REPLY_ATTR.into(),
                     serde_json::json!(words),
+                );
+            }
+            if let Some(notice) = notice.filter(|_| status != "success") {
+                finished.attrs.insert(
+                    spiral_core::notification_content::NOTICE_ATTR.into(),
+                    serde_json::json!(notice),
                 );
             }
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
