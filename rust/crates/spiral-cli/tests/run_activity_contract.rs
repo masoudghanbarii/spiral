@@ -48,7 +48,8 @@ fn fixture(tag: &str) -> (PathBuf, TraceStore) {
     let agent = home.join("opencode");
     let script = "#!/bin/sh\nd=$(dirname \"$0\")\ncase \"$3\" in\n\
                   */message*) cat \"$d/messages.json\" ;;\n*) cat \"$d/session.json\" ;;\nesac\n";
-    let messages = serde_json::json!({"data": [{"id": "msg_1", "content": [
+    let created = millis("2026-12-30T10:01:00Z");
+    let messages = serde_json::json!({"data": [{"id": "msg_1", "time": {"created": created}, "content": [
         {"type": "tool", "id": "done", "name": "read",
          "state": {"status": "completed", "input": {"filePath": "a"}}},
         {"type": "tool", "id": "live", "name": "shell", "state": {"status": "running",
@@ -72,6 +73,11 @@ fn fixture(tag: &str) -> (PathBuf, TraceStore) {
         && std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).is_ok();
     assert!(written, "the fixture writes");
     (home, store)
+}
+
+fn millis(ts: &str) -> u64 {
+    let secs = spiral_core::stage_action::ts_epoch_s(ts).unwrap_or_default();
+    (secs * 1000.0) as u64
 }
 
 fn start_server(home: &str) -> u16 {
@@ -164,11 +170,68 @@ fn a_mid_run_join_gets_the_unfinished_call_and_a_rejoin_gets_it_once() {
             "message_id": "msg_1", "title": "agent octo/widget #5310"}])
     );
     assert_eq!(activity(port), joined, "a rejoin replays, never appends");
+    let counts = |of: &serde_json::Value| {
+        ["succeeded", "failed", "interrupted", "running", "total"]
+            .map(|key| of["summary"][key].as_u64())
+    };
+    assert_eq!(counts(&joined), [1, 0, 0, 1, 2].map(Some));
+    assert!(!joined["summary"].to_string().contains("cargo"));
 
     span(&store, "run_finished", "2026-12-30T10:05:00Z");
     let after = activity(port);
     assert_eq!(after["ended"], true);
     assert_eq!(after["calls"], serde_json::json!([]));
+    assert_eq!(counts(&after), [1, 0, 1, 0, 2].map(Some));
+    assert!(std::fs::remove_file(home.join("session.json")).is_ok());
+    assert_eq!(
+        activity(port)["summary"],
+        serde_json::json!({"unavailable": "the transcript cannot be read"})
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_resumed_session_counts_each_runs_calls_apart() {
+    let (home, store) = fixture("resumed");
+    span(&store, "run_finished", "2026-12-30T10:05:00Z");
+    let item = spiral_core::span::ItemRef::parse(ITEM).ok();
+    let second = spiral_core::span::Span::new(
+        spiral_core::span::span_id("spiral", "run4"),
+        "2026-12-30T11:00:00Z".to_string(),
+        item,
+        Some(4),
+        spiral_core::span::Stage::Run,
+        "run_started".to_string(),
+        "spiral".to_string(),
+        "1e2f3a4b5c6d".to_string(),
+        serde_json::Map::new(),
+    );
+    assert!(store.append(&second).is_ok(), "the span appends");
+    let message = |ts: &str, status: &str| {
+        serde_json::json!({"time": {"created": millis(ts)},
+            "content": [{"type": "tool", "id": ts, "name": "shell",
+                         "state": {"status": status, "input": {}}}]})
+    };
+    let messages = serde_json::json!({"data": [
+        message("2026-12-30T11:02:00Z", "error"),
+        message("2026-12-30T11:01:00Z", "error"),
+        message("2026-12-30T10:01:00Z", "completed"),
+    ]});
+    let written = std::fs::write(home.join("messages.json"), messages.to_string()).is_ok()
+        && std::fs::write(
+            home.join("runs/20261230T110000Z-run4-widget-i5310.log"),
+            "# run 4\n{\"type\":\"step_start\",\"sessionID\":\"ses_1\"}\n",
+        )
+        .is_ok();
+    assert!(written, "the resumed run writes");
+    let port = start_server(&home.to_string_lossy());
+    for (run, expected) in [(3, [1, 0, 1]), (4, [0, 2, 2])] {
+        let (status, body, _) = get(port, &format!("{PATH}?run={run}"));
+        assert_eq!(status, 200, "the body: {body:?}");
+        let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let counts = ["succeeded", "failed", "total"].map(|key| answer["summary"][key].as_u64());
+        assert_eq!(counts, expected.map(Some), "run {run}: {answer}");
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 

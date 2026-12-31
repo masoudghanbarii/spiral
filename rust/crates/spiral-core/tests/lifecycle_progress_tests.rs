@@ -364,6 +364,7 @@ fn the_agent_exit_folds_the_step_tuning_into_the_exit_record() {
                 json!({
                     "exit_code": 0,
                     "effort": "medium",
+                    "requested_effort": "high",
                     "advisor": "advisor/base",
                 }),
             ),
@@ -376,6 +377,7 @@ fn the_agent_exit_folds_the_step_tuning_into_the_exit_record() {
     assert_eq!(exits.len(), 1);
     assert_eq!(exits[0]["effort"], json!("medium"));
     assert_eq!(exits[0]["advisor"], json!("advisor/base"));
+    assert_eq!(exits[0]["requested_effort"], json!("high"));
     assert_eq!(
         exits[0]["exit_code"],
         json!(0),
@@ -406,6 +408,7 @@ fn the_agent_exit_folds_the_step_tuning_into_the_exit_record() {
     );
     let exits = plain[0]["exits"].as_array().expect("the exits list");
     assert_eq!(exits[0]["effort"], Value::Null);
+    assert!(exits[0].get("requested_effort").is_none());
     assert_eq!(exits[0]["advisor"], Value::Null);
 }
 

@@ -71,6 +71,8 @@ struct Services {
     conflicted: AtomicBool,
     /// No check ever starts.
     unchecked: AtomicBool,
+    /// `slow` runs on the first look and is not listed after it.
+    vanishes: AtomicBool,
     /// Checks fail: two workflow runs and a status of another program.
     red: Mutex<Red>,
 }
@@ -168,6 +170,18 @@ impl Services {
                 if path.contains("/check-runs") && self.unchecked.load(Ordering::Relaxed) =>
             {
                 (200, json!({ "check_runs": [] }))
+            }
+            ("GET", path)
+                if path.contains("/check-runs") && self.vanishes.load(Ordering::Relaxed) =>
+            {
+                let first = self.looks.fetch_add(1, Ordering::Relaxed) == 0;
+                let mut runs = vec![
+                    json!({ "name": "tests", "status": "completed", "conclusion": "success" }),
+                ];
+                if first {
+                    runs.push(json!({ "name": "slow", "status": "in_progress" }));
+                }
+                (200, json!({ "check_runs": runs }))
             }
             ("GET", path) if path.contains("/check-runs") => {
                 let done = self.looks.fetch_add(1, Ordering::Relaxed) > 1;
@@ -1888,6 +1902,38 @@ fn a_rerun_check_that_disappears_stays_red() -> Try {
     let (_, how, why) = shop.end(CHECKED)?;
     assert_ne!(how, How::Done);
     assert!(why.contains("These checks failed: lint."), "{why}");
+    Ok(())
+}
+
+/// Issue #5262: a running check that leaves the list has not passed.
+#[test]
+fn a_running_check_that_vanishes_is_no_green() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    shop.services.vanishes.store(true, Ordering::Relaxed);
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_eq!(how, How::Failed, "{why}");
+    assert!(
+        why.contains("left the list before they ended: slow."),
+        "{why}"
+    );
+    Ok(())
+}
+
+/// Issue #5262: a read of the checks that keeps failing for a moment does
+/// not end the gate.
+#[test]
+fn a_failed_read_of_the_checks_is_tried_again() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let lost = "GET /repos/o/r/commits";
+    shop.services
+        .lost
+        .lock()
+        .map_err(|e| e.to_string())?
+        .extend([lost; 4]);
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_eq!(how, How::Done, "{why}");
     Ok(())
 }
 

@@ -153,7 +153,8 @@ if(r.started_iso)parts.push('<b>started</b> '+relTime(r.started_iso));
 // named by its token and its window - visibly apart from a model retry.
 (r.quota_retries||[]).forEach(w=>parts.push('quota '+esc(w.token||'?')+' waited '+esc(w.wait_seconds!=null?w.wait_seconds+'s':'?')));
 (r.exits||[]).forEach(x=>parts.push('agent_exit '+relTime(x.ts)+' code '+esc(x.exit_code)
- +(x.effort?' effort '+esc(x.effort):'')+(x.advisor?' advisor '+esc(x.advisor):'')));
+ +(x.effort?' effort '+esc(x.effort):'')
+ +(x.requested_effort&&x.requested_effort!==x.effort?' (asked '+esc(x.requested_effort)+')':'')+(x.advisor?' advisor '+esc(x.advisor):'')));
 if(r.finished_iso)parts.push('<b>finished</b> '+relTime(r.finished_iso)+' '+fmtS(r.duration_s)
  +(r.effort||r.advisor?' <span class="dim">'+(r.effort?'effort '+esc(r.effort):'')
  +(r.effort&&r.advisor?' ':'')+(r.advisor?'advisor '+esc(r.advisor):'')+'</span>':''));
@@ -544,6 +545,12 @@ let activityFetch=0;
 function activityRow(c){const missing=c.context_missing?' · no '+c.context_missing.join(', '):'';
  return '<div><b>'+esc(c.tool)+'</b> <span class="dim">'+esc(c.status+' · '+c.title+' · '+c.message_id+missing)+
   '</span><pre style="margin:2px 0;white-space:pre-wrap">'+esc(c.arguments)+'</pre></div>';}
+function callSummary(s){if(!s)return '';
+ if(s.unavailable)return '<div class="dim">tool call counts unavailable: '+esc(s.unavailable)+'</div>';
+ return '<div class="dim">tool calls: '+esc(s.succeeded+' succeeded · '+s.failed+' failed · '+s.interrupted+
+  ' interrupted · '+s.running+' running (liveness unknown)'+(s.unknown?' · '+s.unknown+' unknown':'')+
+  ' · '+s.total+' counted in '+s.messages_read+' messages of this run in its newest session'+
+  (s.complete?'':', older ones not read')+'; child sessions not counted')+'</div>';}
 async function loadActivity(){const item=timelineItem;if(!item)return;const mine=++activityFetch;
  const box=document.getElementById('timelineCalls');let ended=false;
  try{const res=await fetch('/api/runs/'+encodeURIComponent(item)+'/activity',{cache:'no-store'});
@@ -551,7 +558,7 @@ async function loadActivity(){const item=timelineItem;if(!item)return;const mine
   if(res.status===404){box.textContent='';}
   else{const data=await res.json();if(mine!==activityFetch)return;
    if(!res.ok)throw new Error(data.message||('HTTP '+res.status));
-   ended=data.ended;box.innerHTML=data.calls.map(activityRow).join('');}}
+   ended=data.ended;box.innerHTML=callSummary(data.summary)+data.calls.map(activityRow).join('');}}
  catch(e){if(mine!==activityFetch)return;box.textContent='activity fetch failed: '+e.message;}
  if(!ended)activityTimer=setTimeout(loadActivity,2000);}
 function stopActivity(){activityFetch++;clearTimeout(activityTimer);

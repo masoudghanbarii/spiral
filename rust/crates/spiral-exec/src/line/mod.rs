@@ -29,6 +29,7 @@ use spiral_store::trace::TraceStore;
 
 use crate::connect::{now, project_of};
 
+mod check_watch;
 mod code;
 mod generic;
 mod guard;

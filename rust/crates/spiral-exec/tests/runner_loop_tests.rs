@@ -1144,6 +1144,9 @@ fn an_unprovable_effort_is_warned_and_the_applied_level_is_recorded() {
     let spans = store.read_item(&item()).spans;
     let exit = spans.iter().find(|span| span.kind == "agent_exit").unwrap();
     assert_eq!(attr(exit, "effort"), &serde_json::json!("medium"));
+    // …beside the level that was asked for (issue #5259), on the run's
+    // surface too.
+    assert_eq!(attr(exit, "requested_effort"), &serde_json::json!("high"));
     // …and on the run-finished one (the producing model's level).
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet
@@ -1241,6 +1244,14 @@ fn the_fallback_rechecks_the_model_actually_invoked() {
     assert_eq!(attr(exits[0], "effort"), &serde_json::json!("medium"));
     assert_eq!(attr(exits[1], "model"), &serde_json::json!("test/beta"));
     assert_eq!(attr(exits[1], "effort"), &serde_json::json!("minimal"));
+    assert_eq!(
+        attr(exits[0], "requested_effort"),
+        &serde_json::json!("high")
+    );
+    assert_eq!(
+        attr(exits[1], "requested_effort"),
+        &serde_json::json!("low")
+    );
     // The producing record carries the level the fallback landed on.
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet

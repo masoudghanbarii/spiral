@@ -1150,6 +1150,11 @@ pub fn model_turns_span(
     )
 }
 
+/// The `agent_exit` attribute naming the effort level that was asked for
+/// (issue #5259), beside `effort`, the one that was sent. Absent when
+/// none was asked for.
+pub const ATTR_REQUESTED_EFFORT: &str = "requested_effort";
+
 /// The span attribute naming the model a run asked for (issue #4935).
 pub const ATTR_REQUESTED_MODEL: &str = "requested_model";
 

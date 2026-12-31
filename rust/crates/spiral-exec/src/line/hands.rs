@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use spiral_core::ci_poll::Ending;
@@ -21,6 +21,7 @@ use spiral_core::harness::{May, Said};
 use spiral_store::connections;
 use spiral_store::line_runs::About;
 
+use super::check_watch::Watch;
 use super::code::{stand, Checked, Code, For, Pull, RERUN};
 use super::guard::{Holds, Mark};
 use super::tree::{put_away, Tree};
@@ -37,6 +38,8 @@ const CHECKS: Duration = Duration::from_secs(3 * 3600);
 const NO_CHECKS: Duration = Duration::from_secs(180);
 /// How long checks must stay green: some show up later than others.
 const SETTLED: Duration = Duration::from_secs(30);
+/// How many reads of the checks may fail in a row before the gate gives up.
+const UNREAD: u32 = 5;
 /// How many versions a release looks through for a free one.
 const VERSIONS: usize = 20;
 
@@ -780,11 +783,57 @@ impl Desk<'_> {
         let begun = Instant::now();
         let mut wait = 10;
         let mut again: Option<Rerun> = None;
+        let kept = |error: std::io::Error| {
+            Trouble::for_good(format!(
+                "What was seen of the checks cannot be kept: {error}"
+            ))
+        };
+        let mut watch = Watch::load(self.work.folder, &commit).map_err(kept)?;
+        let mut unread = 0;
         loop {
-            let listed = code.checks(&commit)?;
+            let listed = match code.checks(&commit) {
+                Ok(listed) => listed,
+                // A read that failed says nothing: what runs still runs.
+                Err(Trouble::Failed {
+                    for_good: false, ..
+                }) if unread < UNREAD && begun.elapsed() <= self.long(CHECKS) => {
+                    unread += 1;
+                    self.pause(wait)?;
+                    wait = (wait * 3 / 2).min(60);
+                    continue;
+                }
+                Err(trouble) => return Err(trouble),
+            };
+            unread = 0;
             let stands = match &again {
                 Some(again) => again.judge(&listed, self.long(NO_CHECKS)),
                 None => stand(&listed),
+            };
+            // GitLab lists only the newest pipeline, which takes the place
+            // of the one before.
+            let missing = match code.hub() {
+                true => {
+                    let before = watch.clone();
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+                    let now = now.map_or(0, |since| since.as_millis() as u64);
+                    let hold = self.long(NO_CHECKS).as_millis() as u64;
+                    let missing = watch.observe(&listed, now, hold);
+                    if watch != before {
+                        watch.save(self.work.folder, &commit).map_err(kept)?;
+                    }
+                    missing
+                }
+                false => Default::default(),
+            };
+            if !missing.lost.is_empty() {
+                return Err(Trouble::for_good(format!(
+                    "These checks left the list before they ended: {}.",
+                    missing.lost.join(", ")
+                )));
+            }
+            let stands = match stands {
+                Checks::Green | Checks::None if !missing.waiting.is_empty() => Checks::Pending,
+                stands => stands,
             };
             let stands = self.settled(&commit, stands)?;
             // Read on every look, the first too: a branch that conflicts
@@ -804,6 +853,12 @@ impl Desk<'_> {
             };
             match stands {
                 Checks::Green => {
+                    let (connector, scope) = code.scope(For::Checks);
+                    let settled = match code.hub() {
+                        true => format!("{} checks of {commit} settled: green", watch.ended()),
+                        false => format!("the checks of {commit} settled: green"),
+                    };
+                    (self.work.note)(connector, scope, &settled);
                     let mut out = self.outcome(&self.work.about.code);
                     out.values.insert("checked".into(), commit);
                     if let Some(unread) = unread {
