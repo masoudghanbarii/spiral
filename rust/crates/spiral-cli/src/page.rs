@@ -198,7 +198,7 @@ async function poll(){try{const res=await fetch('/api/lifecycle',{cache:'no-stor
 // fault - the terminal state comes back immediately, the backoff
 // schedule is never entered, and no further poll is scheduled.
 if(res.status===404){terminalNotFound('HTTP 404 - the lifecycle source is gone');return;}
-if(!res.ok)throw new Error('HTTP '+res.status);
+if(!res.ok)throw httpError(res.status);
 const d=await res.json();render(d);
 if(pollFailed){pollFailed=false;checkBuild();}
 // The active-run poll's cadence (issue #260): runs in flight or queued
@@ -214,7 +214,8 @@ document.getElementById('refreshed').insertAdjacentText('beforeend',' · poll '+
 // header count pill, so the pill and the in-flight table always read
 // the same snapshot revision (pitfall 1).
 pollRunning();}
-catch(e){pollFailed=true;document.getElementById('refreshed').textContent='fetch failed: '+e;pollDelayMs=POLL_FAST_MS;}
+catch(e){pollFailed=true;document.getElementById('refreshed').textContent='fetch failed: '+e;lifecycleFailed(e);
+pollDelayMs=POLL_FAST_MS;}
 finally{schedulePoll();}}
 // The not-found indication (issue #289): the terminal 404 renders
 // once - an honest, alert-role statement that the run detail source is
@@ -223,7 +224,8 @@ finally{schedulePoll();}}
 // rescheduling once the verdict is terminal.
 function terminalNotFound(reason){pollTerminal=true;
 document.getElementById('warnbar').innerHTML=
-'<div id="notFound" class="warnbar" role="alert">⚠ run detail source unavailable ('+esc(String(reason))+') - not found; not retrying</div>';}
+'<div id="notFound" class="warnbar" role="alert">⚠ run detail source unavailable ('+esc(String(reason))+') - not found; not retrying</div>';
+lifecycleFailed(httpError(404));}
 // The backoff controller: one timer, armed each read with the last read's
 // verdict - and at least POLL_FAST_MS - re-arms itself until the page is
 // closed or the poll met a terminal answer. `poll()` reads once;
@@ -279,23 +281,28 @@ async function latest(list,read,show,failed){const mine=++asked;
 try{const d=await read();if(mine<(shown[list]||0))return;shown[list]=mine;show(d);}
 catch(e){if(mine>=(shown[list]||0))failed(e);}}
 async function getJson(url){const res=await fetch(url,{cache:'no-store'});
-if(!res.ok){const err=new Error('HTTP '+res.status);err.auth=res.status===401||res.status===403;throw err;}
+if(!res.ok)throw httpError(res.status);
 return res.json();}
+function httpError(status){const err=new Error('HTTP '+status);err.auth=status===401||status===403;return err;}
 // Issue #5015: an answer that names an `error` is a failed read, never an
 // empty one.
 async function readRows(url){const d=await getJson(url);if(d.error)throw new Error(d.error);return d;}
 // A failed refresh keeps the last good table and says it is stale; the next
-// good answer repaints over the note. A `filtered` panel drops its rows: they
-// answer the previous selection.
+// good answer repaints over the note. A `filtered` panel drops its rows (they
+// answer the previous selection), and a refused caller sees none of them.
 function panelFailed(id,what,filtered){return function(e){const el=document.getElementById(id);
-const kept=!filtered&&!!el.querySelector('table');
+const kept=!filtered&&!e.auth&&!!el.querySelector('table');
 const note='<div class="warnbar" role="alert" data-read-failed>'+what+' fetch failed: '+esc(String(e))+
 (e.auth?' - sign in again':'')+(kept?' - showing the last good data, now stale':'')+'</div>';
 if(!kept){el.innerHTML=note;return;}
 const old=el.querySelector('[data-read-failed]');if(old)old.remove();
 el.insertAdjacentHTML('afterbegin',note);};}
-function pollRunning(){return latest('running',()=>readRows('/api/running_agents'),renderRunning,
-e=>{document.getElementById('refreshed').textContent='running-agents fetch failed: '+e;});}
+// A live count nobody could read is unknown, never the last one.
+function runningFailed(e){const p=document.getElementById('agents');p.className='pill dim';p.textContent='? running';
+document.title='issue-agent';panelFailed('inflight','running agents')(e);}
+function lifecycleFailed(e){runningFailed(e);
+for(const id of ['queue','runs','stream','daemon','maintenance','sources'])panelFailed(id,'lifecycle')(e);}
+function pollRunning(){return latest('running',()=>readRows('/api/running_agents'),renderRunning,runningFailed);}
 function renderRunning(d){const n=d.count==null?0:d.count;
 const pillEl=document.getElementById('agents');
 pillEl.className='pill '+(n>0?'ok':'dim');
@@ -922,7 +929,11 @@ async function markInboxRead(ids){try{const res=await fetch('/api/inbox/read',{m
  catch(e){panelFailed('inbox','mark read')(e);}}
 function cliUpdateNote(it){const c=it&&it.cli_update;if(!c)return '';
  return '<div class="warnbar">agent CLI update: needs '+esc(c.required)+', resolved '+esc(c.resolved||'unknown')+' ('+(c.ownership==='app'?'app-managed':'your own install')+')<ol>'+c.steps.map(function(s){return '<li>'+esc(s)+'</li>';}).join('')+'</ol></div>';}
-function pollItems(){return latest('workitems',()=>readRows('/api/workitems'),renderItems,panelFailed('workitems','work items'));}
+// The board and the archive are drawn from the same rows: a refused caller
+// loses them too.
+function itemsFailed(e){panelFailed('workitems','work items')(e);
+if(e.auth){lastItems=[];for(const id of ['board','archived'])panelFailed(id,'work items')(e);}}
+function pollItems(){return latest('workitems',()=>readRows('/api/workitems'),renderItems,itemsFailed);}
 // The outcome pill (issue #217): the class comes from the card's own
 // `classification` when the API spells one - `failure` bad, `success`
 // ok, `non_failure_stop` and `in_progress` warn - falling back to the

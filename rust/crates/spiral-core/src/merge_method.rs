@@ -59,7 +59,8 @@ impl MergeDecision {
 /// - `wanted` empty: nothing configured, squash as before.
 /// - `rules`: every rule of the target branch (`GET
 ///   /repos/{repo}/rules/branches/{branch}`, all pages). `None` is an
-///   incomplete or failed read, which authorizes no override.
+///   incomplete or failed read, which authorizes no override: squash if
+///   `wanted` lists it, else a refusal.
 /// - `repository`: the repository object. Its switches only narrow what
 ///   the acting identity may send; they never authorize a method.
 pub fn resolve(
@@ -71,6 +72,9 @@ pub fn resolve(
         return Ok(MergeDecision::squash("no preference configured"));
     };
     let Some(rules) = rules else {
+        if !wanted.contains(&MergeMethod::Squash) {
+            return Err("branch rules unreadable and squash is not configured".into());
+        }
         return Ok(MergeDecision::squash(
             "branch rules unreadable; preference not applied",
         ));

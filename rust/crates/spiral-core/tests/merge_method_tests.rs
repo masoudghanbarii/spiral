@@ -45,7 +45,12 @@ fn repository_switches_narrow_and_never_authorize() {
 }
 
 #[test]
-fn an_unread_rule_set_authorizes_no_override() {
-    let decided = resolve(&[Rebase], None, None);
+fn an_unread_rule_set_sends_squash_only_when_it_is_configured() {
+    let decided = resolve(&[Rebase, Squash], None, None);
     assert_eq!(decided.map(|d| d.method), Ok(Squash));
+    assert_eq!(
+        resolve(&[Rebase, Merge], None, None),
+        Err("branch rules unreadable and squash is not configured".into())
+    );
+    assert_eq!(resolve(&[], None, None).map(|d| d.method), Ok(Squash));
 }
