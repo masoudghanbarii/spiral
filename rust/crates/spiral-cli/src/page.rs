@@ -428,7 +428,7 @@ function retryCell(it){const r=it.retry||{};
  if(it.state!=='failed'&&!(it.state==='blocked'&&!it.quota_pause)&&!(it.state==='parked'&&it.cli_update))return '<span class="dim">-</span>';
  return '<button type="button" class="rbtn" data-item="'+esc(it.item)+'"'+
  (r.allowed===false?' disabled':'')+
- ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run')+
+ ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run; re-reads the issue body and its acceptance criteria')+
  '">retry</button>';}
 // The retry refusal message renders into the #retryAlert region
 // (role="alert", aria-live="assertive") so a screen reader announces it;

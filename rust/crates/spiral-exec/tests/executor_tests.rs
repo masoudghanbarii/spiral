@@ -838,9 +838,51 @@ fn a_run_verifier_renders_and_appends_the_verdict_span() {
         .expect("criteria ride along");
     assert_eq!(criteria.len(), 2);
 
+    assert_eq!(
+        span.attrs.get("criteria_source").and_then(Value::as_str),
+        Some("issue_body"),
+        "an item no run froze reads the body"
+    );
+
     // The action itself settled with a done span.
     let spans = spans_of(&h.store, &action);
     assert!(spans.iter().any(|s| s.kind == "action_done"));
+}
+
+/// The frozen list outranks the live body (issue #5071): an agent that
+/// rewrites the issue is still judged on what was asked, on every attempt.
+#[test]
+fn an_edited_issue_body_does_not_change_the_frozen_criteria() {
+    let mut h = Harness::new("verifier-frozen");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "a reviewable diff");
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let item: ItemRef = "masoudghanbarii/spiral#29".parse().expect("the item");
+    let asked = spiral_core::verify::parse_criteria(
+        "## Acceptance criteria\n\n- [ ] the first ask\n- [ ] the second ask\n",
+    );
+    let frozen = spiral_core::verify::criteria_frozen_span(&item, 1, false, &asked, NOW, FACTORY);
+    h.store.append(&frozen).expect("the freeze lands");
+    // A later freeze of another list is the same span id: the first stands.
+    let edited = spiral_core::verify::criteria_frozen_span(&item, 2, false, &[], NOW, FACTORY);
+    h.store.append(&edited).expect("the duplicate is accepted");
+
+    assert_eq!(h.exec(&run_verifier_action(), Mode::On), Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(
+        spiral_core::verify::criteria_from_span(&spans[0]),
+        asked,
+        "the frozen text, not the live body's"
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("criteria_source")
+            .and_then(Value::as_str),
+        Some("frozen")
+    );
 }
 
 #[test]

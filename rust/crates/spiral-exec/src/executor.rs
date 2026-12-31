@@ -42,7 +42,7 @@ use spiral_core::decide::{
 use spiral_core::evidence;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::verify::{
-    parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
+    frozen_criteria, parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
     VERIFIER_PROMPT_MAX_CHARS,
 };
 use spiral_core::watch::{PROBE, PROBE_FAILURE, PROBE_SUCCESS};
@@ -859,8 +859,16 @@ fn run_verifier(
 ) -> Result<(), EffectError> {
     // The issue material: title and criteria (issue #29).
     let issue = gh.issue(repo, item.issue).map_err(EffectError::Gh)?;
-    let body = issue.body.unwrap_or_default();
-    let criteria = parse_criteria(&body);
+    // The criteria frozen before the first run (issue #5071) outrank the
+    // live body, which the executing agent can edit. An item no run froze
+    // (opened by hand, or older than the freeze) reads the body.
+    let (criteria, criteria_source) = match frozen_criteria(&store.read_item(item).spans) {
+        Some(criteria) => (criteria, "frozen"),
+        None => (
+            parse_criteria(&issue.body.unwrap_or_default()),
+            "issue_body",
+        ),
+    };
 
     // The PR material: the diff and the CI checks of the head SHA.
     let diff = gh.pr_diff(repo, pr).map_err(EffectError::Gh)?;
@@ -991,6 +999,8 @@ fn run_verifier(
             // #4971).
             span.attrs.insert("model_source".into(), source.into());
             span.attrs.insert("model_position".into(), n.into());
+            span.attrs
+                .insert("criteria_source".into(), criteria_source.into());
             span
         });
         return match verdict.overall {

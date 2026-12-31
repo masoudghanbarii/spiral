@@ -276,6 +276,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(
         item_kinds(&store),
         [
+            "criteria_frozen",
             "run_started",
             "credential_resolved",
             "context_assembled",
@@ -374,6 +375,7 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     assert_eq!(
         item_kinds(&store),
         [
+            "criteria_frozen",
             "run_started",
             "credential_resolved",
             "context_assembled",

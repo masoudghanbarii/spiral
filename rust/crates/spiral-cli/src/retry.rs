@@ -22,7 +22,7 @@ use spiral_store::factory_files::load_factory;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::path::{Path, PathBuf};
 
-pub(crate) const USAGE: &str = "usage: spiral retry (--retry-of <ref> | <ref>) [--home <dir>] [--root <dir>]\n\nthe command line's retry-of surface (issue #3706): the operator twin of\nPOST /api/runs/{item}/retry - the same verdicts, the same span, no API.\n<ref> is a work item (`owner/repo#n`) or a run (a bare integer any one\nitem's `run_started` span carries). A blank reference is a refusal, not\na new task; an unknown reference starts nothing.\nExits 0 accepted (one JSON line), 2 refused.";
+pub(crate) const USAGE: &str = "usage: spiral retry (--retry-of <ref> | <ref>) [--home <dir>] [--root <dir>]\n\nthe command line's retry-of surface (issue #3706): the operator twin of\nPOST /api/runs/{item}/retry - the same verdicts, the same span, no API.\n<ref> is a work item (`owner/repo#n`) or a run (a bare integer any one\nitem's `run_started` span carries). A blank reference is a refusal, not\na new task; an unknown reference starts nothing.\nThe rerun reads the issue body again: its acceptance criteria, when it\nlists any, replace the ones the item was judged on.\nExits 0 accepted (one JSON line), 2 refused.";
 
 /// The refusal exit (the CLI's validation class - `usage` across the CLI).
 const REFUSED: i32 = 2;

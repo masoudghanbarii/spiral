@@ -6880,6 +6880,126 @@ fn a_quota_exhaustion_pauses_the_walk_on_a_durable_record() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Runs the item once on a payload of `action` carrying `body`, a second
+/// after the run before it, and answers the list the verifier would judge.
+fn frozen_after(store: &TraceStore, action: &str, body: &str, at: f64) -> Option<Vec<String>> {
+    let mut queued = job(at);
+    queued.payload = Some(json!({ "action": action, "issue": { "body": body } }));
+    let queue = JobQueue::new();
+    let (run, _) = queue.push(queued.clone());
+    let ticks = [at; 200];
+    let mut now = clock(&ticks);
+    run_one(
+        &FakeGitHub::new(),
+        &FakeAgentRunner::new(),
+        store,
+        &config(&["alpha"]),
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    spiral_core::verify::frozen_criteria(&store.read_item(&item()).spans)
+        .map(|criteria| criteria.into_iter().map(|c| c.text).collect())
+}
+
+/// The freeze (issue #5071): the checklist off the whole queued body - past
+/// the prompt's clip - stands through later runs, until a person's retry
+/// reads an edited one. A body with no list removes nothing.
+#[test]
+fn a_frozen_checklist_stands_until_a_retry_reads_a_new_one() {
+    let store = store("criteria-freeze");
+    let first = format!(
+        "{}\n## Acceptance criteria\n\n- [ ] the ask\n",
+        "context ".repeat(2_000)
+    );
+    let edited = "## Acceptance criteria\n\n- [x] the new ask\n";
+    let asked = Some(vec!["the ask".to_string()]);
+    assert_eq!(frozen_after(&store, "opened", &first, 10.0), asked);
+    assert_eq!(frozen_after(&store, "edited", edited, 20.0), asked);
+    assert_eq!(frozen_after(&store, "retry", "", 30.0), asked);
+    let renewed = Some(vec!["the new ask".to_string()]);
+    assert_eq!(frozen_after(&store, "retry", edited, 40.0), renewed);
+    assert_eq!(frozen_after(&store, "opened", &first, 50.0), renewed);
+}
+
+/// A first run with no checklist freezes nothing (issue #5071), so criteria
+/// added afterwards are judged instead of skipped for good.
+#[test]
+fn a_run_without_criteria_freezes_nothing() {
+    let store = store("criteria-none");
+    assert_eq!(frozen_after(&store, "opened", "no list here", 10.0), None);
+    assert_eq!(frozen_after(&store, "opened", "", 20.0), None);
+    assert_eq!(
+        frozen_after(
+            &store,
+            "opened",
+            "## Acceptance criteria\n\n- [ ] added later\n",
+            30.0
+        ),
+        Some(vec!["added later".to_string()])
+    );
+}
+
+/// One account, one window (issue #5051): a pause whose words name no
+/// reset waits for the one another open wait of the provider knows.
+#[test]
+fn a_quota_pause_takes_the_window_another_run_knows() {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    let dir = temp_dir("quota-shared-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript("alpha", "the step failed: insufficient_quota")
+        .with_runs_dir(&dir);
+    let store = store("quota-shared");
+    let mut sibling = quota_record(
+        &ItemRef {
+            owner: "masoudghanbarii".into(),
+            repo: "spiral".into(),
+            issue: 77,
+        },
+        7,
+        "qr-sibling",
+        1,
+        7_200,
+        (7_200.0, 9_000.0),
+        RetryStatus::Open,
+    );
+    sibling.reset_known = true;
+    RetryStore::open(store.home())
+        .expect("the retry store")
+        .save(&sibling)
+        .expect("the sibling wait");
+
+    let cfg = config(&["alpha"]);
+    let queue = JobQueue::new();
+    let queued = job(1.0);
+    let (run, _) = queue.push(queued.clone());
+    let mut now = clock(&[]);
+    let outcome = run_one(
+        &FakeGitHub::new(),
+        &agent,
+        &store,
+        &cfg,
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    match outcome {
+        RunOutcome::QuotaPaused { wait_seconds, .. } => assert_eq!(wait_seconds, 7_200),
+        other => panic!("expected a quota pause, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The resume (test 2 of issue #158): a job whose payload names an
 /// open record's token resumes the wait from the recorded position -
 /// the same worktree, the prompt carrying the window's story, the
@@ -9131,14 +9251,15 @@ fn a_cli_park_is_retried_into_a_new_run() {
         None,
         None,
         &job(998.0),
-        7,
+        // Far past the queue's own counter, which other tests advance.
+        7_000,
         None,
         &mut now,
     );
 
     let spans = store.read_item(&item()).spans;
     let plan = spiral_core::retry::plan(&spans);
-    assert_eq!(plan.map(|plan| plan.of_run), Ok(7));
+    assert_eq!(plan.map(|plan| plan.of_run), Ok(7_000));
     let ticket = Span::new(
         span_id("test", "cli-retry"),
         iso(Some(2000.0)).unwrap_or_default(),

@@ -1205,8 +1205,11 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#4694): panicking_calls 6883 -> 6888 for the waiting-jobs
 # capacity regression tests; no product code panics; every other limit is
 # untouched.
+# Ratchet (#5071, #5051): panicking_calls 6888 -> 6894 for the frozen
+# criteria and shared quota window regression tests; no product code panics;
+# every other limit is untouched.
 name = "panicking_calls"
-limit = 6888
+limit = 6894
 since = "2026-12-30T00:00:00Z"
 
 [[quality_budget.metrics]]
