@@ -244,6 +244,8 @@ pub fn resume_refusal(record: Option<&CheckpointRecord>, now_epoch: f64) -> Opti
 /// its refusal names the ending, the status outranks the clock.
 pub fn past_deadline(record: &CheckpointRecord, now_epoch: f64) -> bool {
     record.status == CheckpointStatus::Open
+        // Answered in time (issue #4982): the resume may run late.
+        && record.answer.is_none()
         && record
             .deadline_epoch
             .is_some_and(|deadline| now_epoch >= deadline)

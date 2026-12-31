@@ -157,6 +157,7 @@ pub mod repo_slug;
 pub mod result_delivery;
 pub mod retry;
 pub mod review;
+pub mod review_feedback;
 pub mod review_history;
 pub mod run_activity;
 pub mod run_artifact;

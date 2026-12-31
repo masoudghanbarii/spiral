@@ -20,8 +20,8 @@ use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner, St
 use spiral_exec::github::{FakeGitHub, GitHub, Issue};
 use spiral_exec::runner::{
     queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
-    serve, sweep_expired_checkpoints, sweep_quota_retries, Current, JobQueue, RunOutcome,
-    RunnerConfig,
+    serve, sweep_answered_checkpoints, sweep_expired_checkpoints, sweep_quota_retries, Current,
+    JobQueue, RunOutcome, RunnerConfig,
 };
 use spiral_store::trace::TraceStore;
 use spiral_test_timing::{check_headroom, Readiness, ReadinessGate};
@@ -6102,6 +6102,174 @@ fn a_checkpoint_mark_pauses_the_run_and_releases_the_slot() {
         "the paused item keeps its assignee"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One span on `item()`'s trail, `second` seconds after the epoch.
+fn trail_span(store: &TraceStore, kind: &str, second: u32) {
+    let ts = format!("1970-01-01T00:00:{second:02}Z");
+    let span = Span::new(
+        span_id("spiral", &format!("{kind}-{second}")),
+        ts,
+        Some(item()),
+        Some(29),
+        Stage::Run,
+        kind,
+        "spiral",
+        "v",
+        Default::default(),
+    );
+    assert!(store.append(&span).is_ok());
+}
+
+/// An open pause of `item()` as the runner records one, deadline in the past.
+fn open_pause(
+    store: &TraceStore,
+    token: &str,
+) -> Result<spiral_store::checkpoint_store::CheckpointStore, Box<dyn std::error::Error>> {
+    use spiral_core::checkpoint::{CheckpointRecord, CheckpointRequest};
+    let checkpoints = spiral_store::checkpoint_store::CheckpointStore::open(store.home())?;
+    let request = CheckpointRequest {
+        question: "Which branch?".into(),
+        position: "the fold".into(),
+        timeout_s: Some(60),
+    };
+    trail_span(store, "run_started", 1);
+    store.append(&spiral_core::runner::checkpoint_span(
+        &item(),
+        29,
+        token,
+        &request,
+        None,
+        None,
+        "1970-01-01T00:00:02Z",
+        "v",
+    ))?;
+    checkpoints.save(&CheckpointRecord::open(
+        &item(),
+        29,
+        token.into(),
+        &request,
+        "1970-01-01T00:00:00Z",
+        None,
+        Some(("1970-01-01T00:01:00Z".into(), 60.0)),
+    ))?;
+    Ok(checkpoints)
+}
+
+/// Issue #4982: an answer recorded on a pause is queued for the item
+/// that asked, once, and an answered pause never expires afterwards.
+#[test]
+fn an_answered_pause_is_queued_once_for_the_item_that_asked(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = store("checkpoint-answered");
+    let cfg = config(&["alpha"]);
+    let gh = FakeGitHub::new().with_issue(REPO, 41, issue());
+    let queue = JobQueue::new();
+    let checkpoints = open_pause(&store, "cp-asked")?;
+
+    assert_eq!(sweep_answered_checkpoints(&queue, &gh, &store, 10.0), 0);
+    assert!(!checkpoints.record_answer("cp-asked", "late", 61.0)?);
+    assert!(checkpoints.record_answer("cp-asked", "main", 10.0)?);
+    assert!(!checkpoints.record_answer("cp-asked", "other", 10.0)?);
+
+    assert_eq!(sweep_expired_checkpoints(&gh, &store, &cfg, 500.0), 0);
+    assert_eq!(sweep_answered_checkpoints(&queue, &gh, &store, 500.0), 1);
+    assert_eq!(sweep_answered_checkpoints(&queue, &gh, &store, 501.0), 0);
+    let (job, run) = queue.try_pop().ok_or("no job")?;
+    assert_eq!(job.item, item());
+    let payload = job.payload.clone().ok_or("no payload")?;
+    assert_eq!(
+        payload["resume"],
+        json!({"token": "cp-asked", "answer": "main"})
+    );
+    assert_eq!(payload["issue"]["number"], 41);
+
+    // The queued job resumes the pause with the answer in its prompt.
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1);
+    let mut now = clock(&[502.0, 503.0]);
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &job, run, None, &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run,
+            status: "success".into()
+        }
+    );
+    assert!(agent.builder_calls()[0].prompt.contains("main"));
+    let ended = checkpoints.load("cp-asked")?.ok_or("no record")?;
+    assert_eq!(
+        ended.status,
+        spiral_core::checkpoint::CheckpointStatus::Resumed
+    );
+    Ok(())
+}
+
+/// Issue #4982: an answer to a pause the item has moved past is not
+/// queued: denied, cancelled, closed, run again, or a closed issue.
+#[test]
+fn a_stale_answer_is_never_queued() -> Result<(), Box<dyn std::error::Error>> {
+    let cases: [(&str, &[&str]); 5] = [
+        ("denied", &["run_denied"]),
+        ("cancelled", &["checkpoint_cancelled"]),
+        ("closed", &["issue_closed"]),
+        ("rerun", &["run_started", "checkpoint"]),
+        ("shut", &[]),
+    ];
+    for (name, later) in cases {
+        let store = store(&format!("checkpoint-stale-{name}"));
+        let mut issue = issue();
+        if name == "shut" {
+            issue.state = "closed".into();
+        }
+        let gh = FakeGitHub::new().with_issue(REPO, 41, issue);
+        let queue = JobQueue::new();
+        let checkpoints = open_pause(&store, "cp-old")?;
+        assert!(checkpoints.record_answer("cp-old", "main", 10.0)?);
+        for (kind, second) in later.iter().zip(3..) {
+            trail_span(&store, kind, second);
+        }
+        assert_eq!(
+            sweep_answered_checkpoints(&queue, &gh, &store, 500.0),
+            0,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+/// Issue #4982: a resume naming another item's token is refused, and the
+/// pause stays open for the item that asked.
+#[test]
+fn an_answer_for_another_item_resumes_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let store = store("checkpoint-crossed");
+    let cfg = config(&["alpha"]);
+    let checkpoints = open_pause(&store, "cp-theirs")?;
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let gh = FakeGitHub::new();
+    let mut crossed = job(10.0);
+    crossed.item = "masoudghanbarii/spiral#42".parse()?;
+    crossed.payload = Some(json!({"resume": {"token": "cp-theirs", "answer": "main"}}));
+    let mut now = clock(&[10.0, 11.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &crossed, 30, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "checkpoint_unknown".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 0);
+    let kept = checkpoints.load("cp-theirs")?.ok_or("no record")?;
+    assert_eq!(kept.status, spiral_core::checkpoint::CheckpointStatus::Open);
+    Ok(())
 }
 
 /// The resume (test 4 of issue #160): a job whose payload names an
