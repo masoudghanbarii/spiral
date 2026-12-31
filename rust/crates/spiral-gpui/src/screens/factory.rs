@@ -128,6 +128,19 @@ pub enum Act {
     Take(usize, bool),
 }
 
+/// What lies over the cards, each to be drawn at its place: filled while the
+/// cards are laid out, drawn once they all are.
+#[derive(Clone, Default)]
+pub struct Lifted(std::rc::Rc<std::cell::RefCell<Vec<Raised>>>);
+
+type Raised = (gpui::Point<gpui::Pixels>, gpui::AnyElement);
+
+impl std::fmt::Debug for Lifted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lifted")
+    }
+}
+
 /// What the pointer is on: a card, or one port of it.
 pub type Pointed = (Place, Option<Out>);
 
@@ -248,6 +261,8 @@ pub struct View {
     pub hovered: [Option<Pointed>; 2],
     /// Set by the press that lands on a card, for the ground under it.
     pub on_card: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The port names and the rename box of the cards being drawn.
+    pub lifted: Lifted,
     /// The port whose wire is in hand.
     pub armed: Option<(Place, Out)>,
     /// The card the keyboard points that wire at.
@@ -351,7 +366,9 @@ pub fn factory(
                 .into_any_element(),
         })
         // The panel lies over the end of the line; this lets it scroll out.
-        .child(div().h(px(if view.folded { 60.0 } else { 300.0 })));
+        .child(div().h(px(if view.folded { 60.0 } else { 300.0 })))
+        // Over every card, and still cut off and covered as they are.
+        .child(layer(view.lifted.clone()));
     // While space is down the whole canvas is one thing to drag, its cards
     // too.
     let hand = view.hand.then(|| {
@@ -369,6 +386,7 @@ pub fn factory(
         .relative()
         .flex_1()
         .min_h(px(0.0))
+        .overflow_hidden()
         .child(match &view.start {
             Some(start) => factory_start::start(start, on).into_any_element(),
             None => area.into_any_element(),
@@ -421,6 +439,44 @@ pub fn factory(
                 .children((!empty).then(|| panel(view, file, on)))
                 .children(view.settings.as_ref().map(|open| inspector(open, on))),
         )
+}
+
+/// Note where `of` puts an element by the box this stands in, for [`layer`].
+fn lift(
+    onto: &Lifted,
+    element: gpui::AnyElement,
+    of: impl FnOnce(gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> + 'static,
+) -> impl IntoElement {
+    let onto = onto.clone();
+    gpui::canvas(
+        move |bounds, _, _| onto.0.borrow_mut().push((of(bounds), element)),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Draw what was lifted off the cards. It comes after them all, so it lies
+/// over them; it is part of the canvas, so whatever covers or cuts off the
+/// canvas does the same to it.
+fn layer(lifted: Lifted) -> impl IntoElement {
+    gpui::canvas(
+        move |_, window, cx| {
+            let lifted = std::mem::take(&mut *lifted.0.borrow_mut());
+            let lifted = lifted.into_iter().map(|(at, mut element)| {
+                let room = gpui::AvailableSpace::MinContent;
+                element.prepaint_as_root(at, gpui::size(room, room), window, cx);
+                element
+            });
+            lifted.collect::<Vec<_>>()
+        },
+        |_, lifted, window, cx| {
+            for mut element in lifted {
+                element.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
 }
 
 fn act(act: Act) -> ShellAction {
@@ -1313,11 +1369,8 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
             .child(format!("id: {id}"));
         // Laid over what is below, so that no card moves to make room.
         let popover = div()
-            .absolute()
-            .top_full()
-            .left_0()
+            .font_family(FONT_UI)
             .w(px(CARD * z))
-            .mt(px(4.0))
             .px(px(10.0))
             .pb(px(8.0))
             .border_1()
@@ -1327,7 +1380,9 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
             .occlude()
             .child(name)
             .child(control);
-        Some(gpui::deferred(popover))
+        Some(lift(&view.lifted, popover.into_any_element(), |card| {
+            card.bottom_left() + gpui::point(px(0.0), px(4.0))
+        }))
     });
     let (on_card, pointed, onto) = (view.on_card.clone(), card.place.clone(), on.clone());
     div()
@@ -1368,22 +1423,25 @@ fn port_top(ports: &[Out], at: usize) -> f32 {
     PORT + (at as f32 - count.saturating_sub(1) as f32 / 2.0) * apart(ports)
 }
 
-/// A port's name: its height, and how far under its port's middle it is moved.
-/// No name of a card covers another's: none is taller than the ports are
-/// apart, and the failing way's clears the lowest way on.
-fn name_place(ports: &[Out], at: usize, z: f32) -> (f32, f32) {
-    let height = 12.0_f32.min(apart(ports) * z);
+/// The height of a port's name, at every size of the canvas.
+const NAME_LINE: f32 = 12.0;
+
+/// How far from its port's middle a name stands, on a canvas drawn `z` times
+/// as large. The names keep their size, so where the ports are closer than a
+/// name is high they spread about the middle one, and the failing way's stays
+/// under the lowest way on.
+fn name_shift(ports: &[Out], at: usize, z: f32) -> f32 {
+    let spread = z.max(NAME_LINE / apart(ports));
+    let middle = |way: usize| PORT * z + (port_top(ports, way) - PORT) * spread;
+    let top = port_top(ports, at) * z;
+    if ports.get(at) != Some(&Out::Error) {
+        return middle(at) - top;
+    }
     let lowest = (0..ports.len())
         .filter(|way| ports[*way] != Out::Error)
-        .map(|way| port_top(ports, way))
-        .fold(None, |low: Option<f32>, top| {
-            Some(low.map_or(top, |low| low.max(top)))
-        });
-    let under = match (ports.get(at), lowest) {
-        (Some(Out::Error), Some(lowest)) => (height - (port_top(ports, at) - lowest) * z).max(0.0),
-        _ => 0.0,
-    };
-    (height, under)
+        .map(middle)
+        .reduce(f32::max);
+    lowest.map_or(0.0, |low| (low + NAME_LINE - top).max(0.0))
 }
 
 fn square(color: u32) -> Div {
@@ -1408,7 +1466,7 @@ fn port(view: &View, card_at: usize, at: usize, on: &OnAction) -> impl IntoEleme
         || view.hovered.iter().flatten().any(|(place, port)| {
             *place == card.place && port.as_ref().is_none_or(|port| *port == out)
         });
-    let (height, under) = name_place(&card.ports, at, view.zoom.scale());
+    let shift = name_shift(&card.ports, at, view.zoom.scale());
     let name_selector = format!("port-label-{}-{}", card.place.key(), out.label());
     let color = match &out {
         _ if armed => GOLD400,
@@ -1446,21 +1504,20 @@ fn port(view: &View, card_at: usize, at: usize, on: &OnAction) -> impl IntoEleme
             onto(act(what), window, cx)
         })
         .when(named, |port| {
-            // Over the card beside it, which is drawn later.
-            port.child(gpui::deferred(
-                div()
-                    .debug_selector(move || name_selector.clone())
-                    .absolute()
-                    .left(px(PORT_REACH))
-                    .top(px((PORT_REACH - height) / 2.0 + under))
-                    .px(px(3.0))
-                    .bg(rgb(GROUND))
-                    .whitespace_nowrap()
-                    .text_size(px(BADGE_SIZE.min(height)))
-                    .line_height(px(height))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(label),
-            ))
+            let name = div()
+                .debug_selector(move || name_selector.clone())
+                .px(px(3.0))
+                .bg(rgb(GROUND))
+                .font_family(FONT_UI)
+                .whitespace_nowrap()
+                .text_size(px(BADGE_SIZE))
+                .line_height(px(NAME_LINE))
+                .text_color(rgb(TEXT_SOFT))
+                .child(label);
+            port.child(lift(&view.lifted, name.into_any_element(), move |port| {
+                let top = px((PORT_REACH - NAME_LINE) / 2.0 + shift);
+                port.origin + gpui::point(px(PORT_REACH), top)
+            }))
         });
     press(part, Feel::Fitted(2.0), move |_, window, cx| {
         on(act(arm.clone()), window, cx)

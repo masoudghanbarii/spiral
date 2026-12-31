@@ -2005,8 +2005,15 @@ impl Shell {
             }
             // A wire in hand is let go by its own buttons and esc.
             Act::Unpick => {
-                if line.draft.armed.is_none() && line.draft.picked.take().is_some() {
-                    self.field = None;
+                let loose = line.draft.armed.is_none() && line.draft.picked.is_some();
+                // Open settings are the picked card's, and keep it.
+                if loose && self.settings.is_none() {
+                    if let Some(line) = self.factory() {
+                        line.draft.picked = None;
+                    }
+                    if self.field == Some(Field::Rename) {
+                        self.field = None;
+                    }
                     cx.notify();
                 }
                 return;
@@ -2806,6 +2813,7 @@ impl Shell {
             picked: draft.picked.clone(),
             hovered: line.hovered.clone(),
             on_card: Default::default(),
+            lifted: Default::default(),
             armed: draft.armed.clone(),
             aim: line.aim.clone(),
             rename: {
@@ -9658,7 +9666,10 @@ mod tests {
                 .into_iter()
                 .filter_map(|out| port_named(cx, "size", out))
                 .collect();
-            assert!(names.len() >= 2, "{names:?}");
+            assert_eq!(names.len(), 3, "{names:?}");
+            for name in &names {
+                assert!(name.size.height >= gpui::px(12.0), "{zoom}: {names:?}");
+            }
             for (at, one) in names.iter().enumerate() {
                 for other in &names[at + 1..] {
                     assert!(
@@ -9669,6 +9680,66 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The names and the rename box lie over the cards and under what covers
+    /// the canvas (PR 6405's review).
+    #[gpui::test]
+    fn what_covers_the_canvas_covers_a_cards_rename_box(cx: &mut TestAppContext) {
+        // A card just above the file's panel: its box falls under it.
+        const LINE: &str = "version: 1\nname: ship\ntrigger:\n  type: prompt\nsteps:\n  - id: build\n    block: agent.coding\nlayout:\n  build: [500, 400]\n";
+        let dir = desk_home("covered-box");
+        assert!(factory_file::write(&dir, LINE).is_ok());
+        let (shell, cx) = canvas_on(&dir, cx);
+        shell.update(cx, |shell, cx| {
+            let place = spiral_core::factory_line::canvas::Place::Step("build".into());
+            shell.act_on_factory(super::factory::Act::Pick(place), cx);
+        });
+        let start = middle(cx, "rename-start");
+        let panel = cx.debug_bounds("factory-yaml-panel");
+        assert!(
+            panel.is_some_and(|panel| panel.contains(&start)),
+            "{panel:?} {start:?}"
+        );
+        clicks(cx, start, 1);
+        assert!(shell.read_with(cx, |shell, _| shell.renaming.is_none()));
+        // With the panel folded away, the box is there to be used.
+        shell.update(cx, |shell, cx| {
+            if let Some(line) = shell.factory() {
+                line.folded = true;
+            }
+            cx.notify();
+        });
+        let start = middle(cx, "rename-start");
+        clicks(cx, start, 1);
+        assert!(shell.read_with(cx, |shell, _| shell.renaming.is_some()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn empty_ground_leaves_open_settings_and_their_card(cx: &mut TestAppContext) {
+        let dir = desk_home("ground-settings");
+        assert!(factory_file::write(&dir, SMALL_LINE).is_ok());
+        let (shell, cx) = canvas_on(&dir, cx);
+        let card = middle(cx, "card-tell");
+        clicks(cx, card, 2);
+        let trigger = cx.debug_bounds("card-trigger.card").map(|card| card.origin);
+        let ground = trigger.unwrap_or_default() + gpui::point(gpui::px(20.0), gpui::px(-8.0));
+        clicks(cx, ground, 1);
+        shell.update(cx, |shell, _| {
+            assert!(shell.settings.is_some() && shell.field.is_some());
+            assert!(shell
+                .factory()
+                .is_some_and(|line| line.draft.picked.is_some()));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `deferred` paints after the whole window, over the palette and the
+    /// menus, and is cut off by nothing.
+    #[test]
+    fn the_canvas_defers_no_painting() {
+        assert!(!include_str!("screens/factory.rs").contains("deferred("));
     }
 
     #[gpui::test]
