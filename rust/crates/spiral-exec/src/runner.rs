@@ -1981,6 +1981,37 @@ pub fn run_one(
         }
     }
 
+    // The resumed run keeps the model it paused on (issue #5037).
+    let bound_config;
+    let config = match &quota_resume {
+        None => config,
+        Some(record) => {
+            let spans = store.read_item(item).spans;
+            match spiral_core::model_pin::resume_chain(
+                &config.chain,
+                &spans,
+                &record.model,
+                &record.created_at,
+            ) {
+                Some(chain) => {
+                    bound_config = RunnerConfig {
+                        chain,
+                        ..config.clone()
+                    };
+                    &bound_config
+                }
+                None => {
+                    let ts = iso(Some(now())).unwrap_or_default();
+                    refuse_unbound_resume(&holds, record, item, run, job.owner.as_deref(), &ts);
+                    return RunOutcome::Denied {
+                        repo: repo_full,
+                        reason: RESUME_MODEL_UNAVAILABLE.to_string(),
+                    };
+                }
+            }
+        }
+    };
+
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run -
     // no span, no label, no comment, and nothing orphaned (the
@@ -6181,6 +6212,57 @@ fn cancel_quota_wait(holds: &Holds<'_>, item: &ItemRef, token: &str, run: u64, t
                 "The quota wait was cancelled (issue #158): the pause \
                  `{token}` ended with no retry - the run failed. Reopening \
                  the issue queues it fresh."
+            ),
+            holds.marker,
+        ),
+    );
+}
+
+/// The stable code of a resume whose model the chain no longer holds.
+pub const RESUME_MODEL_UNAVAILABLE: &str = "quota_resume_model_unavailable";
+
+/// End a wait whose bound model is gone (issue #5037). The wait closes, or
+/// the sweep would requeue it into the same refusal forever.
+fn refuse_unbound_resume(
+    holds: &Holds<'_>,
+    record: &spiral_core::quota::RetryCheckpoint,
+    item: &ItemRef,
+    run: u64,
+    owner: Option<&str>,
+    ts: &str,
+) {
+    let model = display_model(&record.model);
+    let token = &record.token;
+    let why = format!(
+        "the resume of quota wait `{token}` was refused \
+         ({RESUME_MODEL_UNAVAILABLE}): the paused run used `{model}`, which \
+         `models.chain` no longer offers"
+    );
+    append(
+        holds.store,
+        &run_denied_span(
+            item,
+            run,
+            ts,
+            holds.factory_version,
+            RESUME_MODEL_UNAVAILABLE,
+            owner,
+            &why,
+        ),
+    );
+    if !holds.end_wait(item, token, Ending::Cancelled, ts) {
+        return;
+    }
+    let _ = holds.github.comment(
+        &format!("{}/{}", item.owner, item.repo),
+        item.issue,
+        &report_comment(
+            Phase::Fail,
+            run,
+            "none",
+            &format!(
+                "`{RESUME_MODEL_UNAVAILABLE}`: {why}. No other model was \
+                 substituted. Reopening the issue queues it fresh."
             ),
             holds.marker,
         ),

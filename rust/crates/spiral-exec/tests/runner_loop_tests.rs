@@ -7129,6 +7129,106 @@ fn a_resume_job_continues_the_quota_walk_from_its_position() {
     assert!(read.ended_at.is_some(), "the closing stamp stands");
 }
 
+/// The binding (issue #5037): a resume runs the model the paused run used,
+/// whatever leads the chain by then; a switch made since the pause wins.
+#[test]
+fn a_quota_resume_keeps_its_model_when_the_default_changes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    for (switch, expected) in [(None, "alpha"), (Some("beta"), "beta")] {
+        let store = store(&format!("quota-bound-{expected}"));
+        let cfg = config(&["beta", "alpha"]);
+        let token = "qr-bound";
+        let open = quota_record(
+            &item(),
+            29,
+            token,
+            1,
+            900,
+            (1_600.0, 3_400.0),
+            RetryStatus::Open,
+        );
+        RetryStore::open(store.home())?.save(&open)?;
+        if let Some(model) = switch {
+            let ts = iso(Some(900.0)).ok_or("no stamp")?;
+            let span = spiral_core::model_pin::switch_span(&item(), &[], model, "test", &ts);
+            store.append(&span)?;
+        }
+        let agent = FakeAgentRunner::new()
+            .with_build_exit(expected, 0)
+            .with_worktree_commits(1);
+        let mut resume = job(998.0);
+        resume.payload = Some(json!({ "quota_resume": { "token": token } }));
+        let ramp: Vec<f64> = (0..40).map(|i| 1000.0 + f64::from(i)).collect();
+        let mut now = clock(&ramp);
+
+        run_one(
+            &FakeGitHub::new(),
+            &agent,
+            &store,
+            &cfg,
+            None,
+            None,
+            &resume,
+            12,
+            None,
+            &mut now,
+        );
+
+        let models: Vec<String> = agent.builder_calls().into_iter().map(|c| c.model).collect();
+        assert_eq!(models, [expected]);
+    }
+    Ok(())
+}
+
+/// A bound model the chain no longer offers: a stable code, the wait closed,
+/// and no other model substituted.
+#[test]
+fn a_quota_resume_without_its_model_is_refused_by_code() -> Result<(), Box<dyn std::error::Error>> {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    let store = store("quota-unbound");
+    let cfg = config(&["beta"]);
+    let token = "qr-unbound";
+    let open = quota_record(
+        &item(),
+        29,
+        token,
+        1,
+        900,
+        (1_600.0, 3_400.0),
+        RetryStatus::Open,
+    );
+    RetryStore::open(store.home())?.save(&open)?;
+    let agent = FakeAgentRunner::new();
+    let gh = FakeGitHub::new();
+    let mut resume = job(998.0);
+    resume.payload = Some(json!({ "quota_resume": { "token": token } }));
+    let mut now = clock(&[1_000.0, 1_001.0, 1_002.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &resume, 12, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "quota_resume_model_unavailable".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 0);
+    assert!(item_kinds(&store).iter().any(|kind| kind == "run_denied"));
+    let read = RetryStore::open(store.home())?
+        .load(token)?
+        .ok_or("no record")?;
+    assert_eq!(read.status, RetryStatus::Cancelled, "no requeue loop");
+    Ok(())
+}
+
 /// The cancel (test 3 of issue #158): a payload naming the token ends
 /// the wait - the record closes `cancelled`, the item fails in place,
 /// and the token's next resume is refused. A cancel naming no open
