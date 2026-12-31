@@ -2490,6 +2490,25 @@ impl GhCli {
         })
     }
 
+    /// The three review surfaces of one pull request (issue #4973): the
+    /// review bodies, the inline threads and the conversation. Any failed
+    /// read fails the whole call.
+    pub fn review_feedback(&self, repo: &str, pr: u64) -> Result<Value, GhError> {
+        let pages = |path: String| {
+            self.gh_json(&[
+                "api".to_string(),
+                format!("repos/{repo}/{path}?per_page=100"),
+                "--paginate".into(),
+                "--slurp".into(),
+            ])
+        };
+        Ok(serde_json::json!({
+            "reviews": pages(format!("pulls/{pr}/reviews"))?,
+            "inline": pages(format!("pulls/{pr}/comments"))?,
+            "conversation": pages(format!("issues/{pr}/comments"))?,
+        }))
+    }
+
     /// Run a `gh` call whose success is its exit status and whose stdout
     /// this caller does not parse - the write calls, `api` (issue #26:
     /// the status response body needs no reading).

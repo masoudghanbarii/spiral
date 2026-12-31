@@ -78,6 +78,7 @@ fn main() {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("canon") => std::process::exit(canon::run(&argv[1..])),
         Some("ci") => std::process::exit(ci::run(&argv[1..])),
+        Some("mcp") => std::process::exit(spiral_cli::mcp_server::run(&argv[1..])),
         Some("assignment") => std::process::exit(assignment::run(&argv[1..])),
         Some("batch") => std::process::exit(batch::run(&argv[1..])),
         Some("automation") => std::process::exit(automation::run(&argv[1..])),
