@@ -1861,6 +1861,8 @@ pub fn run_one(
             Ok(reader) => reader.load(&request.token).ok().flatten(),
             Err(_) => None,
         };
+        // An answer reaches only the item that asked (issue #4982).
+        let record = record.filter(|record| record.item == item.to_string());
         let t_now = now();
         match spiral_core::checkpoint::resume_refusal(record.as_ref(), t_now) {
             Some(refusal) => {
@@ -6334,6 +6336,91 @@ pub fn sweep_expired_checkpoints(
     expired
 }
 
+/// Queue the resume of every open pause a person has answered (issue
+/// #4982). The job is for the item the record names, never one the
+/// request chose. Nothing is queued unless the item still waits on this
+/// very pause and its issue is open. A failed issue read leaves the
+/// record for the next pass. Returns how many resumes it queued.
+pub fn sweep_answered_checkpoints(
+    queue: &JobQueue,
+    github: &dyn GitHub,
+    store: &TraceStore,
+    now: f64,
+) -> usize {
+    let records = spiral_store::checkpoint_store::CheckpointStore::open(store.home())
+        .ok()
+        .and_then(|checkpoints| checkpoints.list().ok())
+        .unwrap_or_default();
+    let mut queued = 0usize;
+    for record in records {
+        let Some(answer) = record.answer.as_deref() else {
+            continue;
+        };
+        if record.status != spiral_core::checkpoint::CheckpointStatus::Open {
+            continue;
+        }
+        let Ok(item) = record.item.parse::<ItemRef>() else {
+            continue;
+        };
+        if !due_to_requeue(queue, &item) {
+            continue;
+        }
+        // Denied, cancelled, closed or run again since: the answer is stale.
+        let spans = store.read_item(&item).spans;
+        let paused_at = spans
+            .iter()
+            .find(|span| {
+                span.kind == "checkpoint"
+                    && span.attrs.get("token").and_then(serde_json::Value::as_str)
+                        == Some(record.token.as_str())
+            })
+            .map(|span| &span.ts);
+        if spiral_core::state::fold(&spans).state
+            != Some(spiral_core::state::ItemState::AwaitingInput)
+            || paused_at.is_none_or(|paused| {
+                spans
+                    .iter()
+                    .any(|span| span.kind == "run_started" && &span.ts > paused)
+            })
+        {
+            continue;
+        }
+        let repo_full = format!("{}/{}", item.owner, item.repo);
+        let issue = match github.issue(&repo_full, item.issue) {
+            Ok(issue) => issue,
+            Err(error) => {
+                eprintln!(
+                    "spiral runner: answered checkpoint {item}: the issue read failed ({error})"
+                );
+                continue;
+            }
+        };
+        if issue.state != "open" {
+            continue;
+        }
+        let mut payload = retry_payload(&issue, &repo_full, None);
+        payload["resume"] = serde_json::json!({"token": record.token, "answer": answer});
+        // A run id already on the trail would dedup the new spans away.
+        bump_run_ids(spans.iter().filter_map(|span| span.run).max().unwrap_or(0));
+        queue.push_elevated(IntakeJob {
+            item,
+            event: "retry".into(),
+            action: "requeue".into(),
+            delivery: record.token.clone(),
+            queued_epoch: now,
+            payload: Some(payload),
+            owner: None,
+            runner: None,
+            model: None,
+            force_start: false,
+            stage: String::new(),
+            step: String::new(),
+        });
+        queued += 1;
+    }
+    queued
+}
+
 /// The quota wait's sweep (issue #158), the mirror of the checkpoint
 /// deadline's: every open record that outlived its move leaves the
 /// anti-forever-wait contract - a record past its deadline is one
@@ -7031,6 +7118,9 @@ pub fn serve(
                 // deadline passed leaves the line even when nothing
                 // else wakes it.
                 sweep_expired_checkpoints(github, store, config, tick);
+                if pull_parked.is_empty() {
+                    sweep_answered_checkpoints(queue, github, store, tick);
+                }
                 // The quota wait's sweep (issue #158): the same idle
                 // window - a wait the deadline passed expires, a wait
                 // whose window passed unheld requeues, even when
