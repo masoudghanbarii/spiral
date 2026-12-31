@@ -7012,7 +7012,8 @@ fn a_resume_job_continues_the_quota_walk_from_its_position() {
 /// The binding (issue #5037): a resume runs the model the paused run used,
 /// whatever leads the chain by then; a switch made since the pause wins.
 #[test]
-fn a_quota_resume_keeps_its_model_when_the_default_changes() {
+fn a_quota_resume_keeps_its_model_when_the_default_changes(
+) -> Result<(), Box<dyn std::error::Error>> {
     use spiral_core::quota::RetryStatus;
     use spiral_store::retry_store::RetryStore;
 
@@ -7029,14 +7030,11 @@ fn a_quota_resume_keeps_its_model_when_the_default_changes() {
             (1_600.0, 3_400.0),
             RetryStatus::Open,
         );
-        RetryStore::open(store.home())
-            .expect("the retry store")
-            .save(&open)
-            .expect("the record saves");
+        RetryStore::open(store.home())?.save(&open)?;
         if let Some(model) = switch {
-            let ts = iso(Some(900.0)).expect("the stamp");
+            let ts = iso(Some(900.0)).ok_or("no stamp")?;
             let span = spiral_core::model_pin::switch_span(&item(), &[], model, "test", &ts);
-            store.append(&span).expect("the switch appends");
+            store.append(&span)?;
         }
         let agent = FakeAgentRunner::new()
             .with_build_exit(expected, 0)
@@ -7062,12 +7060,13 @@ fn a_quota_resume_keeps_its_model_when_the_default_changes() {
         let models: Vec<String> = agent.builder_calls().into_iter().map(|c| c.model).collect();
         assert_eq!(models, [expected]);
     }
+    Ok(())
 }
 
 /// A bound model the chain no longer offers: a stable code, the wait closed,
 /// and no other model substituted.
 #[test]
-fn a_quota_resume_without_its_model_is_refused_by_code() {
+fn a_quota_resume_without_its_model_is_refused_by_code() -> Result<(), Box<dyn std::error::Error>> {
     use spiral_core::quota::RetryStatus;
     use spiral_store::retry_store::RetryStore;
 
@@ -7083,10 +7082,7 @@ fn a_quota_resume_without_its_model_is_refused_by_code() {
         (1_600.0, 3_400.0),
         RetryStatus::Open,
     );
-    RetryStore::open(store.home())
-        .expect("the retry store")
-        .save(&open)
-        .expect("the record saves");
+    RetryStore::open(store.home())?.save(&open)?;
     let agent = FakeAgentRunner::new();
     let gh = FakeGitHub::new();
     let mut resume = job(998.0);
@@ -7106,12 +7102,11 @@ fn a_quota_resume_without_its_model_is_refused_by_code() {
     );
     assert_eq!(agent.build_calls(), 0);
     assert!(item_kinds(&store).iter().any(|kind| kind == "run_denied"));
-    let read = RetryStore::open(store.home())
-        .expect("the retry store")
-        .load(token)
-        .expect("the load reads")
-        .expect("the record exists");
+    let read = RetryStore::open(store.home())?
+        .load(token)?
+        .ok_or("no record")?;
     assert_eq!(read.status, RetryStatus::Cancelled, "no requeue loop");
+    Ok(())
 }
 
 /// The cancel (test 3 of issue #158): a payload naming the token ends
