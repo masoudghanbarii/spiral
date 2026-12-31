@@ -27,7 +27,8 @@ use crate::screens::factory_start::{self, Start};
 
 use crate::look::px;
 use crate::shell::{
-    acts, framed_screen, inert, rename_control, OnAction, Rename, SearchText, ShellAction,
+    acts, acts_said, framed_screen, inert, rename_control, OnAction, Rename, SearchText,
+    ShellAction,
 };
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY,
@@ -503,7 +504,11 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                 false => part.text_color(rgb(TEXT_MUTED)),
             })
             .child(words);
-        acts(id, on, act, Feel::Fitted(RADIUS_CONTROL), part)
+        let tip = match id {
+            "factory-template" => "Follow the shared line: this project keeps no file of its own",
+            _ => "Give this project a line of its own",
+        };
+        acts_said(id, on, act, Feel::Fitted(RADIUS_CONTROL), tip, part)
     };
     let subtitle = format!(
         "{} · how this project ships software{}",
@@ -594,11 +599,12 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                 ))
         }))
         .children((view.start.is_none()).then(|| {
-            acts(
+            acts_said(
                 "factory-save",
                 on,
                 act(Act::Save),
                 Feel::Gold(RADIUS_MD),
+                "Write the line to spiral.factory.yaml (⌘S)",
                 div()
                     .px(px(14.0))
                     .py(px(7.0))
@@ -943,6 +949,10 @@ fn shelf_of(shelf: Shelf, width: f32, on: &OnAction) -> impl IntoElement {
                 Dragged::New(new, name.into()),
                 |dragged, _, _, cx: &mut App| cx.new(|_| dragged.clone()),
             );
+            let tip = "Drag it onto the canvas, or click to add it at the end";
+            let part = part
+                .debug_selector(move || format!("block-{name}"))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into());
             pressed(part, RADIUS_CONTROL, act(Act::Append(new)), on)
         });
     // In a column the margins add up, as they do in the frame.
@@ -1537,8 +1547,9 @@ fn wiring_bar(view: &View, on: &OnAction) -> Option<impl IntoElement> {
         card.title,
         out.label()
     );
-    let button = |id: &'static str, words: &'static str, what: Act| {
+    let button = |id: &'static str, words: &'static str, tip: &'static str, what: Act| {
         let part = div()
+            .debug_selector(move || id.into())
             .px(px(10.0))
             .py(px(3.0))
             .border_1()
@@ -1546,7 +1557,7 @@ fn wiring_bar(view: &View, on: &OnAction) -> Option<impl IntoElement> {
             .rounded(px(RADIUS_CONTROL))
             .text_color(rgb(TEXT))
             .child(words);
-        acts(id, on, act(what), Feel::Fitted(RADIUS_CONTROL), part)
+        acts_said(id, on, act(what), Feel::Fitted(RADIUS_CONTROL), tip, part)
     };
     Some(
         div()
@@ -1562,8 +1573,18 @@ fn wiring_bar(view: &View, on: &OnAction) -> Option<impl IntoElement> {
             .text_size(px(LABEL_SIZE))
             .text_color(rgb(TEXT_SOFT))
             .child(div().flex_1().min_w(px(0.0)).child(words))
-            .child(button("factory-unwire", "Remove wire", Act::Unwire))
-            .child(button("factory-disarm", "Cancel · esc", Act::Disarm)),
+            .child(button(
+                "factory-unwire",
+                "Remove wire",
+                "Take the wire off this port (⌫)",
+                Act::Unwire,
+            ))
+            .child(button(
+                "factory-disarm",
+                "Cancel · esc",
+                "Let go of the port; nothing changes",
+                Act::Disarm,
+            )),
     )
 }
 
@@ -1758,18 +1779,20 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
         .font_family(FONT_MONO)
         .text_size(px(LABEL_SIZE))
         .line_height(px(16.0))
-        .child(div().flex_1().child(acts(
+        .child(div().flex_1().child(acts_said(
             "factory-panel",
             on,
             act(Act::FoldPanel),
             Feel::Fitted(0.0),
+            "Fold or open the file panel",
             head,
         )))
-        .child(acts(
+        .child(acts_said(
             "factory-open-file",
             on,
             act(Act::ShowFile),
             Feel::Words,
+            "Edit the line as spiral.factory.yaml (⌘⇧Y)",
             div()
                 .text_color(rgb(TEXT_MUTED))
                 .child("Canvas ⇄ YAML round-trip"),

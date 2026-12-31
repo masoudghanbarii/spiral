@@ -1,0 +1,408 @@
+//! Matrix rows of the shell and canvas slices (#4959) that no test held:
+//! the drawn keys, what a line says with nothing to act on, and the words
+//! under the pointer. None of it stands in for a click-through.
+
+use gpui::{
+    Entity, Modifiers, MouseButton, NavigationDirection, TestAppContext, VisualTestContext,
+};
+use spiral_core::factory_line::canvas::Place;
+use spiral_core::settings_tabs::SettingsTab;
+use spiral_gpui::menus::{native, Command, MenuCommand};
+use spiral_gpui::shell::ShellAction;
+
+use super::shell_tests::{act, click, command, projects, says, window};
+use super::{PaletteMode, Screen, Shell, CHANGELOG_URL};
+
+fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+/// Rest the pointer on a drawn part and read what comes up.
+fn tip(cx: &mut VisualTestContext, part: &'static str, words: &'static str) {
+    let at = cx.debug_bounds(part);
+    assert!(at.is_some(), "{part} is not drawn");
+    let at = at.map(|bounds| bounds.center()).unwrap_or_default();
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let shown: &'static str = format!("tip: {words}").leak();
+    assert!(cx.debug_bounds(shown).is_some(), "{shown}");
+}
+
+/// A Terminal with one command that ran.
+fn ran(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| {
+        let turn = shell.blocks.start("echo hi", None, 1).unwrap_or(0);
+        let ended = ["hi".to_string(), "\u{1e}0\u{1e}/tmp".to_string()];
+        shell.blocks.hear(turn, &ended, 2);
+        shell.show(Screen::Terminal, window, cx);
+        shell.refresh_blocks(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// MI6 to MI18, MI46, MI47, MI64, MI69 to MI78, MI81, MI83, MI87: on a
+/// fresh home each line says why it does nothing.
+#[gpui::test]
+fn a_line_with_nothing_to_act_on_says_why(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    for wanted in [
+        Command::ClearBlocks,
+        Command::CopyBlock,
+        Command::CopyCommand,
+        Command::CopyOutput,
+        Command::PreviousBlock,
+        Command::NextBlock,
+        Command::AllBlocks,
+        Command::BlockTop,
+        Command::BlockBottom,
+        Command::AttachBlocks,
+        Command::FindInTerminal,
+        Command::FindInBlock,
+        Command::BookmarkBlock,
+        Command::RenameTab,
+        Command::CloseTab,
+        Command::CloseOtherTabs,
+        Command::CloseTabsBelow,
+        Command::MoveTabUp,
+        Command::MoveTabDown,
+        Command::Navigation,
+        Command::History,
+        Command::FilesPalette,
+        Command::GoToLine,
+    ] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.toast = None;
+            shell.run_menu(wanted, window, cx);
+        });
+        shell.read_with(cx, |shell, _| {
+            assert!(!shell.palette_open && shell.toast.is_some(), "{wanted:?}");
+        });
+    }
+}
+
+/// MI1, MI48, MI55 and MI16 to MI18: the keys the frames print.
+#[gpui::test]
+fn the_keys_the_frames_print_answer(cx: &mut TestAppContext) {
+    cx.update(native::bind);
+    let (a, b) = projects("drawn-keys");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    let screen = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.screen);
+    cx.simulate_keystrokes("cmd-l");
+    assert!(screen(cx) == Screen::Terminal);
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(screen(cx) == Screen::NewConversation);
+    cx.simulate_keystrokes("alt-cmd-o");
+    assert_eq!(cx.opened_url().as_deref(), Some(CHANGELOG_URL));
+
+    ran(&shell, cx);
+    cx.simulate_keystrokes("cmd-up cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("echo hi\nhi"));
+    cx.simulate_keystrokes("shift-cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("echo hi"));
+    cx.simulate_keystrokes("alt-shift-cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("hi"));
+    // Words selected on the command line are what ⌘C means.
+    cx.simulate_input("typed");
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(clipboard(cx).as_deref(), Some("typed"));
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+}
+
+/// MI36 to MI42: the Edit menu's keys on the command line.
+#[gpui::test]
+fn the_edit_keys_work_on_the_command_line(cx: &mut TestAppContext) {
+    cx.update(native::bind);
+    let (shell, cx) = window(cx, None, &[]);
+    cx.simulate_keystrokes("cmd-l");
+    let line =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.command_line.clone());
+    cx.simulate_input("make");
+    cx.simulate_keystrokes("cmd-a cmd-x");
+    assert_eq!(
+        (line(cx).as_str(), clipboard(cx).as_deref()),
+        ("", Some("make"))
+    );
+    cx.simulate_keystrokes("cmd-v cmd-v");
+    assert_eq!(line(cx), "makemake");
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(line(cx), "make");
+    cx.simulate_keystrokes("shift-cmd-z");
+    assert_eq!(line(cx), "makemake");
+    cx.dispatch_action(MenuCommand(Command::ClearField));
+    assert_eq!(line(cx), "");
+}
+
+/// MI29, MI52 to MI57, MI79, MI80, MI85, MI86, W62 and W63: the lines that
+/// open something open it.
+#[gpui::test]
+fn the_menu_lines_that_open_something_open_it(cx: &mut TestAppContext) {
+    cx.update(native::bind);
+    let (shell, cx) = window(cx, None, &[]);
+    let docked = shell.read_with(cx, |shell, _| shell.left_panel);
+    cx.dispatch_action(MenuCommand(Command::TogglePanel));
+    assert_eq!(shell.read_with(cx, |shell, _| shell.left_panel), !docked);
+    cx.dispatch_action(MenuCommand(Command::FocusTerminal));
+    assert!(shell.read_with(cx, |shell, _| shell.screen == Screen::Terminal));
+    cx.dispatch_action(MenuCommand(Command::Conversation));
+    assert!(shell.read_with(cx, |shell, _| shell.screen == Screen::NewConversation));
+    cx.dispatch_action(MenuCommand(Command::Palette));
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.palette_open && shell.palette_mode == PaletteMode::Commands);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(MenuCommand(Command::Changelog));
+    assert_eq!(cx.opened_url().as_deref(), Some(CHANGELOG_URL));
+    for tab in [
+        SettingsTab::About,
+        SettingsTab::Referrals,
+        SettingsTab::Account,
+        SettingsTab::Privacy,
+        SettingsTab::Knowledge,
+        SettingsTab::McpServers,
+        SettingsTab::Shortcuts,
+    ] {
+        cx.dispatch_action(MenuCommand(Command::Settings(tab)));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2, "{tab:?}");
+    }
+}
+
+/// W6: the mouse's side buttons go back and forward.
+#[gpui::test]
+fn the_mouse_buttons_go_back_and_forward(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    let screen = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.screen);
+    act(&shell, cx, ShellAction::OpenTemplates);
+    assert!(screen(cx) == Screen::Templates);
+    let at = gpui::point(gpui::px(700.0), gpui::px(500.0));
+    for (direction, wanted) in [
+        (NavigationDirection::Back, Screen::NewConversation),
+        (NavigationDirection::Forward, Screen::Templates),
+    ] {
+        cx.simulate_mouse_down(at, MouseButton::Navigate(direction), Modifiers::default());
+        cx.run_until_parked();
+        assert!(screen(cx) == wanted);
+    }
+}
+
+/// W10, W61 and M9: the sidebar's and the logo's buttons say what they do,
+/// and the palette adds and removes a project.
+#[gpui::test]
+fn the_projects_buttons_say_what_they_do(cx: &mut TestAppContext) {
+    let (a, b) = projects("tips");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    tip(cx, "said: Add a project folder", "Add a project folder");
+    tip(
+        cx,
+        "project-remove-0",
+        "Takes it off this list. No files are deleted.",
+    );
+    tip(cx, "tipped-logo-menu-tip", "Spiral menu: Settings");
+    // W64: a narrow window gives the panel a button of its own.
+    cx.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(900.0)));
+    cx.run_until_parked();
+    tip(
+        cx,
+        "tipped-open-projects",
+        "Show or hide the Projects panel",
+    );
+    cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(900.0)));
+    cx.run_until_parked();
+    let folders =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.state.desk.folders.len());
+    assert_eq!(folders(cx), 2);
+    let first = shell.read_with(cx, |shell, _| {
+        shell.state.desk.folders.keys().next().cloned()
+    });
+    act(
+        &shell,
+        cx,
+        ShellAction::NewSession(first.unwrap_or_default()),
+    );
+    command(&shell, cx, "remove current project");
+    if folders(cx) == 2 {
+        // It asks first when there is something to lose.
+        command(&shell, cx, "remove current project");
+    }
+    assert_eq!(folders(cx), 1);
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+}
+
+/// W17, W49 to W52, W54, W56, W66, W67 and W71: the factory's controls say
+/// what they do, and the file is a key away from the canvas.
+#[gpui::test]
+fn the_factory_controls_say_what_they_do(cx: &mut TestAppContext) {
+    cx.update(native::bind);
+    let (a, b) = projects("factory-tips");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    command(&shell, cx, "factory templates");
+    click(cx, "use-template-0");
+    says(
+        cx,
+        &[
+            "Follow the shared line: this project keeps no file of its own",
+            "Give this project a line of its own",
+            "Write the line to spiral.factory.yaml (⌘S)",
+            "Fold or open the file panel",
+            "Edit the line as spiral.factory.yaml (⌘⇧Y)",
+        ],
+    );
+    tip(
+        cx,
+        "block-Prompt",
+        "Drag it onto the canvas, or click to add it at the end",
+    );
+    shell.update(cx, |shell, cx| {
+        let text = shell.factory().map(|line| line.draft.text().to_string());
+        let text = text.unwrap_or_default();
+        let step = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("- id: "));
+        assert!(step.is_some(), "the template has a step: {text}");
+        let step = Place::Step(step.unwrap_or_default().into());
+        shell.act_on_factory(super::factory::Act::Pick(step), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("w");
+    says(
+        cx,
+        &[
+            "Take the wire off this port (⌫)",
+            "Let go of the port; nothing changes",
+        ],
+    );
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("cmd-shift-y");
+    assert!(shell.read_with(cx, |shell, _| shell.screen == Screen::FactoryFile));
+    says(
+        cx,
+        &[
+            "Back to the canvas (⌘⇧Y)",
+            "Write the file (⌘S)",
+            "What each step may touch, and back",
+        ],
+    );
+    cx.simulate_keystrokes("cmd-shift-y");
+    assert!(shell.read_with(cx, |shell, _| shell.screen == Screen::Factory));
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+}
+
+/// W35: each palette entry does what it names. Add project folder opens the
+/// system's picker, which the test platform has none of.
+#[gpui::test]
+fn every_palette_entry_acts(cx: &mut TestAppContext) {
+    let (a, b) = projects("entries");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    let first = shell.read_with(cx, |shell, _| {
+        shell.state.desk.folders.keys().next().cloned()
+    });
+    act(
+        &shell,
+        cx,
+        ShellAction::NewSession(first.unwrap_or_default()),
+    );
+    let screen = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.screen);
+    for (words, lands) in [
+        ("terminal", Screen::Terminal),
+        ("fleet overview", Screen::Overview),
+        ("focus work items", Screen::Fleet),
+        ("new agent conversation", Screen::NewConversation),
+        ("go back", Screen::Fleet),
+        ("go forward", Screen::NewConversation),
+        ("focus projects", Screen::Fleet),
+    ] {
+        command(&shell, cx, words);
+        assert!(screen(cx) == lands, "{words}");
+    }
+    command(&shell, cx, "search work items");
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.field == Some(super::Field::Items));
+    });
+    cx.simulate_keystrokes("escape");
+    command(&shell, cx, "close palette");
+    assert!(shell.read_with(cx, |shell, _| !shell.palette_open));
+    command(&shell, cx, "settings");
+    assert_eq!(cx.windows().len(), 2);
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+}
+
+/// MI71, MI72, MI86 and MI107.
+#[gpui::test]
+fn the_tab_and_window_lines_move_about(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    let screen = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.screen);
+    for (line, lands) in [
+        (Command::NextTab, Screen::Terminal),
+        (Command::PreviousTab, Screen::NewConversation),
+        (Command::Find, Screen::Fleet),
+        (Command::Conversation, Screen::NewConversation),
+    ] {
+        cx.dispatch_action(MenuCommand(line));
+        cx.run_until_parked();
+        assert!(screen(cx) == lands, "{line:?}");
+        if line == Command::Find {
+            shell.read_with(cx, |shell, _| {
+                assert!(shell.field == Some(super::Field::Items));
+            });
+        }
+    }
+}
+
+/// W9, W17, W45, W49, W68 to W70: a new project's canvas is empty until a
+/// template is chosen by number, and a moved card is where it was left after
+/// a restart.
+#[gpui::test]
+fn a_new_canvas_keeps_what_was_put_on_it(cx: &mut TestAppContext) {
+    cx.update(native::bind);
+    let (a, b) = projects("canvas-kept");
+    let home = {
+        let (shell, cx) = window(cx, None, &[]);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.state.desk.folders.is_empty(), "a first run is empty");
+        });
+        shell.read_with(cx, |shell, _| shell.home.clone())
+    };
+    assert!(spiral_gpui::folders::add(&home, &a, &[]).is_ok());
+    let open = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        says(cx, &["This project's factory line"]);
+        click(cx, "said: This project's factory line");
+        assert!(shell.read_with(cx, |shell, _| shell.screen == Screen::Factory));
+    };
+    let card = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.debug_bounds("card-trigger.card").map(|card| card.origin)
+    };
+    let kept = {
+        let (shell, cx) = window(cx, Some(&home), &[]);
+        open(&shell, cx);
+        assert!(cx.debug_bounds("factory-start").is_some(), "empty");
+        cx.simulate_keystrokes("1");
+        let start = card(cx);
+        assert!(start.is_some(), "the number chose a template");
+        let from = cx.debug_bounds("card-trigger.card");
+        let from = from.map(|card| card.center()).unwrap_or_default();
+        let to = from + gpui::point(gpui::px(60.0), gpui::px(300.0));
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + gpui::point(gpui::px(3.0), gpui::px(3.0)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        let moved = card(cx);
+        assert_ne!(moved, start);
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(card(cx), start, "undone");
+        cx.simulate_keystrokes("shift-cmd-z");
+        assert_eq!(card(cx), moved, "redone");
+        cx.simulate_keystrokes("cmd-s");
+        moved
+    };
+    let (shell, cx) = window(cx, Some(&home), &[]);
+    open(&shell, cx);
+    assert_eq!(card(cx), kept);
+    command(&shell, cx, "factory templates");
+    says(cx, &["Keep this project's line as your own template"]);
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+    let _ = std::fs::remove_dir_all(b);
+}

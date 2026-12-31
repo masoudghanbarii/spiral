@@ -188,6 +188,7 @@ fn header(on: &OnAction) -> impl IntoElement {
             div()
                 .id("new-project")
                 .flex_shrink_0()
+                .debug_selector(|| "said: Add a project folder".into())
                 .tooltip(|_, cx| cx.new(|_| Tip("Add a project folder".into())).into())
                 .child(
                     div()
@@ -233,6 +234,7 @@ fn remove_row(at: usize, key: String, on: &OnAction) -> impl IntoElement {
         div()
             .id(("project-remove", at))
             .flex_shrink_0()
+            .debug_selector(move || format!("project-remove-{at}"))
             .tooltip(|_, cx| {
                 cx.new(|_| Tip("Takes it off this list. No files are deleted.".into()))
                     .into()

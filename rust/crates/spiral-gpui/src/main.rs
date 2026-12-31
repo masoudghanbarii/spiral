@@ -5,6 +5,8 @@
 //! into messages: which rows show, their order and what is selected are the
 //! core's to decide.
 
+#[cfg(test)]
+mod shell_gap_tests;
 mod shell_history;
 mod shell_library;
 mod shell_search;
@@ -3030,9 +3032,18 @@ impl Shell {
                 self.show(to, window, cx);
             }
             Command::ClearBlocks => {
+                if self.blocks.is_empty() {
+                    self.toast = Some((
+                        "No block to clear".into(),
+                        "Run a command in the Terminal first.",
+                    ));
+                }
                 self.blocks.clear();
                 self.refresh_blocks(cx);
             }
+            // ⌘C over a selected block, while the command line has its own
+            // selection: the selection is what was meant.
+            Command::CopyBlock if self.field_selects() => self.edit_command(Command::Copy, cx),
             Command::CopyBlock | Command::CopyCommand | Command::CopyOutput => {
                 // The selected blocks, else the newest.
                 let mut blocks = self.blocks.picked_text();
@@ -4406,6 +4417,15 @@ impl Shell {
     /// One Edit-menu command on the field they act on: the palette's line
     /// while it is open, else the keyed field. A command with nothing to do
     /// changes nothing.
+    /// Whether the field being typed in has words selected.
+    fn field_selects(&mut self) -> bool {
+        let Some(field) = self.edit_target() else {
+            return false;
+        };
+        let edit = self.edit_of(field);
+        edit.caret != edit.anchor
+    }
+
     fn edit_command(&mut self, command: Command, cx: &mut Context<Self>) {
         let Some(field) = self.edit_target() else {
             return;

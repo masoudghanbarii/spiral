@@ -235,6 +235,28 @@ pub(crate) fn acts(
     )
 }
 
+/// [`acts`] that also says what it does under the pointer. The tip is on the
+/// part itself, so nothing is laid out differently.
+pub(crate) fn acts_said(
+    id: &'static str,
+    on: &OnAction,
+    action: ShellAction,
+    feel: Feel,
+    tip: &'static str,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let on = on.clone();
+    let part = div()
+        .id(id)
+        .debug_selector(move || format!("said: {tip}"))
+        .flex_shrink_0()
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .child(content);
+    press(part, feel, move |_, window, cx| {
+        on(action.clone(), window, cx)
+    })
+}
+
 /// A search field's line (issue #3947): what it holds, whether the
 /// keyboard types into it, and where its caret stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

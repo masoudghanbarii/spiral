@@ -26,7 +26,7 @@ use crate::kit::{colored, mixed};
 use crate::layout::{Panel, FRAME_WIDTH};
 use crate::look::px;
 use crate::screens::factory::Act;
-use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction, TitleBarStatus};
+use crate::shell::{acts, acts_said, framed_screen, inert, OnAction, ShellAction, TitleBarStatus};
 use crate::theme::{
     ALPHA_GOLD_SELECTION, BORDER, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY, FONT_MONO, FONT_UI,
     GOLD400, GOLD500, GROUND, HEADING_WEIGHT, LABEL_SIZE, ON_GOLD, RADIUS_CONTROL, RADIUS_MD,
@@ -172,11 +172,12 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                         )),
                 ),
         )
-        .child(acts(
+        .child(acts_said(
             "yaml-canvas",
             on,
             ShellAction::Factory(Act::ShowCanvas),
             Feel::Fitted(RADIUS_MD),
+            "Back to the canvas (⌘⇧Y)",
             words(false)
                 .px(px(12.0))
                 // The frame's ⇄ makes its line this much taller.
@@ -187,11 +188,12 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT_SOFT))
                 .child(sync),
         ))
-        .child(acts(
+        .child(acts_said(
             "yaml-save",
             on,
             ShellAction::Factory(Act::Save),
             Feel::Gold(RADIUS_MD),
+            "Write the file (⌘S)",
             words(true)
                 .px(px(14.0))
                 .bg(rgb(GOLD500))
@@ -625,11 +627,12 @@ pub fn facts(view: &View, width: f32, on: &OnAction) -> impl IntoElement {
                         .text_color(rgb(TEXT_MUTED))
                         .child(div().flex_1().min_w(px(0.0)).child(about))
                         .when(view.ran && !view.scopes_shown, |line| {
-                            line.child(acts(
+                            line.child(acts_said(
                                 "yaml-proof",
                                 on,
                                 ShellAction::Factory(Act::SaveProof),
                                 Feel::Fitted(RADIUS_CONTROL),
+                                "Save the newest run's proof to a file",
                                 div().text_color(rgb(TEXT_SOFT)).child("Save proof"),
                             ))
                         }),
@@ -643,11 +646,12 @@ pub fn facts(view: &View, width: f32, on: &OnAction) -> impl IntoElement {
                         .children(steps),
                 ),
         )
-        .child(acts(
+        .child(acts_said(
             "yaml-scopes",
             on,
             ShellAction::Factory(Act::Scopes),
             Feel::Fitted(RADIUS_MD),
+            "What each step may touch, and back",
             card().flex_shrink_0().child(secrets),
         ))
 }
