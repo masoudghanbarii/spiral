@@ -265,6 +265,8 @@ struct Factory {
     drawn: factory::Spots,
     /// The port whose wire is in hand, and the card the keys point it at.
     aim: Option<spiral_core::factory_line::canvas::Place>,
+    /// The card and the port under the pointer.
+    hovered: [Option<factory::Pointed>; 2],
     pan: factory::Pan,
     zoom: factory::Zoom,
     file: gpui::ScrollHandle,
@@ -1780,6 +1782,7 @@ impl Shell {
                     flow: Default::default(),
                     drawn: Default::default(),
                     aim: None,
+                    hovered: Default::default(),
                     pan: Default::default(),
                     zoom: Default::default(),
                     file: Default::default(),
@@ -1997,6 +2000,26 @@ impl Shell {
                 line.draft.armed = Some((from, out));
                 line.aim = None;
                 self.field = None;
+                cx.notify();
+                return;
+            }
+            // A wire in hand is let go by its own buttons and esc.
+            Act::Unpick => {
+                if line.draft.armed.is_none() && line.draft.picked.take().is_some() {
+                    self.field = None;
+                    cx.notify();
+                }
+                return;
+            }
+            Act::Hover(what, over) => {
+                // Card and port are told apart, and each only lets go of
+                // itself: the one left may be told after the one reached.
+                let slot = &mut line.hovered[usize::from(what.1.is_some())];
+                if over {
+                    *slot = Some(what);
+                } else if slot.as_ref() == Some(&what) {
+                    *slot = None;
+                }
                 cx.notify();
                 return;
             }
@@ -2781,6 +2804,8 @@ impl Shell {
             origin: draft.origin().into(),
             unsaved: draft.unsaved(),
             picked: draft.picked.clone(),
+            hovered: line.hovered.clone(),
+            on_card: Default::default(),
             armed: draft.armed.clone(),
             aim: line.aim.clone(),
             rename: {
@@ -8615,6 +8640,7 @@ mod tests {
                     flow: Default::default(),
                     drawn: Default::default(),
                     aim: None,
+                    hovered: Default::default(),
                     pan: Default::default(),
                     zoom: Default::default(),
                     file: Default::default(),
@@ -9526,6 +9552,122 @@ mod tests {
             shell.settings_view("o/a").and_then(|view| view.none)
         });
         assert_eq!(none.as_deref(), Some("The trigger is set in the file."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether a port's name is drawn.
+    fn port_named(
+        cx: &mut VisualTestContext,
+        card: &str,
+        out: &str,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        cx.run_until_parked();
+        cx.debug_bounds(format!("port-label-{card}-{out}").leak())
+    }
+
+    /// Ports are named only while they, or their card, are picked or pointed
+    /// at (matrix row W73).
+    #[gpui::test]
+    fn a_port_is_named_only_while_picked_or_pointed_at(cx: &mut TestAppContext) {
+        let dir = desk_home("port-names");
+        let (shell, cx) = canvas_on(&dir, cx);
+        shell.update(cx, |shell, cx| {
+            choose_standard(shell);
+            // The file's panel out of the way of the drag.
+            if let Some(line) = shell.factory() {
+                line.folded = true;
+            }
+            cx.notify();
+        });
+        let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+        // Any card dragged: the cards stand where they are put from then on.
+        let from = middle(cx, "card-build");
+        let to = from + gpui::point(gpui::px(20.0), gpui::px(400.0));
+        cx.simulate_mouse_down(from, left, none);
+        cx.simulate_mouse_move(from + gpui::point(gpui::px(3.0), gpui::px(3.0)), left, none);
+        cx.simulate_mouse_move(to, left, none);
+        cx.simulate_mouse_up(to, left, none);
+        let picked = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, _| {
+                shell.factory().and_then(|line| line.draft.picked.clone())
+            })
+        };
+        assert!(picked(cx).is_some(), "the card moved is picked");
+        let condition = shell.update(cx, |shell, _| {
+            let line = shell.factory()?;
+            let canvas = spiral_core::factory_line::canvas::canvas(line.draft.line());
+            assert!(canvas.cards.iter().any(|card| card.at.is_some()));
+            let card = canvas
+                .cards
+                .iter()
+                .find(|card| card.title == "Changes requested?");
+            card.map(|card| card.place.key())
+        });
+        let condition = condition.unwrap_or_default();
+        let card: &'static str = format!("card-{condition}").leak();
+        // A press on the empty ground lets the picked card go.
+        let top = cx.debug_bounds("card-trigger.card").map(|card| card.origin);
+        let ground = top.unwrap_or_default() + gpui::point(gpui::px(20.0), gpui::px(-8.0));
+        cx.simulate_mouse_move(ground, None, none);
+        cx.simulate_click(ground, none);
+        cx.run_until_parked();
+        assert_eq!(picked(cx), None);
+        for out in ["yes", "no"] {
+            assert_eq!(port_named(cx, &condition, out), None, "{out}");
+        }
+        // Pointed at, the card names them; left, it does not.
+        let at = middle(cx, card);
+        cx.simulate_mouse_move(at, None, none);
+        for out in ["yes", "no"] {
+            assert!(port_named(cx, &condition, out).is_some(), "{out}");
+        }
+        cx.simulate_mouse_move(ground, None, none);
+        assert_eq!(port_named(cx, &condition, "yes"), None);
+        // One port pointed at names that one.
+        let port = middle(cx, format!("port-{condition}-yes").leak());
+        let beyond = port + gpui::point(gpui::px(5.0), gpui::px(0.0));
+        cx.simulate_mouse_move(beyond, None, none);
+        assert!(port_named(cx, &condition, "yes").is_some());
+        assert_eq!(port_named(cx, &condition, "no"), None);
+        cx.simulate_mouse_move(ground, None, none);
+        // Picked, the names stay once the pointer has left.
+        let at = middle(cx, card);
+        cx.simulate_mouse_move(at, None, none);
+        cx.simulate_click(at, none);
+        cx.simulate_mouse_move(ground, None, none);
+        assert!(picked(cx).is_some());
+        assert!(port_named(cx, &condition, "no").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn the_names_of_a_switchs_ports_do_not_cover_each_other(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::canvas::Place;
+        // Both ways to one card, which the person has moved.
+        const LINE: &str = "version: 1\nname: ship\ntrigger:\n  type: prompt\nsteps:\n  - id: size\n    block: flow.switch\n    value: build.size\n    cases: {approved: done}\n    otherwise: done\nlayout:\n  size: [240, 40]\n";
+        let dir = desk_home("switch-names");
+        assert!(factory_file::write(&dir, LINE).is_ok());
+        let (shell, cx) = canvas_on(&dir, cx);
+        for zoom in ["cmd-0", "cmd-- cmd--"] {
+            cx.simulate_keystrokes(zoom);
+            shell.update(cx, |shell, cx| {
+                let pick = super::factory::Act::Pick(Place::Step("size".into()));
+                shell.act_on_factory(pick, cx);
+            });
+            let names: Vec<_> = ["approved", "otherwise", "on error"]
+                .into_iter()
+                .filter_map(|out| port_named(cx, "size", out))
+                .collect();
+            assert!(names.len() >= 2, "{names:?}");
+            for (at, one) in names.iter().enumerate() {
+                for other in &names[at + 1..] {
+                    assert!(
+                        one.bottom() <= other.top() || other.bottom() <= one.top(),
+                        "{zoom}: {names:?}"
+                    );
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
