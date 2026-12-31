@@ -590,6 +590,60 @@ pub fn verdict_span(
     )
 }
 
+/// The check run's output summary (issue #4976): the status line, then how
+/// many criteria the latest verdict on `sha` found met, which it did not,
+/// and the run it followed. Numbers only: criterion and evidence text never
+/// reach the check. The line alone when there is no judged verdict.
+#[must_use]
+pub fn check_summary(line: &str, spans: &[Span], item: &ItemRef, sha: &str) -> String {
+    let found = spans.iter().enumerate().rfind(|(_, span)| {
+        span.kind == "verdict"
+            && span.item.as_ref() == Some(item)
+            && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
+    });
+    let Some((at, span)) = found else {
+        return line.to_string();
+    };
+    let criteria = criteria_from_span(span);
+    let Some(verdict) = verdict_from_span(span)
+        .filter(|verdict| matches!(verdict.overall, Overall::Pass | Overall::Fail))
+    else {
+        return line.to_string();
+    };
+    if criteria.is_empty() {
+        return line.to_string();
+    }
+    let unmet: Vec<String> = criteria
+        .iter()
+        .filter(|criterion| {
+            let mut answers = verdict
+                .results
+                .iter()
+                .filter(|result| result.index == criterion.index)
+                .peekable();
+            answers.peek().is_none() || answers.any(|result| !result.pass)
+        })
+        .map(|criterion| criterion.index.to_string())
+        .collect();
+    let mut summary = format!(
+        "{line}\n\n{} of {} acceptance criteria met.",
+        criteria.len() - unmet.len(),
+        criteria.len()
+    );
+    if !unmet.is_empty() {
+        summary.push_str(&format!(" Not met: {}.", unmet.join(", ")));
+    }
+    if let Some(run) = spans[..at]
+        .iter()
+        .rev()
+        .filter(|span| span.kind == "run_started")
+        .find_map(|span| span.run)
+    {
+        summary.push_str(&format!("\nVerdict on {item}, after Spiral run {run}."));
+    }
+    summary
+}
+
 /// The criteria a `verdict` span judged, read back from its
 /// `attrs.criteria` ([`verdict_span`] writes them). An empty list when
 /// the span carries none - a span without criteria has nothing for the
@@ -765,4 +819,49 @@ pub fn park_comment(
     comment.push('\n');
     comment.push_str(marker);
     comment
+}
+
+#[cfg(test)]
+mod check_summary_tests {
+    use super::*;
+
+    #[test]
+    fn the_check_tallies_the_latest_verdict_without_its_text() {
+        let item = ItemRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            issue: 1,
+        };
+        let criteria: Vec<Criterion> = (1..=3)
+            .map(|index| Criterion {
+                index,
+                text: "secret criterion".into(),
+                checked: false,
+            })
+            .collect();
+        let answer = |index, pass| CriterionResult {
+            index,
+            pass,
+            evidence: "secret evidence".into(),
+        };
+        let mut verdict = Verdict {
+            item: item.clone(),
+            pr: Some(2),
+            sha: "abc".into(),
+            model: "m".into(),
+            overall: Overall::Fail,
+            results: vec![answer(1, true), answer(2, false)],
+            note: "secret note".into(),
+        };
+        let spans = [verdict_span(&verdict, &criteria, 1, "t", "v")];
+        let summary = check_summary("verification failed", &spans, &item, "abc");
+        assert_eq!(
+            summary,
+            "verification failed\n\n1 of 3 acceptance criteria met. Not met: 2, 3."
+        );
+        assert_eq!(check_summary("line", &spans, &item, "other"), "line");
+        verdict.overall = Overall::Error;
+        let spans = [verdict_span(&verdict, &criteria, 2, "t", "v")];
+        assert_eq!(check_summary("line", &spans, &item, "abc"), "line");
+    }
 }

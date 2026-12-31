@@ -2691,7 +2691,26 @@ pub fn run_one(
                 .and_then(|name| std::path::Path::new(name).file_name())
                 .map(|name| store.home().join("runs").join(name))
                 .and_then(|path| attempt_transcript_tail(&path.to_string_lossy()));
-            run_control::prompt_section(block, previous.as_deref(), tail.as_deref())
+            let lost =
+                run_control::transcript_lost(block, tail.as_deref(), &store.read_item(item).spans);
+            if lost {
+                let number = |key: &str| block.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let reason = format!(
+                    "the transcript of run {} could not be read: the new session starts \
+                     without it",
+                    number("run")
+                );
+                run_control::acknowledge(
+                    store,
+                    item,
+                    spiral_core::run_control::RECOVERY_LOSS_WARNING_KIND,
+                    number("run"),
+                    number("attempt"),
+                    &[(spiral_core::run_control::REASON_ATTR, reason.as_str())],
+                    now(),
+                );
+            }
+            run_control::prompt_section(block, previous.as_deref(), tail.as_deref(), lost)
         })
         .unwrap_or_default();
     let prompt = render_builder_prompt(

@@ -709,11 +709,28 @@ pub(crate) fn already_queued(queue: &JobQueue, item: &ItemRef) -> bool {
 /// How much of the interrupted run's transcript a continuation carries.
 const TRANSCRIPT_TAIL_CHARS: usize = 6_000;
 
+/// Did a continuation lose the transcript of the run it continues? Only a
+/// run that reached its agent has one to lose: a run stopped before that is
+/// not warned about.
+pub(crate) fn transcript_lost(
+    block: &Value,
+    transcript_tail: Option<&str>,
+    spans: &[Span],
+) -> bool {
+    let run = block.get("run").and_then(Value::as_u64);
+    field(block, "action") == Some(ControlAction::Continue.as_str())
+        && transcript_tail.is_none()
+        && spans.iter().any(|span| {
+            span.run == run && matches!(span.kind.as_str(), "context_assembled" | "agent_exit")
+        })
+}
+
 /// The block a resumed or continued run reads beside the issue.
 pub(crate) fn prompt_section(
     block: &Value,
     previous_worktree: Option<&std::path::Path>,
     transcript_tail: Option<&str>,
+    transcript_lost: bool,
 ) -> String {
     let run = block.get("run").and_then(Value::as_u64).unwrap_or(0);
     let reason = field(block, "reason").unwrap_or("none given");
@@ -734,6 +751,12 @@ pub(crate) fn prompt_section(
             "- Its worktree, which may hold unfinished work: {}\n",
             path.display()
         ));
+    }
+    if transcript_lost {
+        section.push_str(
+            "- Its transcript could not be read, so what it did is unknown: check the \
+             current state before redoing anything.\n",
+        );
     }
     if let Some(tail) = transcript_tail {
         let skip = tail.chars().count().saturating_sub(TRANSCRIPT_TAIL_CHARS);
