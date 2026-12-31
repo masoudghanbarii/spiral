@@ -101,6 +101,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
 <h2>Usage by agent</h2><div class="panel"><label>from <input id="usageFrom" type="date"></label> <label>to <input id="usageTo" type="date"></label> <span class="dim">UTC days, both included</span><div id="usage"></div></div>
+<h2>Skill usage</h2><div class="panel"><input id="skillProject" placeholder="owner/repo" aria-label="skill project"> <input id="skillProvider" placeholder="provider" aria-label="skill provider"> <input id="skillModel" placeholder="model" aria-label="skill model"> <label>from <input id="skillFrom" type="date"></label> <label>to <input id="skillTo" type="date"></label><div id="skills"></div></div>
 <h2>Owner notifications</h2><div class="panel" id="outbox"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
@@ -1025,6 +1026,19 @@ return latest('usage',()=>getJson('/api/usage?'+q),renderUsage,panelFailed('usag
 function initUsage(){const day=ago=>new Date(Date.now()-ago*86400000).toISOString().slice(0,10);
 for(const [id,ago] of [['usageFrom',6],['usageTo',0]]){const el=document.getElementById(id);el.value=day(ago);el.addEventListener('change',pollUsage);}
 pollUsage();setInterval(pollUsage,30000);}
+function renderSkills(d){const el=document.getElementById('skills');
+if(d.error){el.innerHTML='<span class="bad">'+esc(d.error)+'</span>';return;}
+const runs=s=>s.records.slice(0,5).map(r=>'<button type="button" class="rbtn" data-timeline="'+esc(r.item)+'">'+esc(r.item)+' run '+esc(r.run)+(r.outcome==='halted'?' (halted)':'')+'</button>').join(' ');
+el.innerHTML=(d.registry_error?'<div class="bad">'+esc(d.registry_error)+'</div>':'')+
+'<table><tr><th>skill</th><th>invocations</th><th>halted</th><th>last used</th><th>latest runs</th></tr>'+
+d.skills.map(s=>'<tr><td>'+esc(s.skill)+'</td><td>'+esc(s.invocations)+'</td><td>'+esc(s.halted)+'</td><td>'+relTime(s.last_used)+'</td><td>'+runs(s)+'</td></tr>').join('')+'</table>'+
+'<div class="dim">unused: '+esc(d.unused.join(', ')||'none')+' · overlapping matches: '+esc(d.ambiguous)+'</div>';}
+const SKILL_FILTERS={project:'skillProject',provider:'skillProvider',model:'skillModel',from:'skillFrom',to:'skillTo'};
+function pollSkills(){const q=new URLSearchParams();
+for(const [k,id] of Object.entries(SKILL_FILTERS))q.set(k,document.getElementById(id).value);
+return latest('skills',()=>getJson('/api/skills?'+q),renderSkills,panelFailed('skills','skills'));}
+function initSkills(){for(const id of Object.values(SKILL_FILTERS))document.getElementById(id).addEventListener('change',pollSkills);
+pollSkills();setInterval(pollSkills,30000);}
 function renderOutbox(d){const el=document.getElementById('outbox');
 const c=d.counts||{};
 if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
@@ -1060,6 +1074,7 @@ pollAutomations();setInterval(pollAutomations,5000);
 pollProviders();setInterval(pollProviders,10000);
 pollOutbox();setInterval(pollOutbox,5000);
 initUsage();
+initSkills();
 setInterval(tickTimes,5000);
 initBuildCheck();
 getJson('/api/health').then(h=>{if(h&&h.state)document.getElementById('state-root').textContent=h.state.mode+' state'+(h.state.root?': '+h.state.root:'');}).catch(()=>{});
