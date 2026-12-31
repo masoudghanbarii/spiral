@@ -56,7 +56,6 @@ use spiral_gpui::screens::factory::{self, factory};
 use spiral_gpui::screens::factory_yaml::{self, factory_yaml};
 use spiral_gpui::screens::fleet::fleet;
 use spiral_gpui::screens::new_agent_conversation::{self as conversation, new_agent_conversation};
-use spiral_gpui::screens::run_strip::run_strip;
 use spiral_gpui::screens::session_controls::{self, Changes, Picker, Row};
 use spiral_gpui::screens::templates;
 use spiral_gpui::screens::terminal::{self, terminal};
@@ -531,10 +530,6 @@ struct Shell {
     /// What runs and what waits in the issue agent's own folder (issue
     /// #3783), read beside every trace ingest.
     facts: DeskFacts,
-    /// When the issue agent's folder was last read, and whether the newest
-    /// read failed.
-    facts_at: u64,
-    facts_lost: bool,
     /// Actions on their way: a second click is inert until one lands.
     pending: std::collections::BTreeSet<ItemRef>,
     /// The armed stop: (run, issue issue, click instant unix seconds).
@@ -628,7 +623,10 @@ impl Shell {
                 if this.expire(this.now_secs()) {
                     cx.notify();
                 }
-                this.take_facts(facts);
+                if let Some(facts) = facts {
+                    this.state.desk.daemon = Some(facts.snapshot());
+                    this.facts = facts;
+                }
                 // The notification deep-link (issue #1517): the payload
                 // this process launched with, or one a fresh process
                 // forwarded to the running instance. Resolved and
@@ -1519,8 +1517,6 @@ impl Shell {
             resume_hold: None,
             listed_as: ListedAs::default(),
             facts: DeskFacts::default(),
-            facts_at: 0,
-            facts_lost: false,
             pending: std::collections::BTreeSet::new(),
             stop_armed: None,
             remove_armed: None,
@@ -2866,38 +2862,6 @@ impl Shell {
             Screen::Terminal => Some(Field::Command),
             _ => None,
         }
-    }
-
-    /// One read of the issue agent's folder. A failed read keeps the last
-    /// one and marks it lost.
-    fn take_facts(&mut self, facts: Option<DeskFacts>) {
-        let Some(facts) = facts else {
-            self.facts_lost = self.state.desk.daemon.is_some();
-            return;
-        };
-        self.state.desk.daemon = Some(facts.snapshot());
-        self.facts = facts;
-        self.facts_at = self.now_secs();
-        self.facts_lost = false;
-    }
-
-    /// The active runs, on every screen once the issue agent was read (issue
-    /// #4906).
-    fn run_strip(&self, on: &OnAction) -> Option<impl IntoElement> {
-        self.state.desk.daemon.as_ref()?;
-        let age = || core_desk::duration(self.now_secs().saturating_sub(self.facts_at));
-        let stale = if self.facts_lost {
-            Some(format!("Run state stale · last update {} ago", age()))
-        } else if self.unreadable {
-            Some("Run health stale · the trace store cannot be read".into())
-        } else {
-            None
-        };
-        Some(run_strip(
-            &spiral_core::live_runs::rows(&self.state),
-            stale,
-            on,
-        ))
     }
 
     /// The runs that end with the app: agents replying here and the
@@ -6322,7 +6286,6 @@ impl Render for Shell {
                 .debug_selector(|| "content".into())
                 .children(over),
             )
-            .children(self.run_strip(&on))
             .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
                 if event.keystroke.key == "space" {
                     this.release_hand(cx);
@@ -8049,98 +8012,6 @@ mod tests {
             assert!(shell.notice.is_none());
             assert!(shell.stop_armed.is_none());
         });
-    }
-
-    /// Issue #4906: a live run on item 2, read as the ingest loop reads it.
-    fn read_a_run(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) {
-        // A folder of this test's own: making one clears it.
-        let name = std::thread::current()
-            .name()
-            .unwrap_or("run-strip")
-            .replace(':', "-");
-        let dir = desk_home(&name);
-        register(&dir, "7", std::process::id(), 2);
-        let facts = desk::read_facts_from(&dir);
-        assert!(facts.is_some(), "the registry reads");
-        shell.update(cx, |shell, cx| {
-            shell.take_facts(facts);
-            cx.notify();
-        });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn the_run_strip_stays_on_every_screen_and_under_the_palette(cx: &mut TestAppContext) {
-        let (shell, cx) = window(cx);
-        assert!(cx.debug_bounds("run-strip").is_none(), "nothing read yet");
-        read_a_run(&shell, cx);
-        for on in [
-            Screen::Fleet,
-            Screen::Overview,
-            Screen::NewConversation,
-            Screen::Terminal,
-            Screen::Templates,
-            Screen::Library,
-            Screen::Dashboard,
-        ] {
-            shell.update(cx, |shell, cx| {
-                shell.screen = on;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("run-strip").is_some(), "{on:?}");
-            assert!(cx.debug_bounds("run-strip-0").is_some(), "{on:?}");
-        }
-        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
-        cx.run_until_parked();
-        shell.read_with(cx, |shell, _| assert!(shell.palette_open));
-        assert!(cx.debug_bounds("run-strip").is_some());
-    }
-
-    #[gpui::test]
-    fn one_click_on_the_run_strip_opens_that_runs_item(cx: &mut TestAppContext) {
-        let (shell, cx) = window(cx);
-        read_a_run(&shell, cx);
-        shell.update(cx, |shell, cx| {
-            shell.screen = Screen::Overview;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let entry = cx.debug_bounds("run-strip-0").map(|bounds| bounds.center());
-        cx.simulate_click(entry.unwrap_or_default(), Modifiers::default());
-        assert_eq!(screen(&shell, cx), Screen::Fleet);
-        assert_eq!(target(&shell, cx), Some(2));
-    }
-
-    #[gpui::test]
-    fn a_lost_read_leaves_the_runs_up_and_marked_stale(cx: &mut TestAppContext) {
-        let (shell, cx) = window(cx);
-        read_a_run(&shell, cx);
-        assert!(cx.debug_bounds("run-strip-stale").is_none());
-        shell.update(cx, |shell, cx| {
-            shell.take_facts(None);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("run-strip-stale").is_some());
-        assert!(cx.debug_bounds("run-strip-0").is_some());
-        read_a_run(&shell, cx);
-        assert!(cx.debug_bounds("run-strip-stale").is_none());
-    }
-
-    #[gpui::test]
-    fn the_run_strip_is_there_at_the_smallest_window(cx: &mut TestAppContext) {
-        let (shell, cx) = window(cx);
-        read_a_run(&shell, cx);
-        let least = gpui::size(
-            gpui::px(spiral_gpui::layout::MIN_WINDOW_WIDTH),
-            gpui::px(spiral_gpui::layout::MIN_WINDOW_HEIGHT),
-        );
-        cx.simulate_resize(least);
-        cx.run_until_parked();
-        let strip = cx.debug_bounds("run-strip").unwrap_or_default();
-        assert!(strip.size.width > gpui::px(0.0));
-        assert!(strip.bottom() <= least.height, "{strip:?}");
     }
 
     #[gpui::test]

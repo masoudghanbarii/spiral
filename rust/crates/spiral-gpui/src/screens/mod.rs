@@ -12,7 +12,6 @@ pub mod fleet;
 pub mod library;
 pub mod new_agent_conversation;
 mod prompt_bar;
-pub mod run_strip;
 pub mod session_controls;
 pub mod settings;
 pub mod templates;
