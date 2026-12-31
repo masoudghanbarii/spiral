@@ -7,6 +7,7 @@ use gpui::{div, rgb};
 use spiral_exec::connect::vault::Vault;
 use spiral_exec::harness;
 
+use super::Cursor;
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, text_box, ButtonKind};
 use crate::look::px;
@@ -94,18 +95,34 @@ fn button(
     label: &'static str,
     kind: ButtonKind,
     act: Act,
+    cursor: &Cursor,
     on: &OnAction,
 ) -> impl IntoElement {
-    div().flex().flex_row().flex_shrink_0().child(acts(
-        id,
-        on,
-        ShellAction::Key(act),
-        Feel::Fitted(RADIUS_MD),
-        compact_button(label.into(), kind, 14.0, 7.0),
-    ))
+    let tip = match act {
+        Act::Remove(_) => "Take the key out of the keychain",
+        _ => "Keep the key in the keychain",
+    };
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .child(super::listed::hint(
+            id,
+            tip,
+            cursor.ring(
+                ShellAction::Key(act),
+                acts(
+                    id,
+                    on,
+                    ShellAction::Key(act),
+                    Feel::Fitted(RADIUS_MD),
+                    compact_button(label.into(), kind, 14.0, 7.0),
+                ),
+            ),
+        ))
 }
 
-pub(super) fn section(view: &View, on: &OnAction) -> impl IntoElement {
+pub(super) fn section(view: &View, cursor: &Cursor, on: &OnAction) -> impl IntoElement {
     let note = |words: &'static str| {
         div()
             .text_size(px(LABEL_SIZE))
@@ -161,7 +178,7 @@ pub(super) fn section(view: &View, on: &OnAction) -> impl IntoElement {
                         .child(div().flex_1().min_w(px(0.0)).child(super::listed::hint(
                             ("key-tip", at),
                             "Write or paste the key; Enter saves it",
-                            acts(
+                            cursor.ring(ShellAction::Key(Act::Type(provider)), acts(
                                 ("key-field", at),
                                 on,
                                 ShellAction::Key(Act::Type(provider)),
@@ -172,11 +189,11 @@ pub(super) fn section(view: &View, on: &OnAction) -> impl IntoElement {
                                         .text_color(rgb(TEXT))
                                         .child(field.element(empty, true)),
                                 ),
-                            ),
+                            )),
                         )))
-                        .child(button(("key-save", at), "Save", ButtonKind::Primary, Act::Save(provider), on))
+                        .child(button(("key-save", at), "Save", ButtonKind::Primary, Act::Save(provider), cursor, on))
                         .when(saved, |row| {
-                            row.child(button(("key-remove", at), "Remove", ButtonKind::Secondary, Act::Remove(provider), on))
+                            row.child(button(("key-remove", at), "Remove", ButtonKind::Secondary, Act::Remove(provider), cursor, on))
                         }),
                 )
         }))

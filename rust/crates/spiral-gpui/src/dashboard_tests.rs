@@ -257,3 +257,77 @@ fn a_remote_address_names_its_repository() {
         assert_eq!(super::slug_of(url).as_deref(), Some("o/r"), "{url}");
     }
 }
+
+/// Matrix W82 to W86: each panel says what it is under the pointer, and the
+/// keys scroll, read again and leave.
+#[gpui::test]
+fn each_panel_is_said_and_the_page_answers_the_keys(cx: &mut TestAppContext) {
+    let (home, shell, cx) = window("panels", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(1800.0)));
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    for (panel, tip) in [
+        ("panel-attention", "Human minutes per merged pull request"),
+        (
+            "panel-learning",
+            "From an improvement's first record to its being kept by its trial",
+        ),
+        (
+            "panel-blocked",
+            "Proposals of spiral analyze that asked to change a frozen path",
+        ),
+        (
+            "panel-bottlenecks",
+            "Where runs spent time, the longest total first",
+        ),
+        (
+            "panel-interventions",
+            "Force starts, stops, answered questions and review decisions",
+        ),
+        (
+            "panel-cost",
+            "The usage cost the runs record, beside their verified rate",
+        ),
+    ] {
+        cx.simulate_mouse_move(
+            gpui::point(gpui::px(1.0), gpui::px(1.0)),
+            None,
+            Modifiers::default(),
+        );
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        hovers(cx, panel, tip);
+    }
+    cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(500.0)));
+    cx.run_until_parked();
+    let at = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.dashboard.scroll.offset().y)
+    };
+    let top = at(&shell, cx);
+    cx.simulate_keystrokes("down");
+    assert!(at(&shell, cx) < top, "the arrows scroll");
+    assert!(std::fs::write(home.join("traces"), "not a folder").is_ok());
+    cx.simulate_keystrokes("f");
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| assert!(shell.dashboard.view.error.is_some()));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(screen(&shell, cx), Screen::NewConversation);
+}
+
+/// Matrix W59: with no project the tabs' keys say why they do nothing.
+#[gpui::test]
+fn a_tab_with_no_project_says_why(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let (shell, cx) = cx.add_window_view(|_, cx| Shell::idle(cx));
+    cx.run_until_parked();
+    shell.update_in(cx, |shell, window, cx| {
+        shell.state.desk.place = None;
+        shell.open_tab(Tab::Dashboard, window, cx);
+    });
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(
+            shell.toast.as_ref().map(|toast| toast.0.as_str()),
+            Some("Open a project first")
+        );
+    });
+}

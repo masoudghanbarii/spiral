@@ -8,8 +8,11 @@ use spiral_core::connectors::page::{Row, Section, State};
 use spiral_core::connectors::sheet::{Does, Field, Sheet};
 use spiral_core::connectors::Connections;
 
+use super::listed::hint;
+use super::Cursor;
 use crate::kit::letters::Letters;
 use crate::kit::press::Feel;
+use crate::kit::Tip;
 use crate::look::px;
 use crate::shell::{acts, OnAction, SearchText, ShellAction};
 use crate::theme::{
@@ -50,7 +53,43 @@ pub struct View {
     pub fields: [SearchText; 3],
 }
 
-pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
+/// The stops Tab makes on the page, top down.
+pub fn stops(view: &View) -> Vec<Act> {
+    let mut stops = vec![
+        Act::Search,
+        Act::Show(Filter::All),
+        Act::Show(Filter::Connected),
+        Act::Show(Filter::Attention),
+    ];
+    let searching = view.filter != Filter::All || !view.search.text.trim().is_empty();
+    for group in sections(
+        &view.connections,
+        view.filter,
+        &view.search.text,
+        &view.folds,
+    ) {
+        if !searching {
+            stops.push(Act::Fold(group.title, turned(group.fold)));
+            if group.fold == Fold::First && !group.hint.is_empty() {
+                stops.push(Act::Fold(group.title, Fold::Open));
+            }
+        }
+        stops.extend(group.rows.iter().map(|row| Act::Connect(row.entry.name)));
+    }
+    // An open group's head and its hint can ask for the same.
+    stops.dedup();
+    stops
+}
+
+/// What a press on a group's head makes of it.
+fn turned(fold: Fold) -> Fold {
+    match fold {
+        Fold::Closed => Fold::Open,
+        _ => Fold::Closed,
+    }
+}
+
+pub(super) fn connectors(view: &View, cursor: &Cursor, on: &OnAction) -> impl IntoElement {
     let (_, available) = counts();
     let (working, expired) = standing(&view.connections);
     let groups = sections(
@@ -110,25 +149,32 @@ pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
                 .items_center()
                 .gap(px(SPACE_S2))
                 .h(px(32.0))
-                .child(acts(
-                    "connectors-search",
-                    on,
-                    ShellAction::Connectors(Act::Search),
-                    Feel::Field,
-                    line(TEXT)
-                        .w(px(260.0))
-                        .py(px(7.0))
-                        .px(px(10.0))
-                        .rounded(px(RADIUS_MD))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(SURFACE1))
-                        .truncate()
-                        .child(view.search.element(PLACEHOLDER, true)),
+                .child(hint(
+                    ("connectors-search-tip", 0),
+                    "Narrow the list by name or group (⌘F)",
+                    cursor.ring(
+                        ShellAction::Connectors(Act::Search),
+                        acts(
+                            "connectors-search",
+                            on,
+                            ShellAction::Connectors(Act::Search),
+                            Feel::Field,
+                            line(TEXT)
+                                .w(px(260.0))
+                                .py(px(7.0))
+                                .px(px(10.0))
+                                .rounded(px(RADIUS_MD))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .bg(rgb(SURFACE1))
+                                .truncate()
+                                .child(view.search.element(PLACEHOLDER, true)),
+                        ),
+                    ),
                 ))
-                .child(pill("All".into(), Filter::All, view, on))
-                .child(pill("Connected".into(), Filter::Connected, view, on))
-                .child(pill(attention, Filter::Attention, view, on)),
+                .child(pill("All".into(), Filter::All, view, cursor, on))
+                .child(pill("Connected".into(), Filter::Connected, view, cursor, on))
+                .child(pill(attention, Filter::Attention, view, cursor, on)),
         )
         .when(groups.is_empty(), |page| {
             let words = match (view.search.text.trim(), view.filter) {
@@ -136,17 +182,30 @@ pub(super) fn connectors(view: &View, on: &OnAction) -> impl IntoElement {
                 ("", _) => "Nothing needs attention.",
                 _ => "No connector matches.",
             };
-            page.child(line(TEXT_MUTED).mt(px(SPACE_S2)).child(words))
+            page.child(
+                line(TEXT_MUTED)
+                    .debug_selector(|| "connectors-none".into())
+                    .mt(px(SPACE_S2))
+                    .child(words),
+            )
         })
         .children({
             let searching = view.filter != Filter::All || !view.search.text.trim().is_empty();
-            groups.into_iter().map(move |group| section(group, searching, on))
+            groups
+                .into_iter()
+                .map(move |group| section(group, searching, cursor, on))
         })
 }
 
 const PLACEHOLDER: &str = "⌕ Search 17 connectors";
 
-fn pill(words: String, filter: Filter, view: &View, on: &OnAction) -> impl IntoElement {
+fn pill(
+    words: String,
+    filter: Filter,
+    view: &View,
+    cursor: &Cursor,
+    on: &OnAction,
+) -> impl IntoElement {
     let on_now = view.filter == filter;
     let pill = div()
         .py(px(6.0))
@@ -163,12 +222,25 @@ fn pill(words: String, filter: Filter, view: &View, on: &OnAction) -> impl IntoE
             .text_color(rgb(TEXT)),
         false => pill.border_color(rgb(BORDER)).text_color(rgb(TEXT_SOFT)),
     };
-    acts(
-        ("connectors-filter", filter as usize),
-        on,
-        ShellAction::Connectors(Act::Show(filter)),
-        Feel::Fitted(15.0),
-        pill.child(words),
+    let tip = match filter {
+        Filter::All => "Show every connector",
+        Filter::Connected => "Show only what is connected",
+        Filter::Attention => "Show only what needs to be connected again",
+    };
+    let show = ShellAction::Connectors(Act::Show(filter));
+    hint(
+        ("connectors-filter-tip", filter as usize),
+        tip,
+        cursor.ring(
+            show.clone(),
+            acts(
+                ("connectors-filter", filter as usize),
+                on,
+                show,
+                Feel::Fitted(15.0),
+                pill.child(words),
+            ),
+        ),
     )
 }
 
@@ -195,13 +267,10 @@ fn heading(title: &'static str) -> impl IntoElement {
         .child(div().absolute().inset_0().child(letters.set(title)))
 }
 
-fn section(group: Section, searching: bool, on: &OnAction) -> AnyElement {
+fn section(group: Section, searching: bool, cursor: &Cursor, on: &OnAction) -> AnyElement {
     let title = group.title;
     let closed = group.fold == Fold::Closed;
-    let turn = match group.fold {
-        Fold::Closed => Fold::Open,
-        _ => Fold::Closed,
-    };
+    let turn = turned(group.fold);
     let small = || {
         div()
             .flex_shrink_0()
@@ -211,14 +280,20 @@ fn section(group: Section, searching: bool, on: &OnAction) -> AnyElement {
     };
     let hint = small().child(group.hint.clone());
     let hint = match group.fold {
-        Fold::First if !group.hint.is_empty() => acts(
-            (gpui::ElementId::from("connectors-more"), title),
-            on,
-            ShellAction::Connectors(Act::Fold(title, Fold::Open)),
-            Feel::Words,
-            hint,
-        )
-        .into_any_element(),
+        Fold::First if !group.hint.is_empty() => cursor
+            .ring(
+                ShellAction::Connectors(Act::Fold(title, Fold::Open)),
+                acts(
+                    (gpui::ElementId::from("connectors-more"), title),
+                    on,
+                    ShellAction::Connectors(Act::Fold(title, Fold::Open)),
+                    Feel::Words,
+                    hint,
+                ),
+            )
+            .id((gpui::ElementId::from("connectors-more-tip"), title))
+            .tooltip(|_, cx| cx.new(|_| Tip("Show the whole group".into())).into())
+            .into_any_element(),
         _ => hint.into_any_element(),
     };
     let head = div()
@@ -241,14 +316,27 @@ fn section(group: Section, searching: bool, on: &OnAction) -> AnyElement {
         .child(match searching {
             // A search has opened every group it leaves.
             true => head.into_any_element(),
-            false => acts(
-                (gpui::ElementId::from("connectors-group"), title),
-                on,
-                ShellAction::Connectors(Act::Fold(title, turn)),
-                Feel::Words,
-                head,
-            )
-            .into_any_element(),
+            false => cursor
+                .ring(
+                    ShellAction::Connectors(Act::Fold(title, turn)),
+                    acts(
+                        (gpui::ElementId::from("connectors-group"), title),
+                        on,
+                        ShellAction::Connectors(Act::Fold(title, turn)),
+                        Feel::Words,
+                        head,
+                    ),
+                )
+                .id((gpui::ElementId::from("connectors-group-tip"), title))
+                .debug_selector(move || format!("connectors-group-tip-{title}"))
+                .tooltip(move |_, cx| {
+                    let words = match closed {
+                        true => "Open the group",
+                        false => "Close the group",
+                    };
+                    cx.new(|_| Tip(words.into())).into()
+                })
+                .into_any_element(),
         })
         .child(hint);
     div()
@@ -257,11 +345,11 @@ fn section(group: Section, searching: bool, on: &OnAction) -> AnyElement {
         // Closed groups stand one under the other.
         .when(closed, |section| section.top(px(2.0)).mb(px(-SPACE_S2)))
         .child(head)
-        .children(group.rows.into_iter().map(|one| row(one, on)))
+        .children(group.rows.into_iter().map(|one| row(one, cursor, on)))
         .into_any_element()
 }
 
-fn row(row: Row, on: &OnAction) -> impl IntoElement {
+fn row(row: Row, cursor: &Cursor, on: &OnAction) -> impl IntoElement {
     let name = row.entry.name;
     let button = |border, words: gpui::Div| {
         words
@@ -279,15 +367,27 @@ fn row(row: Row, on: &OnAction) -> impl IntoElement {
             .child(sign)
             .child(div().text_color(rgb(ink)).child(words))
     };
+    let tip = match row.state {
+        State::Connect => format!("Connect {name}"),
+        State::Connected => format!("See, reconnect or disconnect {name}"),
+        State::Expired => format!("{name} stopped accepting the key; connect it again"),
+    };
     let connect = |content: gpui::Div| {
-        acts(
-            (gpui::ElementId::from("connect"), name),
-            on,
-            ShellAction::Connectors(Act::Connect(name)),
-            Feel::Fitted(RADIUS_MD),
-            content,
-        )
-        .into_any_element()
+        cursor
+            .ring(
+                ShellAction::Connectors(Act::Connect(name)),
+                acts(
+                    (gpui::ElementId::from("connect"), name),
+                    on,
+                    ShellAction::Connectors(Act::Connect(name)),
+                    Feel::Fitted(RADIUS_MD),
+                    content,
+                ),
+            )
+            .id((gpui::ElementId::from("connect-tip"), name))
+            .debug_selector(move || format!("connect-tip-{name}"))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+            .into_any_element()
     };
     let state = match row.state {
         State::Connect => connect(

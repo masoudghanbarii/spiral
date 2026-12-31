@@ -34,10 +34,25 @@ use crate::screens::settings::looks;
 use crate::screens::settings::prefs_controls;
 use crate::screens::settings::provider_keys;
 use crate::screens::settings::shortcuts;
-use crate::screens::settings::{settings, View};
+use crate::screens::settings::{self, settings, View};
 use crate::shell::{toast, window_options, Chrome, OnAction, SearchText, ShellAction};
 use crate::shortcuts::{self as keys_in_force, Trouble};
 use crate::theme::{GROUND, TEXT};
+
+/// The app's version as the About tab prints it.
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+
+/// The stop after `on`, or before it; the first or last where it is on none.
+fn step_to(stops: &[ShellAction], on: Option<&ShellAction>, back: bool) -> Option<ShellAction> {
+    let len = stops.len().max(1);
+    let next = match on.and_then(|on| stops.iter().position(|one| one == on)) {
+        Some(at) if back => (at + len - 1) % len,
+        Some(at) => (at + 1) % len,
+        None if back => len - 1,
+        None => 0,
+    };
+    stops.get(next).cloned()
+}
 
 /// As large as the frame draws it.
 pub const SIZE: Size<Pixels> = Size {
@@ -167,6 +182,9 @@ pub struct SettingsWindow {
     scroll: ScrollHandle,
     /// The keyboard's place among the Appearance controls.
     looks: looks::View,
+    /// Where Tab stands on the page, and on the sheet over it.
+    tab_at: settings::Cursor,
+    sheet_cursor: Option<ShellAction>,
     toast: Option<(SharedString, SharedString)>,
     focus: FocusHandle,
     outside: Outside,
@@ -213,6 +231,8 @@ impl SettingsWindow {
             warning: None,
             scroll: ScrollHandle::new(),
             looks: Default::default(),
+            tab_at: Default::default(),
+            sheet_cursor: Default::default(),
             toast: None,
             focus: cx.focus_handle(),
             outside,
@@ -377,6 +397,7 @@ impl SettingsWindow {
         }
         self.trip = None;
         self.connectors.sheet = None;
+        self.sheet_cursor = None;
     }
 
     fn open_sheet(&mut self, name: &'static str, cx: &mut Context<Self>) {
@@ -409,7 +430,9 @@ impl SettingsWindow {
             },
             project: folder.and_then(|dir| connect::project_of(&dir).ok()),
         });
-        if !offered {
+        // One that is connected opens on that, with its Disconnect.
+        let fresh = |sheet: &Sheet| sheet.step == sheet::Step::Key;
+        if self.connectors.sheet.as_ref().is_some_and(fresh) {
             self.write_key();
         }
     }
@@ -709,6 +732,7 @@ impl SettingsWindow {
         self.close_sheet();
         self.leave_shortcuts();
         self.looks = Default::default();
+        self.tab_at.at = None;
         self.toast = None;
         self.read_connections();
         self.read_shortcuts(cx);
@@ -1173,17 +1197,34 @@ impl SettingsWindow {
             .iter()
             .position(|field| self.typing == Some(Search::Sheet(*field)));
         match keys.key.as_str() {
-            "tab" if !fields.is_empty() => {
-                let len = fields.len();
-                let next = match at {
-                    Some(at) if keys.modifiers.shift => (at + len - 1) % len,
-                    Some(at) => (at + 1) % len,
-                    None => 0,
-                };
-                self.typing = fields.get(next).map(|field| Search::Sheet(*field));
-            }
-            "tab" if buttons.iter().any(|one| one.1 == Does::UseToken) => {
+            // Tab asks for the token field; Shift+Tab reaches the rest.
+            "tab"
+                if !keys.modifiers.shift
+                    && self.sheet_cursor.is_none()
+                    && buttons.iter().any(|one| one.1 == Does::UseToken) =>
+            {
                 self.act_on_sheet(Does::UseToken, cx)
+            }
+            "tab" => {
+                let stops = settings::sheet_stops(sheet);
+                let on = at
+                    .and_then(|at| fields.get(at))
+                    .map(|field| ShellAction::Connectors(Act::Type(*field)))
+                    .or_else(|| self.sheet_cursor.clone());
+                let stops: Vec<ShellAction> =
+                    stops.into_iter().map(ShellAction::Connectors).collect();
+                let next = step_to(&stops, on.as_ref(), keys.modifiers.shift);
+                (self.typing, self.sheet_cursor) = match next {
+                    Some(ShellAction::Connectors(Act::Type(field))) => {
+                        (Some(Search::Sheet(field)), None)
+                    }
+                    other => (None, other),
+                };
+            }
+            "enter" | "space" if self.typing.is_none() && self.sheet_cursor.is_some() => {
+                if let Some(ShellAction::Connectors(Act::Sheet(does))) = self.sheet_cursor.take() {
+                    self.act_on_sheet(does, cx)
+                }
             }
             "enter" => {
                 if let Some((_, does)) = buttons.last() {
@@ -1201,6 +1242,72 @@ impl SettingsWindow {
             }
         }
         true
+    }
+
+    /// What Tab stops at on the open tab, top down.
+    fn stops(&self) -> Vec<ShellAction> {
+        use prefs_controls::Control;
+        let mut stops: Vec<ShellAction> = match self.tab {
+            SettingsTab::Account => vec![ShellAction::TypeFriend],
+            SettingsTab::Referrals => vec![ShellAction::TypeFriend, ShellAction::InviteFriend],
+            SettingsTab::About => vec![ShellAction::Copy(VERSION.into())],
+            SettingsTab::Connectors => connectors::stops(&self.connectors)
+                .into_iter()
+                .map(ShellAction::Connectors)
+                .collect(),
+            SettingsTab::SpiralAgent => {
+                let switches = [
+                    Control::Hints,
+                    Control::Tips,
+                    Control::Submission,
+                    Control::Changelog,
+                ];
+                let keys = provider_keys::Provider::ALL
+                    .into_iter()
+                    .flat_map(|provider| {
+                        use provider_keys::Act;
+                        let remove = self.saved.0[provider.at()].then_some(Act::Remove(provider));
+                        [Act::Type(provider), Act::Save(provider)]
+                            .into_iter()
+                            .chain(remove)
+                    });
+                switches
+                    .into_iter()
+                    .map(ShellAction::Prefs)
+                    .chain(keys.map(ShellAction::Key))
+                    .collect()
+            }
+            tab => {
+                let view = listed::View {
+                    search: self.servers.shown(false, false),
+                    ..self.listed.clone()
+                };
+                listed::stops(tab, &view)
+                    .into_iter()
+                    .map(ShellAction::Listed)
+                    .collect()
+            }
+        };
+        stops.push(ShellAction::SearchSettings);
+        stops
+    }
+
+    /// Move the keyboard one stop on; a field there is typed into at once.
+    fn step_cursor_to(&mut self, back: bool) {
+        let next = step_to(&self.stops(), self.tab_at.at.as_ref(), back);
+        self.typing = match &next {
+            Some(ShellAction::Connectors(Act::Search)) => Some(Search::Connectors),
+            Some(ShellAction::Listed(listed::Act::Search)) => Some(Search::Servers),
+            Some(ShellAction::TypeFriend) if self.tab == SettingsTab::Referrals => {
+                Some(Search::Friend)
+            }
+            Some(ShellAction::Key(provider_keys::Act::Type(provider))) => {
+                Some(Search::Key(*provider))
+            }
+            _ => None,
+        };
+        self.tab_at.at = next;
+        self.tab_at.follow.set(true);
     }
 
     /// `false` leaves the key to the bound commands.
@@ -1239,6 +1346,14 @@ impl SettingsWindow {
                 && !command
                 && (self.typing.is_none() || key == "tab")
                 && self.looks_key(key, keys.modifiers.shift, cx) => {}
+            // Appearance, Features and Shortcuts have walked theirs above.
+            "tab" if !command => self.step_cursor_to(keys.modifiers.shift),
+            "enter" | "space" if self.typing.is_none() && self.tab_at.at.is_some() => {
+                if let Some(action) = self.tab_at.at.clone() {
+                    self.act(action, window, cx);
+                }
+            }
+            "escape" if self.tab_at.at.is_some() => self.tab_at.at = None,
             "escape" => window.remove_window(),
             // The window is up: ⌘, has nothing left to open.
             "," if command => {}
@@ -1254,13 +1369,12 @@ impl SettingsWindow {
                 let step = if keys.key == "up" { -1 } else { 1 };
                 if let Some(tab) = settings_tabs::step(&self.query.text, self.tab, step) {
                     self.tab = tab;
+                    self.tab_at.at = None;
                     self.leave_shortcuts();
                     self.read_page(cx);
                 }
             }
             "enter" if self.typing == Some(Search::Friend) => self.invite(cx),
-            // An address has no tab in it.
-            "tab" if self.typing == Some(Search::Friend) => {}
             "enter" if matches!(self.typing, Some(Search::Key(_))) => {
                 if let Some(Search::Key(provider)) = self.typing {
                     self.save_key(provider, cx);
@@ -1319,7 +1433,7 @@ impl Render for SettingsWindow {
                 Chrome::Native,
                 &View {
                     width: Some(f32::from(window.viewport_size().width) / crate::look::scale()),
-                    version: Some(concat!("v", env!("CARGO_PKG_VERSION")).into()),
+                    version: Some(VERSION.into()),
                     tab: self.tab,
                     search: self
                         .query
@@ -1360,6 +1474,14 @@ impl Render for SettingsWindow {
                         asking: self.asking.is_some(),
                     },
                     scroll: self.scroll.clone(),
+                    cursor: settings::Cursor {
+                        at: match self.connectors.sheet {
+                            Some(_) => self.sheet_cursor.clone(),
+                            None => self.tab_at.at.clone(),
+                        },
+                        follow: self.tab_at.follow.clone(),
+                        scroll: self.scroll.clone(),
+                    },
                 },
                 &on,
             ))
@@ -2088,6 +2210,513 @@ mod tests {
             view.act_on_sheet(Does::Authorize, cx);
             assert_eq!(view.written[Field::Host.at()].text, "api.example.com");
             assert_eq!(view.typing, Some(Search::Sheet(Field::Key)));
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Rest the pointer on `part` and read what it says. The pointer leaves
+    /// first: a tooltip that is up does not give way to another.
+    fn hovers(cx: &mut VisualTestContext, part: &str, tip: &str) {
+        let part: &'static str = part.to_string().leak();
+        let found = cx.debug_bounds(part);
+        assert!(found.is_some(), "{part} is not drawn");
+        let at = found.map(|bounds| bounds.center()).unwrap_or_default();
+        for to in [gpui::point(px(1.0), px(1.0)), at] {
+            cx.simulate_mouse_move(to, None, Modifiers::default());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        let shown: &'static str = format!("tip: {tip}").leak();
+        assert!(cx.debug_bounds(shown).is_some(), "{part}: {shown}");
+    }
+
+    fn open_tab(view: &gpui::Entity<SettingsWindow>, tab: SettingsTab, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| view.show(tab, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(2400.0)));
+        cx.run_until_parked();
+    }
+
+    /// Matrix SF1 to SF30 and SI1: every tab draws, and Tab walks each stop of
+    /// it with a ring around the one that Enter would press.
+    #[gpui::test]
+    fn tab_walks_every_stop_of_every_page(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        for tab in SettingsTab::ALL {
+            if matches!(
+                tab,
+                SettingsTab::Appearance | SettingsTab::Features | SettingsTab::Shortcuts
+            ) {
+                continue;
+            }
+            open_tab(&view, tab, cx);
+            let stops = view.read_with(cx, |view, _| view.stops());
+            for stop in &stops {
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+                view.read_with(cx, |view, _| {
+                    assert_eq!(view.tab_at.at.as_ref(), Some(stop), "{tab:?}");
+                });
+                assert!(
+                    cx.debug_bounds("keyboard-ring").is_some(),
+                    "{tab:?}: no ring on {stop:?}"
+                );
+            }
+            // Back where it began, and escape puts the ring away.
+            cx.simulate_keystrokes("tab");
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.tab_at.at.as_ref(), stops.first(), "{tab:?}");
+            });
+            cx.simulate_keystrokes("shift-tab");
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.tab_at.at.as_ref(), stops.last(), "{tab:?}");
+            });
+            cx.simulate_keystrokes("escape");
+            view.read_with(cx, |view, _| {
+                assert!(view.typing.is_none(), "{tab:?}");
+            });
+        }
+    }
+
+    /// Matrix SI2, SI4, SI18, SI147, SI179, SI181, SI184, SI155: Enter on a
+    /// stop does what a click does.
+    #[gpui::test]
+    fn enter_presses_the_stop_the_keyboard_is_on(cx: &mut TestAppContext) {
+        let (view, sent, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        open_tab(&view, SettingsTab::Account, cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(tab(&view, cx), SettingsTab::Referrals);
+        open_tab(&view, SettingsTab::About, cx);
+        cx.simulate_keystrokes("tab enter");
+        let held = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(held.as_deref(), Some(VERSION));
+        open_tab(&view, SettingsTab::SpiralAgent, cx);
+        cx.simulate_keystrokes("tab enter tab space tab enter tab enter");
+        let chosen = agent_prefs::Prefs {
+            hints: false,
+            tips: false,
+            changelog: false,
+            interrupt: true,
+        };
+        assert_eq!(agent_prefs::current(), chosen);
+        assert_eq!(agent_prefs::load(&home), None);
+        assert_eq!(agent_prefs::current(), chosen);
+        // The last stop of a page is the side list's search.
+        cx.simulate_keystrokes("shift-tab");
+        view.read_with(cx, |view, _| assert!(view.tab_at.at.is_some()));
+        open_tab(&view, SettingsTab::Account, cx);
+        cx.simulate_keystrokes("shift-tab enter");
+        cx.simulate_input("privacy");
+        view.read_with(cx, |view, _| assert_eq!(view.query.text, "privacy"));
+        // The command of the side list's last button goes to the main window.
+        cx.dispatch_action(MenuCommand(Command::SettingsFile));
+        cx.run_until_parked();
+        assert_eq!(sent.borrow().as_slice(), [Command::SettingsFile]);
+        // A settings file that does not read is left, and the press says so.
+        assert!(std::fs::write(home.join("settings.json"), "{").is_ok());
+        open_tab(&view, SettingsTab::SpiralAgent, cx);
+        cx.simulate_keystrokes("tab enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("Not saved")
+            );
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI1 to SI4, SI18, SI134, SI143, SI144, SI147, SI148, SI165,
+    /// SI166, SI298: what each control says under the pointer.
+    #[gpui::test]
+    fn each_control_of_a_page_says_what_it_does(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        let toml = "[servers.docs]\ncommand = [\"d\"]\n";
+        assert!(std::fs::write(home.join("mcp.toml"), toml).is_ok());
+        open_tab(&view, SettingsTab::Account, cx);
+        hovers(
+            cx,
+            "settings-search-tip-0",
+            "Search the settings (⌘F, then ↑ ↓)",
+        );
+        hovers(
+            cx,
+            "settings-file-tip-0",
+            "Open settings.json, where each setting is explained",
+        );
+        let about = format!("settings-tab-tip-{}", SettingsTab::About as usize);
+        hovers(cx, &about, "Open About (↑ ↓ step through the tabs)");
+        hovers(cx, "settings-refer-tip-0", "Invite someone by email");
+        open_tab(&view, SettingsTab::Referrals, cx);
+        hovers(
+            cx,
+            "settings-friend-tip-0",
+            "Your friend's email address; Enter opens a draft",
+        );
+        hovers(
+            cx,
+            "settings-invite-tip-0",
+            "Open a draft in your mail app; you send it",
+        );
+        open_tab(&view, SettingsTab::About, cx);
+        hovers(cx, "copy-version-tip-0", "Copy the version");
+        open_tab(&view, SettingsTab::SpiralAgent, cx);
+        hovers(cx, "key-tip-0", "Write or paste the key; Enter saves it");
+        hovers(cx, "key-save-0", "Keep the key in the keychain");
+        open_tab(&view, SettingsTab::McpServers, cx);
+        hovers(
+            cx,
+            "listed-search-tip-0",
+            "Narrow the servers by name or command (⌘F)",
+        );
+        hovers(cx, "listed-add-1", "Open mcp.toml to name a server");
+        hovers(cx, "listed-edit-0", "Open mcp.toml in your editor");
+        open_tab(&view, SettingsTab::Profiles, cx);
+        hovers(cx, "listed-add-1", "Open agents.toml to add a profile");
+        open_tab(&view, SettingsTab::Shortcuts, cx);
+        hovers(
+            cx,
+            "shortcuts-search-tip-0",
+            "Find a shortcut by action or keys (⌘F)",
+        );
+        hovers(
+            cx,
+            "shortcuts-reset-tip-0",
+            "Put every shortcut back (Tab to it, then Enter)",
+        );
+        open_tab(&view, SettingsTab::Connectors, cx);
+        hovers(
+            cx,
+            "connectors-search-tip-0",
+            "Narrow the list by name or group (⌘F)",
+        );
+        hovers(cx, "connectors-filter-tip-1", "Show only what is connected");
+        hovers(cx, "connect-tip-GitHub", "Connect GitHub");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI26 to SI37, SI55, SI88 to SI130: each control of Appearance
+    /// and Features says what it does, and a switch is kept over a restart.
+    #[gpui::test]
+    fn each_look_and_feature_control_is_said_and_kept(cx: &mut TestAppContext) {
+        use looks::Control;
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        for tab in [SettingsTab::Appearance, SettingsTab::Features] {
+            open_tab(&view, tab, cx);
+            let order = looks::order(crate::screens::settings::pages_of(tab));
+            assert!(!order.is_empty());
+            for control in order {
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+                view.read_with(cx, |view, _| {
+                    assert_eq!(view.looks.cursor, Some(control));
+                });
+                let id = format!("tipped-{}", control.id());
+                hovers(cx, &id, control.tip());
+                if matches!(control, Control::Zoom | Control::Choice(_)) {
+                    continue;
+                }
+                // A switch turned, then read from disk as a restart does.
+                let now = |control: Control| control.on(look::current());
+                let was = now(control);
+                cx.simulate_keystrokes("enter");
+                assert_eq!(now(control), !was, "{control:?}");
+                assert_eq!(look::load(&home), None);
+                assert_eq!(now(control), !was, "{control:?} is not kept");
+                cx.simulate_keystrokes("enter");
+                assert_eq!(now(control), was, "{control:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// What a service says to a token that works, under every name a
+    /// manifest reads the account from.
+    struct Anyone;
+
+    impl Http for Anyone {
+        fn send(&self, _: &Request) -> Result<Response, String> {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: r#"{"ok":true,"login":"ada","username":"ada","user":"ada",
+                    "displayName":"ada","emailAddress":"ada","name":"ada",
+                    "data":{"viewer":{"email":"ada"}}}"#
+                    .into(),
+            })
+        }
+    }
+
+    /// Matrix SI216 to SI289: every connector lists its scopes, is connected
+    /// with only those, keeps no secret on disk, can be narrowed to this
+    /// project and shared again, stays after a restart and is taken away.
+    #[gpui::test]
+    fn every_connector_connects_reconnects_and_disconnects(cx: &mut TestAppContext) {
+        use spiral_exec::connect::vault::Vault;
+        let vault = Arc::new(Memory::default());
+        let (view, _, cx) = window_of(cx, Arc::new(Anyone), vault.clone());
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        let project = home.join("project");
+        assert!(std::fs::create_dir_all(&project).is_ok());
+        let folder = project.clone();
+        view.update(cx, |view, cx| {
+            view.outside.folder = Rc::new(move |_| Some(folder.clone()));
+            view.show(SettingsTab::Connectors, cx);
+        });
+        let names: Vec<&'static str> = view.read_with(cx, |view, _| {
+            connectors::stops(&connectors::View {
+                filter: view.connectors.filter,
+                folds: spiral_core::connectors::page::Folds::from_iter(
+                    spiral_core::connectors::page::sections(
+                        &Default::default(),
+                        Default::default(),
+                        "",
+                        &Default::default(),
+                    )
+                    .iter()
+                    .map(|group| (group.title, spiral_core::connectors::page::Fold::Open)),
+                ),
+                ..Default::default()
+            })
+            .into_iter()
+            .filter_map(|act| match act {
+                Act::Connect(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+        });
+        assert_eq!(names.len(), spiral_core::connectors::manifests().len());
+        for name in names {
+            view.update_in(cx, |view, window, cx| {
+                connect(view, name, window, cx);
+                let sheet = view.connectors.sheet.as_ref();
+                let manifest = sheet.map(|sheet| sheet.manifest);
+                let Some(manifest) = manifest else {
+                    panic!("{name} opens no sheet");
+                };
+                assert!(!manifest.scopes.is_empty(), "{name} lists no scope");
+                let local = manifest.auth().is_some_and(|auth| auth.flow == Flow::Local);
+                if manifest.id == connect::FOLDERS {
+                    // The folder a picker would give.
+                    let chosen = view.outside.connector.home().join("project");
+                    view.sign_in(chosen.display().to_string(), cx);
+                } else if local {
+                    view.act_on_sheet(Does::Authorize, cx);
+                } else {
+                    if view
+                        .connectors
+                        .sheet
+                        .as_ref()
+                        .is_some_and(|sheet| sheet.step == sheet::Step::Ready)
+                    {
+                        view.act_on_sheet(Does::UseToken, cx);
+                    }
+                    let host = if manifest.id == "jira" {
+                        "acme.atlassian.net"
+                    } else {
+                        "api.example.com"
+                    };
+                    view.written[Field::Host.at()].text = host.into();
+                    view.written[Field::Account.at()].text = "ada@example.com".into();
+                    view.written[Field::Key.at()].text = "s3cretkey".into();
+                    view.act_on_sheet(Does::SaveToken, cx);
+                }
+            });
+            cx.run_until_parked();
+            let (id, local, scopes) = view.read_with(cx, |view, _| {
+                let Some(sheet) = view.connectors.sheet.as_ref() else {
+                    panic!("{name}: the sheet closed");
+                };
+                assert!(
+                    matches!(sheet.step, sheet::Step::Connected(_)),
+                    "{name}: {:?}",
+                    sheet.step
+                );
+                let manifest = sheet.manifest;
+                let local = manifest.auth().is_some_and(|auth| auth.flow == Flow::Local);
+                (manifest.id.clone(), local, sheet.scopes())
+            });
+            let kept = |view: &SettingsWindow| view.connectors.connections.get(&id).cloned();
+            view.read_with(cx, |view, _| {
+                assert_eq!(kept(view).map(|one| one.scopes), Some(scopes), "{name}");
+            });
+            let held = vault.get(&id).map(|key| key.is_some());
+            assert_eq!(held, Ok(!local), "{name}: the keychain");
+            let file = std::fs::read_to_string(home.join("connections.json")).unwrap_or_default();
+            assert!(!file.contains("s3cretkey"), "{name}: a secret on disk");
+            // Narrowed to this project and shared again.
+            view.update_in(cx, |view, _, cx| {
+                view.act_on_sheet(Does::Reach, cx);
+                assert!(
+                    matches!(kept(view).map(|one| one.reach), Some(Reach::Projects(_))),
+                    "{name}"
+                );
+                view.act_on_sheet(Does::Reach, cx);
+                assert_eq!(
+                    kept(view).map(|one| one.reach),
+                    Some(Reach::Shared),
+                    "{name}"
+                );
+            });
+            // A restart reads it; reconnect offers it again.
+            view.update_in(cx, |view, window, cx| {
+                view.close_sheet();
+                view.connectors.connections.clear();
+                view.show(SettingsTab::Connectors, cx);
+                connect(view, name, window, cx);
+                assert!(
+                    matches!(step(view), Some(sheet::Step::Connected(_))),
+                    "{name}"
+                );
+                if local && id != connect::FOLDERS {
+                    view.act_on_sheet(Does::Authorize, cx);
+                }
+            });
+            cx.run_until_parked();
+            view.update_in(cx, |view, _, cx| view.act_on_sheet(Does::Disconnect, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert!(view.connectors.sheet.is_none(), "{name}");
+                assert_eq!(kept(view), None, "{name} is still connected");
+            });
+            assert_eq!(vault.get(&id).map(|key| key.is_some()), Ok(false), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI6 and SI224: the page and its sheet by the keyboard alone,
+    /// and the words each says when there is nothing or something is wrong.
+    #[gpui::test]
+    fn the_connectors_answer_the_keyboard_alone(cx: &mut TestAppContext) {
+        use spiral_core::connectors::page::Filter;
+        use spiral_exec::connect::vault::Vault;
+        let vault = Arc::new(Memory::default());
+        let (view, _, cx) = window_of(cx, Arc::new(Anyone), vault.clone());
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        open_tab(&view, SettingsTab::Connectors, cx);
+        // Search, then the three filters.
+        cx.simulate_keystrokes("tab tab tab enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.connectors.filter, Filter::Connected);
+        });
+        cx.simulate_keystrokes("shift-tab enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.connectors.filter, Filter::All)
+        });
+        let reach =
+            |view: &gpui::Entity<SettingsWindow>, cx: &mut VisualTestContext, want: ShellAction| {
+                for _ in 0..80 {
+                    cx.simulate_keystrokes("tab");
+                    let at = view.read_with(cx, |view, _| match view.connectors.sheet {
+                        Some(_) => view.sheet_cursor.clone(),
+                        None => view.tab_at.at.clone(),
+                    });
+                    if at.as_ref() == Some(&want) {
+                        return;
+                    }
+                }
+                panic!("Tab never reaches {want:?}");
+            };
+        let act = ShellAction::Connectors;
+        reach(&view, cx, act(Act::Connect("GitHub")));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        // Tab asks for the token; Enter connects.
+        cx.simulate_keystrokes("tab");
+        hovers(
+            cx,
+            "connect-sheet-tip-2",
+            "Write or paste it; Enter connects",
+        );
+        cx.simulate_input("good");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(matches!(step(view), Some(sheet::Step::Connected(_))));
+        });
+        hovers(
+            cx,
+            "connect-sheet-button-0",
+            "Take the key and the grant away",
+        );
+        reach(&view, cx, act(Act::Sheet(Does::Disconnect)));
+        assert!(cx.debug_bounds("keyboard-ring").is_some());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.connectors.sheet.is_none() && view.connectors.connections.is_empty());
+        });
+        assert_eq!(vault.get("github").map(|key| key.is_some()), Ok(false));
+        // A list with nothing to show says so, and a file that does not read
+        // is said, not passed over.
+        assert!(std::fs::write(home.join("connections.json"), "{").is_ok());
+        open_tab(&view, SettingsTab::Connectors, cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("The connections do not read")
+            );
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI1, SI6, SI143, SI144 and SI224: what is said when a search
+    /// finds nothing, a file does not open or a key cannot be taken away.
+    #[gpui::test]
+    fn nothing_found_and_nothing_done_are_said(cx: &mut TestAppContext) {
+        use spiral_core::connectors::page::Filter;
+        use spiral_exec::connect::vault::Vault;
+        let vault = Arc::new(Memory::default());
+        let (view, _, cx) = window_of(cx, Arc::new(Anyone), vault.clone());
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        open_tab(&view, SettingsTab::Account, cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("zzzz");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-none").is_some());
+        cx.simulate_keystrokes("escape");
+        open_tab(&view, SettingsTab::Connectors, cx);
+        view.update_in(cx, |view, window, cx| {
+            let show = Act::Show(Filter::Connected);
+            view.act(ShellAction::Connectors(show), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connectors-none").is_some());
+        view.update_in(cx, |view, window, cx| {
+            connect(view, "GitHub", window, cx);
+            view.act_on_sheet(Does::UseToken, cx);
+            view.written[Field::Key.at()].text = "t".into();
+            view.act_on_sheet(Does::SaveToken, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            let home = view.outside.connector.home().to_path_buf();
+            view.outside.connector = Connector::new(home, Arc::new(Locked), Arc::new(Silent));
+            view.act_on_sheet(Does::Disconnect, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("Still connected")
+            );
+            assert!(matches!(step(view), Some(sheet::Step::Connected(_))));
+        });
+        assert_eq!(vault.get("github").map(|key| key.is_some()), Ok(true));
+        // A folder where the file should be: nothing opens, and it is said.
+        assert!(std::fs::create_dir_all(home.join("agents.toml")).is_ok());
+        open_tab(&view, SettingsTab::Profiles, cx);
+        view.update_in(cx, |view, window, cx| {
+            let open = listed::Act::Open(listed::File::Profiles);
+            view.act(ShellAction::Listed(open), window, cx);
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("The file did not open")
+            );
         });
         let _ = std::fs::remove_dir_all(home);
     }

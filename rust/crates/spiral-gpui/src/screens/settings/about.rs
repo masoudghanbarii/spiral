@@ -6,7 +6,8 @@ use std::sync::{Arc, LazyLock};
 use gpui::prelude::*;
 use gpui::{div, img, rgb, FontWeight, Image, ImageFormat, ObjectFit, SharedString};
 
-use super::FRAME_VERSION;
+use super::listed::hint;
+use super::{Cursor, FRAME_VERSION};
 use crate::kit::letters::Letters;
 use crate::kit::logo;
 use crate::kit::press::Feel;
@@ -28,7 +29,7 @@ static SKETCH: LazyLock<Arc<Image>> = LazyLock::new(|| {
 });
 
 /// `version` is the app's own; `None` leaves what the frame prints.
-pub(super) fn about(version: Option<&str>, on: &OnAction) -> impl IntoElement {
+pub(super) fn about(version: Option<&str>, cursor: &Cursor, on: &OnAction) -> impl IntoElement {
     let version: SharedString = version.unwrap_or(FRAME_VERSION).to_string().into();
     div()
         .flex()
@@ -54,17 +55,24 @@ pub(super) fn about(version: Option<&str>, on: &OnAction) -> impl IntoElement {
                 ),
         )
         .child(
-            div().mt(px(18.0)).child(acts(
-                "copy-version",
-                on,
-                ShellAction::Copy(version.clone()),
-                Feel::Fitted(RADIUS_CONTROL),
-                div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(LABEL_SIZE))
-                    .line_height(px(16.0))
-                    .text_color(rgb(TEXT_SOFT))
-                    .child(format!("{version} ⧉")),
+            div().mt(px(18.0)).child(hint(
+                ("copy-version-tip", 0),
+                "Copy the version",
+                cursor.ring(
+                    ShellAction::Copy(version.clone()),
+                    acts(
+                        "copy-version",
+                        on,
+                        ShellAction::Copy(version.clone()),
+                        Feel::Fitted(RADIUS_CONTROL),
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(LABEL_SIZE))
+                            .line_height(px(16.0))
+                            .text_color(rgb(TEXT_SOFT))
+                            .child(format!("{version} ⧉")),
+                    ),
+                ),
             )),
         )
         .child(

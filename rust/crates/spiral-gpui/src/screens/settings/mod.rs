@@ -31,6 +31,7 @@ use crate::theme::{
 mod about;
 mod connect_sheet;
 pub mod connectors;
+mod cursor;
 pub mod listed;
 pub mod looks;
 #[rustfmt::skip]
@@ -38,6 +39,10 @@ mod pages;
 pub mod prefs_controls;
 pub mod provider_keys;
 pub mod shortcuts;
+
+pub use connect_sheet::stops as sheet_stops;
+pub use cursor::Cursor;
+use listed::hint;
 
 /// One drawn frame.
 pub struct Page {
@@ -225,6 +230,8 @@ pub struct View {
     pub keys: provider_keys::View,
     /// Where the open tab is scrolled to.
     pub scroll: gpui::ScrollHandle,
+    /// Where Tab has put the keyboard.
+    pub cursor: Cursor,
 }
 
 /// The whole window: its title bar, and under it the side list and the open
@@ -235,9 +242,9 @@ pub fn settings(chrome: Chrome, view: &View, on: &OnAction) -> impl IntoElement 
         .relative()
         .size_full()
         .child(layout(chrome, view, pages_of(view.tab), on))
-        .children(
-            sheet.map(|sheet| connect_sheet::connect_sheet(sheet, &view.connectors.fields, on)),
-        )
+        .children(sheet.map(|sheet| {
+            connect_sheet::connect_sheet(sheet, &view.connectors.fields, &view.cursor, on)
+        }))
 }
 
 fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -> impl IntoElement {
@@ -245,6 +252,7 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
         friend: (view.tab == SettingsTab::Referrals).then_some(&view.friend),
         version: view.version.as_deref(),
         looks: view.looks,
+        cursor: &view.cursor,
         on,
         count: Cell::new(0),
     };
@@ -298,19 +306,19 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
                                 .collect::<Vec<_>>(),
                         )
                         .when(view.tab == SettingsTab::About, |page| {
-                            page.child(about::about(view.version.as_deref(), on))
+                            page.child(about::about(view.version.as_deref(), &view.cursor, on))
                         })
                         .when(view.tab == SettingsTab::Connectors, |page| {
-                            page.child(connectors::connectors(&view.connectors, on))
+                            page.child(connectors::connectors(&view.connectors, &view.cursor, on))
                         })
                         .when(view.tab == SettingsTab::Shortcuts, |page| {
                             page.child(shortcuts::page(&view.shortcuts, on))
                         })
                         .when(view.tab == SettingsTab::SpiralAgent, |page| {
-                            page.child(provider_keys::section(&view.keys, on))
+                            page.child(provider_keys::section(&view.keys, &view.cursor, on))
                         })
                         .when(listed::is(view.tab), |page| {
-                            page.child(listed::page(view.tab, &view.listed, on))
+                            page.child(listed::page(view.tab, &view.listed, &view.cursor, on))
                         }),
                 ),
         )
@@ -332,20 +340,27 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
         .border_r_1()
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
-        .child(acts(
-            "settings-search",
-            on,
-            ShellAction::SearchSettings,
-            Feel::Field,
-            div()
-                .pt(px(4.0))
-                .pb(px(6.0))
-                .px(px(10.0))
-                .text_size(px(CONTROL_SIZE))
-                .line_height(px(CONTROL_LINE))
-                .text_color(rgb(TEXT))
-                .truncate()
-                .child(view.search.element("⌕ Search", true)),
+        .child(hint(
+            ("settings-search-tip", 0),
+            "Search the settings (⌘F, then ↑ ↓)",
+            view.cursor.ring(
+                ShellAction::SearchSettings,
+                acts(
+                    "settings-search",
+                    on,
+                    ShellAction::SearchSettings,
+                    Feel::Field,
+                    div()
+                        .pt(px(4.0))
+                        .pb(px(6.0))
+                        .px(px(10.0))
+                        .text_size(px(CONTROL_SIZE))
+                        .line_height(px(CONTROL_LINE))
+                        .text_color(rgb(TEXT))
+                        .truncate()
+                        .child(view.search.element("⌕ Search", true)),
+                ),
+            ),
         ))
         .child(
             div()
@@ -359,6 +374,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                 .when(entries.is_empty(), |list| {
                     list.child(
                         div()
+                            .debug_selector(|| "settings-none".into())
                             .px(px(10.0))
                             .text_size(px(LABEL_SIZE))
                             .text_color(rgb(TEXT_MUTED))
@@ -371,39 +387,47 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                             nav_item(name.into(), NavItem::Top { heading: true }, false)
                                 .into_any_element()
                         }
-                        Entry::Tab { tab, grouped } => acts(
-                            ("settings-tab", tab as usize),
-                            on,
-                            ShellAction::Menu(Command::Settings(tab)),
-                            if tab == view.tab {
-                                Feel::Gold(RADIUS_CONTROL)
-                            } else {
-                                Feel::Fitted(RADIUS_CONTROL)
-                            },
-                            nav_item(
-                                tab.label().into(),
-                                if grouped {
-                                    NavItem::Sub
+                        Entry::Tab { tab, grouped } => hint(
+                            ("settings-tab-tip", tab as usize),
+                            format!("Open {} (↑ ↓ step through the tabs)", tab.label()),
+                            acts(
+                                ("settings-tab", tab as usize),
+                                on,
+                                ShellAction::Menu(Command::Settings(tab)),
+                                if tab == view.tab {
+                                    Feel::Gold(RADIUS_CONTROL)
                                 } else {
-                                    NavItem::Top { heading: false }
+                                    Feel::Fitted(RADIUS_CONTROL)
                                 },
-                                tab == view.tab,
+                                nav_item(
+                                    tab.label().into(),
+                                    if grouped {
+                                        NavItem::Sub
+                                    } else {
+                                        NavItem::Top { heading: false }
+                                    },
+                                    tab == view.tab,
+                                ),
                             ),
                         )
                         .into_any_element(),
                     }
                 })),
         )
-        .child(acts(
-            "settings-file",
-            on,
-            ShellAction::Menu(Command::SettingsFile),
-            Feel::Fitted(RADIUS_MD),
-            compact_button(
-                "⌘ Open settings file".into(),
-                ButtonKind::Secondary,
-                14.0,
-                7.0,
+        .child(hint(
+            ("settings-file-tip", 0),
+            "Open settings.json, where each setting is explained",
+            acts(
+                "settings-file",
+                on,
+                ShellAction::Menu(Command::SettingsFile),
+                Feel::Fitted(RADIUS_MD),
+                compact_button(
+                    "⌘ Open settings file".into(),
+                    ButtonKind::Secondary,
+                    14.0,
+                    7.0,
+                ),
             ),
         ))
 }
@@ -446,6 +470,7 @@ struct Painter<'a> {
     friend: Option<&'a SearchText>,
     version: Option<&'a str>,
     looks: looks::View,
+    cursor: &'a Cursor,
     on: &'a OnAction,
     /// Counts the pieces that can be clicked, to tell them apart.
     count: Cell<usize>,
@@ -486,10 +511,12 @@ impl Painter<'_> {
                 .into_any_element(),
             Part::Toggle { id, .. } if prefs_controls::of_toggle(id).is_some() => place
                 .flex_shrink_0()
-                .children(
-                    prefs_controls::of_toggle(id)
-                        .map(|control| prefs_controls::control(control, self.on)),
-                )
+                .children(prefs_controls::of_toggle(id).map(|control| {
+                    self.cursor.ring(
+                        ShellAction::Prefs(control),
+                        prefs_controls::control(control, self.on),
+                    )
+                }))
                 .into_any_element(),
             Part::Toggle { id, on } => {
                 // The switch says what the frame draws: nothing reads its
@@ -519,9 +546,9 @@ impl Painter<'_> {
                 .into_any_element(),
             Part::Select(choice) if prefs_controls::is_submission(choice) => place
                 .flex_shrink_0()
-                .child(prefs_controls::control(
-                    prefs_controls::Control::Submission,
-                    self.on,
+                .child(self.cursor.ring(
+                    ShellAction::Prefs(prefs_controls::Control::Submission),
+                    prefs_controls::control(prefs_controls::Control::Submission, self.on),
                 ))
                 .into_any_element(),
             Part::Select(choice) => place
@@ -535,16 +562,23 @@ impl Painter<'_> {
             Part::Input { width, text } => {
                 let field = match self.friend {
                     // The page's one empty field is the friend's address.
-                    Some(friend) if text.is_empty() => acts(
-                        "settings-friend",
-                        self.on,
-                        ShellAction::TypeFriend,
-                        Feel::Field,
-                        text_box("".into()).child(
-                            div()
-                                .line_height(px(16.0))
-                                .text_color(rgb(TEXT))
-                                .child(friend.element("name@example.com", true)),
+                    Some(friend) if text.is_empty() => hint(
+                        ("settings-friend-tip", 0),
+                        "Your friend's email address; Enter opens a draft",
+                        self.cursor.ring(
+                            ShellAction::TypeFriend,
+                            acts(
+                                "settings-friend",
+                                self.on,
+                                ShellAction::TypeFriend,
+                                Feel::Field,
+                                text_box("".into()).child(
+                                    div()
+                                        .line_height(px(16.0))
+                                        .text_color(rgb(TEXT))
+                                        .child(friend.element("name@example.com", true)),
+                                ),
+                            ),
                         ),
                     )
                     .into_any_element(),
@@ -568,12 +602,19 @@ impl Painter<'_> {
                 };
                 let content = button((*label).into());
                 let button = match self.friend {
-                    Some(_) if *label == "Send" => acts(
-                        "settings-invite",
-                        self.on,
-                        ShellAction::InviteFriend,
-                        feel,
-                        content,
+                    Some(_) if *label == "Send" => hint(
+                        ("settings-invite-tip", 0),
+                        "Open a draft in your mail app; you send it",
+                        self.cursor.ring(
+                            ShellAction::InviteFriend,
+                            acts(
+                                "settings-invite",
+                                self.on,
+                                ShellAction::InviteFriend,
+                                feel,
+                                content,
+                            ),
+                        ),
                     )
                     .into_any_element(),
                     _ => self
@@ -696,14 +737,22 @@ impl Painter<'_> {
         let id = self.count.get();
         self.count.set(id + 1);
         let on = self.on.clone();
-        link_text(id, text, start..start + label.len(), move |window, cx| {
+        let link = link_text(id, text, start..start + label.len(), move |window, cx| {
             let action = match label {
                 "Refer a friend" => ShellAction::TypeFriend,
                 _ => ShellAction::NotBuilt(label.into()),
             };
             on(action, window, cx)
-        })
-        .into_any_element()
+        });
+        match label {
+            "Refer a friend" => hint(
+                ("settings-refer-tip", 0),
+                "Invite someone by email",
+                self.cursor.ring(ShellAction::TypeFriend, link),
+            )
+            .into_any_element(),
+            _ => link.into_any_element(),
+        }
     }
 }
 
@@ -795,6 +844,7 @@ impl Render for Preview {
             listed: Default::default(),
             keys: Default::default(),
             scroll: Default::default(),
+            cursor: Default::default(),
         };
         over_the_main_window(layout(Chrome::Drawn, &view, &[self.0], &inert()))
     }
@@ -824,6 +874,7 @@ impl Render for TabPreview {
             },
             keys: Default::default(),
             scroll: Default::default(),
+            cursor: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
     }
@@ -850,6 +901,7 @@ impl Render for SheetPreview {
             listed: Default::default(),
             keys: Default::default(),
             scroll: Default::default(),
+            cursor: Default::default(),
         };
         over_the_main_window(settings(Chrome::Drawn, &view, &inert()))
     }
@@ -895,6 +947,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #4959: no control of a drawn page is left without something behind it.
+    #[test]
+    fn every_drawn_control_is_wired() {
+        fn walk(node: &'static Node, unwired: &mut Vec<String>) {
+            match &node.part {
+                Part::Toggle { id, .. } => {
+                    if looks::of_toggle(id).is_none() && prefs_controls::of_toggle(id).is_none() {
+                        unwired.push((*id).into());
+                    }
+                }
+                Part::Select(choice) => {
+                    if looks::of_select(choice).is_none() && !prefs_controls::is_submission(choice)
+                    {
+                        unwired.push((*choice).into());
+                    }
+                }
+                Part::Button { label, .. } if *label != "Send" => unwired.push((*label).into()),
+                Part::Words { lines, .. } => unwired.extend(
+                    lines
+                        .iter()
+                        .flat_map(|runs| runs.iter())
+                        .filter(|run| run.1 == Ink::Link && run.2 != "Refer a friend")
+                        .map(|run| run.2.into()),
+                ),
+                Part::Group { nodes, .. } => nodes.iter().for_each(|node| walk(node, unwired)),
+                Part::Button { .. } | Part::Input { .. } => {}
+            }
+        }
+        let mut unwired = Vec::new();
+        for node in PAGES.iter().flat_map(|page| page.nodes) {
+            walk(node, &mut unwired);
+        }
+        assert_eq!(unwired, Vec::<String>::new());
     }
 
     #[test]

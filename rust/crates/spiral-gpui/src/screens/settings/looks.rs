@@ -48,7 +48,7 @@ pub struct View {
 const DRAWN_ZOOM: &str = "100%";
 
 impl Control {
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Control::Zoom => "setting-zoom",
             Control::Compact => "setting-compact",
@@ -78,7 +78,7 @@ impl Control {
         }
     }
 
-    fn tip(self) -> &'static str {
+    pub(crate) fn tip(self) -> &'static str {
         match self {
             Control::Zoom => "Size of everything in the app (⌘=, ⌘-, ⌘0)",
             Control::Compact => "Less space around and inside the Terminal's blocks",
@@ -119,7 +119,7 @@ impl Control {
         }
     }
 
-    fn on(self, look: Look) -> bool {
+    pub(crate) fn on(self, look: Look) -> bool {
         match self {
             Control::Compact => look.compact,
             Control::Jump => look.jump,

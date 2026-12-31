@@ -15,6 +15,7 @@ use spiral_core::harness::Program;
 use spiral_core::settings_tabs::SettingsTab;
 use spiral_exec::{harness, mcp};
 
+use super::Cursor;
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, text_box, ButtonKind, Tip};
 use crate::look::px;
@@ -231,12 +232,14 @@ fn title(words: &'static str, about: &'static str) -> gpui::Div {
 /// Say what a button does while the pointer rests on it.
 pub(super) fn hint(
     id: (&'static str, usize),
-    words: &'static str,
+    words: impl Into<SharedString>,
     content: impl IntoElement,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
+    let words: SharedString = words.into();
     div()
         .id(id)
-        .tooltip(move |_, cx| cx.new(|_| Tip(words.into())).into())
+        .debug_selector(move || format!("{}-{}", id.0, id.1))
+        .tooltip(move |_, cx| cx.new(|_| Tip(words.clone())).into())
         .child(content)
 }
 
@@ -245,19 +248,27 @@ fn button(
     label: &'static str,
     tip: &'static str,
     act: Act,
+    cursor: &Cursor,
     on: &OnAction,
-) -> impl IntoElement {
-    div().flex().flex_row().flex_shrink_0().child(hint(
+) -> gpui::Div {
+    let press = acts(
         id,
-        tip,
-        acts(
-            id,
-            on,
-            ShellAction::Listed(act),
-            Feel::Fitted(RADIUS_MD),
-            compact_button(label.into(), ButtonKind::Secondary, 14.0, 7.0),
-        ),
-    ))
+        on,
+        ShellAction::Listed(act),
+        Feel::Fitted(RADIUS_MD),
+        compact_button(label.into(), ButtonKind::Secondary, 14.0, 7.0),
+    );
+    // Rows that open one file are one stop, ringed on the first.
+    let first = id.1 == 0 || matches!(act, Act::Open(File::Rule(_))) || id.0 == "listed-add";
+    let press = match first {
+        true => cursor.ring(ShellAction::Listed(act), press),
+        false => div().child(press),
+    };
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .child(hint(id, tip, press))
 }
 
 fn said(words: impl Into<SharedString>, color: u32) -> gpui::Div {
@@ -269,7 +280,13 @@ fn said(words: impl Into<SharedString>, color: u32) -> gpui::Div {
         .child(words.into())
 }
 
-fn card(row: &Row, at: usize, tip: &'static str, on: &OnAction) -> impl IntoElement {
+fn card(
+    row: &Row,
+    at: usize,
+    tip: &'static str,
+    cursor: &Cursor,
+    on: &OnAction,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
@@ -303,12 +320,62 @@ fn card(row: &Row, at: usize, tip: &'static str, on: &OnAction) -> impl IntoElem
             "✎ Edit",
             tip,
             Act::Open(row.file),
+            cursor,
             on,
         ))
 }
 
+/// The rows the MCP servers' search leaves; every row of another tab.
+fn shown(tab: SettingsTab, view: &View) -> Vec<&Row> {
+    let needle = view.search.text.trim().to_lowercase();
+    view.rows
+        .iter()
+        .filter(|row| {
+            tab != SettingsTab::McpServers
+                || row.name.to_lowercase().contains(&needle)
+                || row.detail.to_lowercase().contains(&needle)
+        })
+        .collect()
+}
+
+/// The file the tab's "+ Add" button makes or opens, and its words.
+fn adds(tab: SettingsTab, view: &View) -> Option<(&'static str, &'static str, File)> {
+    match tab {
+        SettingsTab::Knowledge => (!view.no_project
+            && !view.rows.iter().any(|row| row.file == File::Rule(0)))
+        .then_some((
+            "+ Add AGENTS.md",
+            "Make AGENTS.md in the project's folder",
+            File::Rule(0),
+        )),
+        SettingsTab::McpServers => Some(("+ Add", "Open mcp.toml to name a server", File::Servers)),
+        SettingsTab::Profiles => Some((
+            "+ Add Profile",
+            "Open agents.toml to add a profile",
+            File::Profiles,
+        )),
+        _ => None,
+    }
+}
+
+/// The stops Tab makes on the page, top down.
+pub fn stops(tab: SettingsTab, view: &View) -> Vec<Act> {
+    let mut stops = Vec::new();
+    if tab == SettingsTab::McpServers {
+        stops.push(Act::Search);
+    }
+    stops.extend(adds(tab, view).map(|(_, _, file)| Act::Open(file)));
+    for row in shown(tab, view) {
+        let open = Act::Open(row.file);
+        if !stops.contains(&open) {
+            stops.push(open);
+        }
+    }
+    stops
+}
+
 /// The open tab's page.
-pub(super) fn page(tab: SettingsTab, view: &View, on: &OnAction) -> AnyElement {
+pub(super) fn page(tab: SettingsTab, view: &View, cursor: &Cursor, on: &OnAction) -> AnyElement {
     let (heading, about, edit_tip, empty) = match tab {
         SettingsTab::Knowledge => (
             "Knowledge",
@@ -338,31 +405,9 @@ pub(super) fn page(tab: SettingsTab, view: &View, on: &OnAction) -> AnyElement {
             .into_any_element();
         }
     };
-    let add = match tab {
-        SettingsTab::Knowledge => (!view.no_project
-            && !view.rows.iter().any(|row| row.file == File::Rule(0)))
-        .then_some((
-            "+ Add AGENTS.md",
-            "Make AGENTS.md in the project's folder",
-            File::Rule(0),
-        )),
-        SettingsTab::McpServers => Some(("+ Add", "Open mcp.toml to name a server", File::Servers)),
-        _ => Some((
-            "+ Add Profile",
-            "Open agents.toml to add a profile",
-            File::Profiles,
-        )),
-    };
+    let add = adds(tab, view);
     let needle = view.search.text.trim().to_lowercase();
-    let rows: Vec<&Row> = view
-        .rows
-        .iter()
-        .filter(|row| {
-            tab != SettingsTab::McpServers
-                || row.name.to_lowercase().contains(&needle)
-                || row.detail.to_lowercase().contains(&needle)
-        })
-        .collect();
+    let rows = shown(tab, view);
     let empty = if view.no_project {
         "Open a project first: its rules live in its folder."
     } else if !needle.is_empty() && !view.rows.is_empty() {
@@ -372,24 +417,29 @@ pub(super) fn page(tab: SettingsTab, view: &View, on: &OnAction) -> AnyElement {
     };
     title(heading, about)
         .when(tab == SettingsTab::McpServers, |page| {
-            page.child(acts(
-                "listed-search",
-                on,
-                ShellAction::Listed(Act::Search),
-                Feel::Field,
-                text_box("".into()).child(
-                    div()
-                        .line_height(px(16.0))
-                        .text_color(rgb(TEXT))
-                        .child(view.search.element("⌕ Search MCP Servers", true)),
+            page.child(hint(
+                ("listed-search-tip", 0),
+                "Narrow the servers by name or command (⌘F)",
+                cursor.ring(
+                    ShellAction::Listed(Act::Search),
+                    acts(
+                        "listed-search",
+                        on,
+                        ShellAction::Listed(Act::Search),
+                        Feel::Field,
+                        text_box("".into()).child(
+                            div()
+                                .line_height(px(16.0))
+                                .text_color(rgb(TEXT))
+                                .child(view.search.element("⌕ Search MCP Servers", true)),
+                        ),
+                    ),
                 ),
             ))
         })
-        .children(
-            add.map(|(label, tip, file)| {
-                button(("listed-add", 1), label, tip, Act::Open(file), on)
-            }),
-        )
+        .children(add.map(|(label, tip, file)| {
+            button(("listed-add", 1), label, tip, Act::Open(file), cursor, on)
+        }))
         .children(view.error.clone().map(|why| said(why, ERROR)))
         .when(view.error.is_none() && rows.is_empty(), |page| {
             page.child(said(empty, TEXT_MUTED))
@@ -398,7 +448,7 @@ pub(super) fn page(tab: SettingsTab, view: &View, on: &OnAction) -> AnyElement {
             div().flex().flex_col().children(
                 rows.iter()
                     .enumerate()
-                    .map(|(at, row)| card(row, at, edit_tip, on))
+                    .map(|(at, row)| card(row, at, edit_tip, cursor, on))
                     .collect::<Vec<_>>(),
             ),
         )

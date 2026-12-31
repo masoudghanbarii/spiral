@@ -99,7 +99,11 @@ pub fn library(view: &View, scroll: &ScrollHandle, on: &OnAction) -> impl IntoEl
         )
         .children(problems)
         .when(empty, |page| {
-            page.child(caption(view.empty.clone(), TEXT_MUTED))
+            page.child(
+                div()
+                    .debug_selector(|| "library-empty".into())
+                    .child(caption(view.empty.clone(), TEXT_MUTED)),
+            )
         })
         .children(rows)
 }
@@ -167,4 +171,45 @@ fn row(at: usize, one: &Entry, selected: bool, on: &OnAction) -> impl IntoElemen
                     button,
                 )),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    struct Page(View);
+
+    impl Render for Page {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            library(&self.0, &ScrollHandle::new(), &crate::shell::inert())
+        }
+    }
+
+    /// Matrix W16, W18 and W19: a list with no row says how to fill it, and
+    /// one with a problem says the problem instead.
+    #[gpui::test]
+    fn an_empty_list_says_how_to_fill_it(cx: &mut TestAppContext) {
+        let view = View {
+            empty: "No agent yet.".into(),
+            ..View::default()
+        };
+        let (page, cx) = cx.add_window_view(|_, _| Page(view));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("library-empty").is_some());
+        page.update(cx, |page, cx| {
+            page.0
+                .list
+                .problems
+                .push("agents.toml does not read".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("library-empty").is_none());
+    }
 }
