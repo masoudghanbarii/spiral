@@ -16,7 +16,7 @@ fn gate(authorizers: &[&str]) -> Gate {
 
 fn entry(id: u64, login: &str, body: &str, at: &str) -> Value {
     json!({"id": id, "user": {"login": login, "type": "User"}, "body": body,
-           "updated_at": at, "state": "CHANGES_REQUESTED", "path": "src/a.rs", "line": 3})
+           "created_at": at, "updated_at": at, "state": "CHANGES_REQUESTED", "path": "src/a.rs", "line": 3})
 }
 
 fn feedback(
@@ -24,7 +24,8 @@ fn feedback(
     inline: Vec<Value>,
     conversation: Vec<Value>,
 ) -> Result<Feedback, String> {
-    Feedback::parse(&json!({"reviews": reviews, "inline": inline, "conversation": conversation}))
+    Feedback::parse(&json!({"reviews": reviews, "inline": inline,
+        "conversation": conversation, "head_at": "2026-01-01T00:00:00Z"}))
 }
 
 const T1: &str = "2026-01-01T00:00:01Z";
@@ -180,5 +181,66 @@ fn a_missing_surface_is_an_error_and_an_unused_gate_records_nothing() -> Outcome
         T1,
     )?;
     assert!(plan.spans.is_empty());
+    Ok(())
+}
+
+#[test]
+fn hidden_quoted_and_code_text_never_mentions() {
+    for body in [
+        "<!-- @fixbot -->",
+        "<!--\n@fixbot\n-->",
+        "text <!-- open\n\n@fixbot",
+        "    @fixbot",
+        "text\n\n\t@fixbot",
+        "-     @fixbot",
+        "> they wrote\n@fixbot",
+        "- > they wrote\n  @fixbot",
+        "```\n~~~\n@fixbot\n```",
+        "````\n```\n@fixbot\n````",
+        "~~~\n```\n@fixbot",
+        "- ```\n  @fixbot\n  ```",
+        "a `code\n@fixbot\nmore` b",
+        "``a ` @fixbot``",
+        "`a\n    x\n@fixbot`",
+        "\\` x `@fixbot`",
+        "<pre>\n@fixbot\n</pre>",
+        "<blockquote>\n@fixbot",
+    ] {
+        assert!(!mentions(body, "fixbot"), "{body:?}");
+    }
+    for body in [
+        "@fixbot",
+        "please fix, @FixBot.",
+        "> quoted\n\n@fixbot go",
+        "```\nx\n```\n@fixbot",
+        "<!-- note -->\n\n@fixbot",
+        "- @fixbot",
+        "an unmatched ` then @fixbot",
+        "`a` @fixbot `b`",
+    ] {
+        assert!(mentions(body, "fixbot"), "{body:?}");
+    }
+}
+
+#[test]
+fn edits_and_pushes_spend_a_mention() -> Outcome {
+    let gate = gate(&["ann"]);
+    // A review body edited after the mention.
+    let mut review = entry(10, "rev", "new text", T1);
+    review["edited_at"] = json!(T3);
+    let seen = feedback(vec![review], vec![], vec![entry(31, "ann", "@fixbot", T2)])?;
+    let plan = run(&mut Vec::new(), &seen, &gate, T9)?;
+    assert_eq!(plan.decision, Decision::AwaitingAuthorization);
+    // Editing an old mention comment does not renew its coverage.
+    let mut mention = entry(31, "ann", "@fixbot", T1);
+    mention["updated_at"] = json!(T9);
+    let seen = feedback(vec![], vec![entry(20, "rev", "later", T2)], vec![mention])?;
+    let plan = run(&mut Vec::new(), &seen, &gate, T9)?;
+    assert_eq!(plan.decision, Decision::AwaitingAuthorization);
+    // A head commit newer than the mention needs a new one.
+    let mut seen = both_surfaces(vec![entry(31, "ann", "@fixbot", T2)])?;
+    seen.head_at = T3.into();
+    let plan = run(&mut Vec::new(), &seen, &gate, T9)?;
+    assert_eq!(plan.decision, Decision::AwaitingAuthorization);
     Ok(())
 }

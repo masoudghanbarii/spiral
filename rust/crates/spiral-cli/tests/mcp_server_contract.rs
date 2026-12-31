@@ -104,6 +104,23 @@ fn reads_are_scoped_revocable_and_cannot_approve() -> Outcome {
         true
     );
 
+    // A list that names nothing, or is mistyped, refuses; it never widens.
+    for (id, line) in [
+        (20, "resources = []"),
+        (21, "resources = [\"\"]"),
+        (22, "resources = \"o/r#1\""),
+        (23, "resource = [\"o/r#1\"]"),
+    ] {
+        std::fs::write(
+            dir.join("mcp-server.toml"),
+            format!(
+                "enabled = true\n[[caller]]\nid = \"orc\"\nscopes = [\"read:workitems\"]\n{line}\n"
+            ),
+        )?;
+        let answer = ask(call(id, "list_tasks", json!({"correlation_id": "c"})))?;
+        assert_eq!(answer["result"]["isError"], true, "{line}");
+    }
+
     grant(&dir, "")?;
     assert_eq!(ask(call(8, "task_state", one))?["result"]["isError"], true);
 

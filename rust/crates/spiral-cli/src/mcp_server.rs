@@ -19,7 +19,7 @@ use spiral_core::span::ItemRef;
 use spiral_core::state::fold;
 use spiral_store::trace::{spiral_home, TraceStore};
 
-pub const USAGE: &str = "usage: spiral mcp serve --caller <id> [--home <dir>]\n\na read-only MCP server on stdin and stdout for an external orchestrator\n(tools: task_state, list_tasks, read_events, approval_status). Off until\n<home>/mcp-server.toml holds `enabled = true` and a [[caller]] with this\nid, its scopes (read:workitems, read:trace, read:reviews) and optionally\nthe resources (items) it may see. Every call needs a correlation_id. It\ncannot submit, cancel or approve anything\n";
+pub const USAGE: &str = "usage: spiral mcp serve --caller <id> [--home <dir>]\n\na read-only MCP server on stdin and stdout for an external orchestrator\n(tools: task_state, list_tasks, read_events, approval_status). Off until\n<home>/mcp-server.toml holds `enabled = true` and a [[caller]] with this\nid, its scopes (read:workitems, read:trace, read:reviews) and optionally\nthe resources (items) it may see (absent is all; an empty list is refused). Every call needs a correlation_id. It\ncannot submit, cancel or approve anything\n";
 
 const CONFIG_FILE: &str = "mcp-server.toml";
 const MAX_REQUEST_BYTES: u64 = 1 << 20;
@@ -57,7 +57,17 @@ struct Config {
     #[serde(default)]
     enabled: bool,
     #[serde(default)]
-    caller: Vec<Value>,
+    caller: Vec<Caller>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Caller {
+    id: String,
+    #[serde(default)]
+    scopes: Vec<String>,
+    /// Absent is every item; present must name at least one.
+    resources: Option<Vec<String>>,
 }
 
 /// The caller's grant as the file says it now.
@@ -75,9 +85,19 @@ fn grant(home: &Path, caller: &str) -> Result<Credential, String> {
     if !config.enabled {
         return Err(off());
     }
-    for document in &config.caller {
-        let credential = Credential::parse(document)?;
+    for entry in &config.caller {
+        let credential = Credential::parse(&json!({
+            "id": entry.id,
+            "scopes": entry.scopes,
+            "resources": entry.resources.as_deref().unwrap_or_default(),
+        }))?;
         if credential.id == caller {
+            if entry.resources.is_some() && credential.resources.is_empty() {
+                return Err(format!(
+                    "The caller {caller} has an empty resources list in {}. Name the items, or remove the line to allow every item.",
+                    path.display()
+                ));
+            }
             return Ok(credential);
         }
     }

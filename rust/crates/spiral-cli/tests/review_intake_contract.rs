@@ -21,8 +21,9 @@ fn authorized_text_is_redacted_and_the_trace_records_the_round() -> Outcome {
             "reviews": [],
             "inline": [{"id": 5, "user": user, "path": "a.rs",
                         "body": format!("@fixbot use {token}"),
-                        "updated_at": "2026-01-01T00:00:00Z"}],
+                        "created_at": "2026-01-01T00:00:00Z"}],
             "conversation": [],
+            "head_at": "2025-12-31T00:00:00Z",
         })
         .to_string(),
     )?;

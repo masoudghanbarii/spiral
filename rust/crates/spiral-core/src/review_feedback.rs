@@ -77,7 +77,9 @@ pub struct Note {
     pub body: String,
     pub path: Option<String>,
     pub line: Option<u64>,
-    /// The last write, RFC 3339.
+    /// When it was written (a review: submitted), RFC 3339.
+    pub created: String,
+    /// The last write of its text.
     pub at: String,
     /// A review's state; empty for comments.
     pub state: String,
@@ -89,11 +91,13 @@ pub struct Feedback {
     pub reviews: Vec<Note>,
     pub inline: Vec<Note>,
     pub conversation: Vec<Note>,
+    /// When the head commit was made: a mention older than it is spent.
+    pub head_at: String,
 }
 
 impl Feedback {
-    /// Read `{"reviews": [...], "inline": [...], "conversation": [...]}`.
-    /// A missing surface is an error, never an empty one.
+    /// Read `{"reviews": [...], "inline": [...], "conversation": [...],
+    /// "head_at": "..."}`. A missing part is an error, never an empty one.
     pub fn parse(value: &Value) -> Result<Feedback, String> {
         let surface = |name: &str| -> Result<Vec<Note>, String> {
             let list = value
@@ -105,12 +109,21 @@ impl Feedback {
                 Some(page) => page.iter().collect::<Vec<_>>(),
                 None => vec![entry],
             });
-            entries.map(note).collect()
+            // A pending review is a draft nobody has sent.
+            entries
+                .filter(|entry| entry.get("state").and_then(Value::as_str) != Some("PENDING"))
+                .map(note)
+                .collect()
         };
         Ok(Feedback {
             reviews: surface("reviews")?,
             inline: surface("inline")?,
             conversation: surface("conversation")?,
+            head_at: value
+                .get("head_at")
+                .and_then(Value::as_str)
+                .ok_or("the feedback has no `head_at` time")?
+                .to_string(),
         })
     }
 }
@@ -118,6 +131,9 @@ impl Feedback {
 fn note(value: &Value) -> Result<Note, String> {
     let text = |path: &str| value.pointer(path).and_then(Value::as_str);
     let number = |path: &str| value.pointer(path).and_then(Value::as_u64);
+    let created = text("/submitted_at")
+        .or_else(|| text("/created_at"))
+        .ok_or("a feedback entry has no creation time")?;
     Ok(Note {
         id: number("/id").ok_or("a feedback entry has no id")?,
         reply_to: number("/in_reply_to_id"),
@@ -127,45 +143,176 @@ fn note(value: &Value) -> Result<Note, String> {
         body: text("/body").unwrap_or_default().to_string(),
         path: text("/path").map(str::to_string),
         line: number("/line").or_else(|| number("/original_line")),
-        at: text("/updated_at")
-            .or_else(|| text("/submitted_at"))
-            .or_else(|| text("/created_at"))
-            .unwrap_or_default()
+        created: created.to_string(),
+        // A review has no `updated_at`: GraphQL's `lastEditedAt` arrives
+        // as `edited_at`.
+        at: text("/edited_at")
+            .or_else(|| text("/updated_at"))
+            .unwrap_or(created)
             .to_string(),
         state: text("/state").unwrap_or_default().to_string(),
     })
 }
 
-/// Whether `body` mentions `@handle` in the author's own words: quoted
-/// lines, fenced blocks and inline code do not count.
+/// Whether `body` mentions `@handle` in the author's own words. Quotes,
+/// their lazy continuation lines, code (fenced, indented or inline) and
+/// HTML comments do not count. Where the Markdown is in doubt, the text
+/// does not count.
 pub fn mentions(body: &str, handle: &str) -> bool {
     if handle.is_empty() {
         return false;
     }
     let wanted = format!("@{}", handle.to_ascii_lowercase());
     let part = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    let mut fenced = false;
+    let own = own_words(&body.to_ascii_lowercase());
+    own.match_indices(&wanted).any(|(at, found)| {
+        let before = own[..at].chars().next_back();
+        let after = own[at + found.len()..].chars().next();
+        !before.is_some_and(part) && !after.is_some_and(part)
+    })
+}
+
+/// The text after any list markers, and whether there was one.
+fn after_list_markers(mut text: &str) -> (&str, bool) {
+    let mut listed = false;
+    loop {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let rest = if digits > 0 {
+            text[digits..].strip_prefix(['.', ')'])
+        } else {
+            text.strip_prefix(['-', '*', '+'])
+        };
+        match rest.and_then(|rest| rest.strip_prefix([' ', '\t'])) {
+            // Four more columns of space make the item's text code.
+            Some(rest) if rest.starts_with("    ") => return (rest, true),
+            Some(rest) => text = rest.trim_start(),
+            None => return (text, listed),
+        }
+        listed = true;
+    }
+}
+
+/// The fence a line starts with: its character, length and what follows.
+fn fence(text: &str) -> Option<(char, usize, &str)> {
+    let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let rest = text.trim_start_matches(mark);
+    let length = text.len() - rest.len();
+    (length >= 3).then_some((mark, length, rest))
+}
+
+/// `body` without everything [`mentions`] ignores.
+fn own_words(body: &str) -> String {
+    if ["<pre", "<code", "<blockquote"]
+        .iter()
+        .any(|tag| body.contains(tag))
+    {
+        return String::new();
+    }
+    let mut out = String::new();
+    // The lines of the open paragraph: inline code may span them.
+    let mut paragraph: Vec<(&str, bool)> = Vec::new();
+    let mut open: Option<(char, usize)> = None;
+    let (mut comment, mut quoted, mut blank_before) = (false, false, true);
     for line in body.lines() {
-        let line = line.trim_start();
-        if line.starts_with("```") || line.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced || line.starts_with('>') {
-            continue;
-        }
-        for plain in line.split('`').step_by(2) {
-            let plain = plain.to_ascii_lowercase();
-            for (at, found) in plain.match_indices(&wanted) {
-                let before = plain[..at].chars().next_back();
-                let after = plain[at + found.len()..].chars().next();
-                if !before.is_some_and(part) && !after.is_some_and(part) {
-                    return true;
-                }
+        let text = line.trim_start();
+        let indent: usize = line[..line.len() - text.len()]
+            .chars()
+            .map(|c| if c == '\t' { 4 } else { 1 })
+            .sum();
+        if let Some((mark, length)) = open {
+            let closes = fence(text).is_some_and(|(m, n, rest)| {
+                m == mark && n >= length && rest.trim().is_empty() && indent < 4
+            });
+            if closes {
+                open = None;
             }
+            continue;
+        }
+        // A line any HTML comment touches is dropped whole.
+        let mut touched = comment;
+        let mut rest = line;
+        while let Some(at) = rest.find(if comment { "-->" } else { "<!--" }) {
+            rest = &rest[at + if comment { 3 } else { 4 }..];
+            comment = !comment;
+            touched = true;
+        }
+        if touched {
+            paragraph.push((line, false));
+            blank_before = false;
+            continue;
+        }
+        if text.is_empty() {
+            flush(&mut paragraph, &mut out);
+            (quoted, blank_before) = (false, true);
+            continue;
+        }
+        let (item, listed) = after_list_markers(text);
+        if let Some((mark, length, _)) = fence(item) {
+            flush(&mut paragraph, &mut out);
+            open = Some((mark, length));
+            continue;
+        }
+        if item.starts_with('>') {
+            flush(&mut paragraph, &mut out);
+            (quoted, blank_before) = (true, false);
+            continue;
+        }
+        // An indented line after a blank one is a code block; inside a
+        // paragraph it is a continuation that is ignored all the same.
+        let code = indent >= 4 || item.starts_with("    ");
+        if code && blank_before {
+            continue;
+        }
+        blank_before = false;
+        if listed || text.starts_with('#') {
+            flush(&mut paragraph, &mut out);
+        }
+        paragraph.push((line, !code && !quoted));
+    }
+    flush(&mut paragraph, &mut out);
+    out
+}
+
+/// Add the paragraph's counted lines to `out`, without its inline code: a
+/// run of backticks closes at the next run of the same length.
+fn flush(paragraph: &mut Vec<(&str, bool)>, out: &mut String) {
+    let joined: Vec<&str> = paragraph.iter().map(|(line, _)| *line).collect();
+    let mut text = joined.join("\n").into_bytes();
+    let run = |text: &[u8], from: usize| text[from..].iter().take_while(|b| **b == b'`').count();
+    let mut at = 0;
+    while at < text.len() {
+        let length = run(&text, at);
+        let escaped = text[..at].iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1;
+        if length == 0 || escaped {
+            at += 1;
+            continue;
+        }
+        let mut next = at + length;
+        let mut close = None;
+        while next < text.len() && close.is_none() {
+            let found = run(&text, next);
+            if found == length {
+                close = Some(next + found);
+            }
+            next += found.max(1);
+        }
+        if let Some(end) = close {
+            text[at..end]
+                .iter_mut()
+                .filter(|byte| **byte != b'\n')
+                .for_each(|byte| *byte = b' ');
+        }
+        at = close.unwrap_or(at + length);
+    }
+    // Spans start and end on ASCII backticks, so the bytes stay UTF-8.
+    let text = String::from_utf8_lossy(&text);
+    for (line, (_, counts)) in text.split('\n').zip(paragraph.iter()) {
+        if *counts {
+            out.push_str(line);
+            out.push('\n');
         }
     }
-    false
+    paragraph.clear();
 }
 
 /// One review finding: `review-<id>` or `thread-<root comment id>`.
@@ -186,11 +333,13 @@ pub struct Finding {
     pub authorized_by: Option<String>,
 }
 
-/// Every finding of a pull request, each authorized or not. Only mentions
-/// written at or after `since` count, and a mention never covers text
+/// Every finding of a pull request, each authorized or not. A mention
+/// counts from when its comment was first written: only those at or after
+/// both `since` and the head commit count, and a mention never covers text
 /// written after it.
 pub fn findings(feedback: &Feedback, gate: &Gate, since: &str) -> Vec<Finding> {
-    let counts = |note: &Note| note.at.as_str() >= since && gate.mentioned_by(note);
+    let since = since.max(feedback.head_at.as_str());
+    let counts = |note: &Note| note.created.as_str() >= since && gate.mentioned_by(note);
     // Mentions on the pull request as a whole.
     let on_pr: Vec<&Note> = feedback
         .conversation
@@ -208,7 +357,7 @@ pub fn findings(feedback: &Feedback, gate: &Gate, since: &str) -> Vec<Finding> {
             .iter()
             .copied()
             .chain(thread.iter().copied().filter(|one| counts(one)))
-            .find(|one| one.at.as_str() >= at)
+            .find(|one| one.created.as_str() >= at)
             .map(|one| one.author.clone());
         Finding {
             id,
