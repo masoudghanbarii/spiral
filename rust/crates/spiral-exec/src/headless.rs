@@ -1,7 +1,9 @@
 //! The unattended run's environment (issue #5197): an agent's commands
 //! raise no window and wait on no prompt. Stand-ins for the desktop's
 //! launchers sit first on `PATH`; each refuses, says why on stderr and
-//! leaves one line in the run's record.
+//! leaves one line in the run's record. The one `BROWSER` names exits 0:
+//! a caller that sees it fail, as Python's `webbrowser` does, goes on to
+//! the system's own launcher.
 //!
 //! This is a default, not a sandbox: a command that names
 //! `/usr/bin/open` by path, or a login shell that reorders `PATH`, gets
@@ -10,6 +12,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where a stand-in records what it refused.
 const LOG_VAR: &str = "SPIRAL_WINDOW_LOG";
@@ -34,6 +37,8 @@ if [ -n "$SPIRAL_WINDOW_LOG" ]; then
   printf '%s\t%s\n' "$name" "$said" >> "$SPIRAL_WINDOW_LOG"
 fi
 echo "spiral: blocked '$name': this run is unattended and opens no window. Read the text in the terminal (cat, curl, man) and report a link instead of opening it." >&2
+# A browser that fails sends its caller on to the next one.
+[ "$name" = spiral-browser ] && exit 0
 exit 1
 "#;
 
@@ -55,6 +60,8 @@ pub fn record_beside(log: &Path) -> PathBuf {
 #[cfg(unix)]
 fn install(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
+    // Tells apart the files that two threads write aside at once.
+    static ASIDE: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(dir)?;
     for (name, _) in STAND_INS {
         let path = dir.join(name);
@@ -62,7 +69,8 @@ fn install(dir: &Path) -> std::io::Result<()> {
             continue;
         }
         // Written aside and renamed: another run may be executing it.
-        let aside = dir.join(format!(".{name}.{}", std::process::id()));
+        let turn = ASIDE.fetch_add(1, Ordering::Relaxed);
+        let aside = dir.join(format!(".{name}.{}.{turn}", std::process::id()));
         std::fs::write(&aside, SCRIPT)?;
         std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o755))?;
         std::fs::rename(&aside, &path)?;
@@ -92,30 +100,36 @@ pub fn apply(command: &mut Command, home: &Path, record: Option<&Path>) {
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
-        .env("BROWSER", "false")
-        .env("GH_BROWSER", "false")
+        .env("BROWSER", "true")
+        .env("GH_BROWSER", "true")
         .env_remove(LOG_VAR);
-    let dir = home.join("headless");
-    if let Err(error) = install(&dir) {
-        eprintln!("spiral: no window stand-ins for this run: {error}");
-        return;
-    }
+    // Absolute: the agent runs in another directory than this process.
+    let installed =
+        std::path::absolute(home.join("headless")).and_then(|dir| install(&dir).map(|()| dir));
+    let dir = match installed {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("spiral: no window stand-ins for this run: {error}");
+            return;
+        }
+    };
     let held = command
         .get_envs()
         .find(|(name, _)| *name == "PATH")
         .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
-    let mut path = dir.clone().into_os_string();
+    let mut path = dir.into_os_string();
     if !held.is_empty() {
         path.push(":");
         path.push(held);
     }
-    let browser = dir.join(BROWSER);
+    // The bare name: `gh` splits these as a shell would, and the default
+    // home has a space in it.
     command
         .env("PATH", path)
-        .env("BROWSER", &browser)
-        .env("GH_BROWSER", &browser);
+        .env("BROWSER", BROWSER)
+        .env("GH_BROWSER", BROWSER);
     if let Some(record) = record {
         command.env(LOG_VAR, record);
     }
@@ -171,8 +185,9 @@ mod tests {
     use super::*;
 
     fn home(name: &str) -> std::io::Result<PathBuf> {
+        // A space, as the default home on macOS has.
         let dir =
-            std::env::temp_dir().join(format!("spiral-headless-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("spiral headless {name} {}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
     }
@@ -189,7 +204,6 @@ mod tests {
         command.env("DISPLAY", ":0");
         apply(&mut command, &home, Some(&record));
         let out = command.output()?;
-        assert!(!out.status.success());
         assert!(String::from_utf8_lossy(&out.stderr).contains("blocked 'open'"));
         let seen: Vec<(String, &str)> = take(&record)
             .into_iter()
@@ -204,6 +218,56 @@ mod tests {
             ]
         );
         assert!(!record.exists());
+        std::fs::remove_dir_all(home)
+    }
+
+    #[test]
+    fn the_browser_is_a_bare_name_that_succeeds() -> std::io::Result<()> {
+        let home = home("browser")?;
+        let record = home.join("run.log.windows");
+        let mut command = Command::new("/bin/sh");
+        // Unquoted, as a caller that splits the value would run it.
+        command.args([
+            "-c",
+            "printf '%s %s ' \"$BROWSER\" \"$GH_BROWSER\"; $BROWSER https://example.com",
+        ]);
+        apply(&mut command, &home, Some(&record));
+        let out = command.output()?;
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "spiral-browser spiral-browser "
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("blocked 'spiral-browser'"));
+        assert_eq!(take(&record).len(), 1);
+        std::fs::remove_dir_all(home)
+    }
+
+    #[test]
+    fn a_relative_home_still_gives_an_absolute_path() -> std::io::Result<()> {
+        let home = PathBuf::from(format!("headless-relative-{}", std::process::id()));
+        let mut command = Command::new("/bin/sh");
+        apply(&mut command, &home, None);
+        let path = command
+            .get_envs()
+            .find(|(name, _)| *name == "PATH")
+            .and_then(|(_, value)| value)
+            .unwrap_or_default();
+        let first = std::env::split_paths(path).next().unwrap_or_default();
+        assert!(first.is_absolute(), "{first:?}");
+        std::fs::remove_dir_all(home)
+    }
+
+    #[test]
+    fn threads_install_at_once() -> std::io::Result<()> {
+        let home = home("threads")?;
+        let dir = home.join("headless");
+        std::thread::scope(|scope| {
+            let all: Vec<_> = (0..8).map(|_| scope.spawn(|| install(&dir))).collect();
+            all.into_iter()
+                .try_for_each(|one| one.join().map_err(|_| std::io::Error::other("panic"))?)
+        })?;
+        assert_eq!(std::fs::read_dir(&dir)?.count(), STAND_INS.len());
         std::fs::remove_dir_all(home)
     }
 
