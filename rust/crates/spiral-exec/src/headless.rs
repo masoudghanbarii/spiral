@@ -54,13 +54,16 @@ const BROWSERS: [&str; 5] = [
 /// Judges one launch, then hands it to the next program of that name.
 const BROWSER_SCRIPT: &str = r#"#!/bin/sh
 name=${0##*/}
-self=${0%/*}
 real=
 old_ifs=$IFS
 IFS=:
+set -f
+# Not only this stand-in: another run's would hand the launch straight back.
 for dir in $PATH; do
-  if [ "$dir" != "$self" ] && [ -x "$dir/$name" ]; then real=$dir/$name; break; fi
+  case ${dir%/} in */headless-browsers) continue ;; esac
+  if [ -x "$dir/$name" ]; then real=$dir/$name; break; fi
 done
+set +f
 IFS=$old_ifs
 headless=
 mock=
@@ -304,6 +307,32 @@ mod tests {
                 "browser without --use-mock-keychain"
             )]
         );
+        std::fs::remove_dir_all(home)
+    }
+
+    #[test]
+    fn another_runs_stand_in_is_passed_over() -> std::io::Result<()> {
+        let home = home("nested")?;
+        let mut command = Command::new("/bin/sh");
+        // `exec`, so that a loop is one process the deadline can end.
+        command.args(["-c", "exec chromium --version"]);
+        command.env("PATH", "/usr/bin:/bin");
+        require_mock_keychain(&mut command, &home.join("outer"))?;
+        require_mock_keychain(&mut command, &home.join("inner"))?;
+        let mut child = command.stderr(std::process::Stdio::null()).spawn()?;
+        let began = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            if began.elapsed() > std::time::Duration::from_secs(10) {
+                child.kill()?;
+                child.wait()?;
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(status.and_then(|status| status.code()), Some(127));
         std::fs::remove_dir_all(home)
     }
 

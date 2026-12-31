@@ -580,7 +580,16 @@ struct Shell {
     paints: u64,
     /// The feed's words as of the last read.
     stream_said: Option<String>,
+    /// The Fleet screen, the Inspector and the sidebar as of the last read.
+    drawn: Option<Drawn>,
 }
+
+/// What the Fleet screen, the Inspector and the sidebar say at one time.
+type Drawn = (
+    core_desk::Overview,
+    Option<InspectorView>,
+    Vec<projects::Project>,
+);
 
 impl Shell {
     /// Keep the caret blinking in the field the keyboard types into.
@@ -733,6 +742,15 @@ impl Shell {
         let (rows, picked) = (self.rows.clone(), self.picked_first);
         self.settle(cx);
         changed |= !std::rc::Rc::ptr_eq(&rows, &self.rows) || picked != self.picked_first;
+        // Ages and states that move with the clock, outside the rows.
+        self.state.desk.own = self.own_sessions();
+        let drawn = Some((
+            core_desk::overview(&self.state),
+            core_desk::inspector(&self.state),
+            projects::projects(&self.state),
+        ));
+        changed |= drawn != self.drawn;
+        self.drawn = drawn;
         if changed || !self.quiet() {
             cx.notify();
         }
@@ -1486,6 +1504,7 @@ impl Shell {
         Self {
             paints: 0,
             stream_said: None,
+            drawn: None,
             asking_to_close: false,
             screen: Screen::NewConversation,
             session: Screen::NewConversation,
@@ -7144,10 +7163,7 @@ mod tests {
             cx.run_until_parked();
             shell.read_with(cx, |shell, _| (shell.paints, shell.rows.clone()))
         };
-        shell.update(cx, |shell, cx| {
-            shell.every_item = shell.state.items.clone();
-            shell.refresh(cx);
-        });
+        keep_items(&shell, cx);
         // The first reads say the feed's health and read the run log: news.
         tick(cx, None);
         tick(cx, None);
@@ -7161,6 +7177,50 @@ mod tests {
         };
         let (queued, _) = tick(cx, Some(facts));
         assert!(queued > again);
+    }
+
+    /// Hold the test's items as a read does, under their project. Known
+    /// already, so no read of the folders on disk replaces it.
+    fn keep_items(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) {
+        shell.update(cx, |shell, cx| {
+            let folders = &mut shell.state.desk.folders;
+            folders.insert("no-such-owner/r".into(), Default::default());
+            shell.known = super::projects::known(&shell.state);
+            shell.every_item = shell.state.items.clone();
+            shell.refresh(cx);
+        });
+    }
+
+    /// An age the Inspector says moves with the clock, so it repaints.
+    #[gpui::test]
+    fn a_quiet_list_repaints_when_an_age_moves(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| now.as_secs() as i64);
+        let tick = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                let read = Some((
+                    shell.every_item.clone(),
+                    Some("2020-01-01T00:00:00Z".into()),
+                ));
+                shell.tick(read, None, None, HandoffPoll::None, cx);
+            });
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| shell.paints)
+        };
+        shell.update(cx, |shell, _| {
+            for view in &mut shell.state.items {
+                view.last_ts = Some(spiral_core::intake::iso(now - 30));
+            }
+        });
+        keep_items(&shell, cx);
+        tick(cx);
+        tick(cx);
+        let painted = tick(cx);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(tick(cx) > painted);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.rows.len(), 3));
     }
 
     /// A window over three items of a repository no issue agent knows. The
