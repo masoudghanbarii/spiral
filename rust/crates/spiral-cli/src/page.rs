@@ -269,7 +269,7 @@ if(unsentDraft()){buildDeclined=true;showBuild();return;}location.reload();});
 document.getElementById('buildDismiss').addEventListener('click',function(){dismissedBuild=newBuild;showBuild();});
 window.addEventListener('online',checkBuild);
 checkBuild();every(checkBuild,10000);}
-function schedulePoll(){if(!pollTerminal&&!pollTimer&&!pageHidden())pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=pageHidden()?null:setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
 // Visibility-aware polling (issue #5919): every periodic read is owned here. A
 // hidden page asks for nothing; one that returns reads each at once and only
 // then arms its timer again. A browser that says nothing of visibility polls as
