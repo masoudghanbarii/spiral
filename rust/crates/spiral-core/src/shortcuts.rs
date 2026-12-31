@@ -529,6 +529,30 @@ static SECTIONS: [Section; 7] = [
                 "Attach selection",
                 "Put the selected blocks on the prompt.",
             ),
+            fixed(
+                &["shift-cmd-c", "alt-shift-cmd-c"],
+                TERMINAL,
+                "Copy command / output",
+                "Copy a selected block's command, or what it printed.",
+            ),
+            fixed(
+                &["cmd-l"],
+                MAIN,
+                "Focus Terminal input",
+                "Show the Terminal and type there.",
+            ),
+            fixed(
+                &["ctrl-space"],
+                MAIN,
+                "New agent pane",
+                "Start a new agent conversation from the menu bar.",
+            ),
+            fixed(
+                &["alt-cmd-o"],
+                MAIN,
+                "Latest changelog",
+                "Open the changelog in the browser.",
+            ),
         ],
     },
     Section {

@@ -253,6 +253,13 @@ pub fn keys() -> Vec<gpui::KeyBinding> {
         bound("ctrl-shift-right", Command::MoveTabDown, false),
         terminal("cmd-b", Command::BookmarkBlock),
         terminal("cmd-f", Command::FindInTerminal),
+        bound("cmd-l", Command::FocusTerminal, false),
+        bound("ctrl-space", Command::NewConversation, false),
+        bound("alt-cmd-o", Command::Changelog, false),
+        terminal("shift-cmd-c", Command::CopyCommand),
+        terminal("alt-shift-cmd-c", Command::CopyOutput),
+        // Over the field's ⌘C: a field with a selection still copies that.
+        on("cmd-c", Command::CopyBlock, Some("BlockPicked")),
         // The later binding wins: with a block selected, ⌘F looks in it.
         on("cmd-f", Command::FindInBlock, Some("BlockPicked")),
     ]
@@ -376,6 +383,7 @@ mod tests {
                     lowered.as_str(),
                     "a" | "c"
                         | "h"
+                        | "l"
                         | "m"
                         | "p"
                         | "q"

@@ -10,7 +10,7 @@ use spiral_gpui::shell::ShellAction;
 use super::{Command, PaletteMode, Screen, Shell};
 
 /// Two project folders, the first a repository with a skill and a file.
-fn projects(name: &str) -> (PathBuf, PathBuf) {
+pub(super) fn projects(name: &str) -> (PathBuf, PathBuf) {
     let root = std::env::temp_dir().join(format!("spiral-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (a, b) = (root.join("alpha"), root.join("beta"));
@@ -28,7 +28,7 @@ fn projects(name: &str) -> (PathBuf, PathBuf) {
     (a, b)
 }
 
-fn window<'a>(
+pub(super) fn window<'a>(
     cx: &'a mut TestAppContext,
     home: Option<&Path>,
     dirs: &[&Path],
@@ -59,12 +59,12 @@ fn window<'a>(
     (shell, cx)
 }
 
-fn act(shell: &Entity<Shell>, cx: &mut VisualTestContext, action: ShellAction) {
+pub(super) fn act(shell: &Entity<Shell>, cx: &mut VisualTestContext, action: ShellAction) {
     shell.update_in(cx, |shell, window, cx| shell.act(action, window, cx));
     cx.run_until_parked();
 }
 
-fn click(cx: &mut VisualTestContext, part: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, part: &'static str) {
     let at = cx.debug_bounds(part);
     assert!(at.is_some(), "{part} is not drawn");
     if let Some(at) = at {
@@ -74,7 +74,7 @@ fn click(cx: &mut VisualTestContext, part: &'static str) {
 }
 
 /// Each part, once hovered, says what it does.
-fn says(cx: &mut VisualTestContext, tips: &[&'static str]) {
+pub(super) fn says(cx: &mut VisualTestContext, tips: &[&'static str]) {
     for tip in tips {
         let part: &'static str = format!("said: {tip}").leak();
         let shown: &'static str = format!("tip: {tip}").leak();
@@ -90,7 +90,7 @@ fn says(cx: &mut VisualTestContext, tips: &[&'static str]) {
 }
 
 /// Choose a palette line by its words.
-fn command(shell: &Entity<Shell>, cx: &mut VisualTestContext, words: &str) {
+pub(super) fn command(shell: &Entity<Shell>, cx: &mut VisualTestContext, words: &str) {
     shell.update_in(cx, |shell, window, cx| {
         shell.run_menu(Command::Palette, window, cx);
     });
