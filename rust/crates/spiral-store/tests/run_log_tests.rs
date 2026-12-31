@@ -5,7 +5,8 @@
 //! returned offset. Every fixture is written to a fresh temporary
 //! directory; no real run log is ever read.
 
-use spiral_store::run_logs::{find_run_log, snapshot_for_run, tail_lines};
+use spiral_core::span::ItemRef;
+use spiral_store::run_logs::{find_run_log, log_belongs, snapshot_for_run, tail_lines};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,18 +56,35 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// The acceptance name (issue #30): run 11 of the spiral issue-7 run.
 const ACCEPTANCE: &str = "20261210T205655Z-run11-spiral-i7.log";
 
+/// The header both writers open a run log with.
+fn header(repo: &str, issue: u64) -> String {
+    format!("# run 3 repo {repo} issue #{issue} event e\n")
+}
+
+fn item(repo: &str, issue: u64) -> ItemRef {
+    let (owner, repo) = repo.split_once('/').unwrap_or_default();
+    ItemRef {
+        owner: owner.into(),
+        repo: repo.into(),
+        issue,
+    }
+}
+
 #[test]
 fn find_run_log_finds_the_acceptance_run_and_rejects_others() {
     let daemon = TempDaemon::open();
-    let log = daemon.write(ACCEPTANCE, "{\"type\":\"run_started\"}\n");
+    let log = daemon.write(ACCEPTANCE, &header("o/spiral", 7));
 
-    assert_eq!(find_run_log(daemon.home(), 11, 7), Some(log));
+    assert_eq!(
+        find_run_log(daemon.home(), 11, &item("o/spiral", 7)),
+        Some(log)
+    );
     // The acceptance case's second half: run 1 must not match run 11.
-    assert_eq!(find_run_log(daemon.home(), 1, 7), None);
+    assert_eq!(find_run_log(daemon.home(), 1, &item("o/spiral", 7)), None);
     // A different issue is not this run's transcript either.
-    assert_eq!(find_run_log(daemon.home(), 11, 8), None);
+    assert_eq!(find_run_log(daemon.home(), 11, &item("o/spiral", 8)), None);
     // … and a run that was never written is simply not there.
-    assert_eq!(find_run_log(daemon.home(), 12, 7), None);
+    assert_eq!(find_run_log(daemon.home(), 12, &item("o/spiral", 7)), None);
 }
 
 #[test]
@@ -75,24 +93,75 @@ fn find_run_log_picks_the_newest_matching_file() {
     // Two logs of the same run: the newer one wins - written later, so
     // its modification time is the newer (and its name, built on a
     // later day, breaks even an exact tie in its favour).
-    let _older = daemon.write("20261210T000000Z-run3-widget-i4.log", "older\n");
-    let newer = daemon.write("20261211T000000Z-run3-widget-i4.log", "newer\n");
+    let _older = daemon.write(
+        "20261210T000000Z-run3-widget-i4.log",
+        &header("o/widget", 4),
+    );
+    let newer = daemon.write(
+        "20261211T000000Z-run3-widget-i4.log",
+        &header("o/widget", 4),
+    );
     // Sibling runs and other issues only exist to be ignored.
-    daemon.write("20261211T000000Z-run4-widget-i4.log", "next run\n");
-    daemon.write("20261211T000000Z-run3-widget-i9.log", "other issue\n");
+    daemon.write(
+        "20261211T000000Z-run4-widget-i4.log",
+        &header("o/widget", 4),
+    );
+    daemon.write(
+        "20261211T000000Z-run3-widget-i9.log",
+        &header("o/widget", 9),
+    );
 
-    assert_eq!(find_run_log(daemon.home(), 3, 4), Some(newer));
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("o/widget", 4)),
+        Some(newer)
+    );
     // Sibling runs and other issues are found only under their own
     // (run, issue) keys - the name matcher decides, not a loose prefix.
-    assert!(find_run_log(daemon.home(), 4, 4).is_some());
-    assert!(find_run_log(daemon.home(), 3, 9).is_some());
+    assert!(find_run_log(daemon.home(), 4, &item("o/widget", 4)).is_some());
+    assert!(find_run_log(daemon.home(), 3, &item("o/widget", 9)).is_some());
 }
 
 #[test]
 fn find_run_log_answers_none_without_a_runs_directory() {
     let daemon = TempDaemon::open();
     fs::remove_dir_all(daemon.runs()).expect("removed");
-    assert_eq!(find_run_log(daemon.home(), 11, 7), None);
+    assert_eq!(find_run_log(daemon.home(), 11, &item("o/spiral", 7)), None);
+}
+
+/// Two repos share a name's repo part, a run and an issue (issue #5329):
+/// the newer log of the other owner is never this item's, and a log that
+/// names no repo belongs to nobody.
+#[test]
+fn find_run_log_matches_only_the_items_own_repo() {
+    let daemon = TempDaemon::open();
+    let mine = daemon.write(
+        "20261210T000000Z-run3-widget-i4.log",
+        &header("Acme/Widget", 4),
+    );
+    let theirs = daemon.write(
+        "20261211T000000Z-run3-widget-i4.log",
+        &header("other/widget", 4),
+    );
+    daemon.write("20261212T000000Z-run3-widget-i4.log", "no header\n");
+    daemon.write(
+        "20261213T000000Z-run3-widget-i4.log",
+        "# run 3 repo acme/widget issue #4",
+    );
+
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("acme/widget", 4)),
+        Some(mine)
+    );
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("other/widget", 4)),
+        Some(theirs.clone())
+    );
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("third/widget", 4)),
+        None
+    );
+    assert!(!log_belongs(&theirs, &item("acme/widget", 4)));
+    assert!(!log_belongs(&theirs, &item("other/widget", 40)));
 }
 
 #[test]
@@ -187,11 +256,14 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
     // ingest pass' stamp (`cursors/run_logs.json`). Hand-written stamps
     // here - the pass that writes them is covered in ingest_tests.
     let daemon = TempDaemon::open();
-    let log = daemon.write(ACCEPTANCE, "one\ntwo\n");
+    let item_7 = item("o/spiral", 7);
+    let body = header("o/spiral", 7);
+    let full = body.len() as u64;
+    let log = daemon.write(ACCEPTANCE, &body);
 
     // No stamp at all (the mirror predates the stamp, or the store is
     // un-migrated): present, but unknown - never complete on a guess.
-    let unknown = snapshot_for_run(daemon.home(), 11, 7);
+    let unknown = snapshot_for_run(daemon.home(), 11, &item_7);
     assert!(unknown.present);
     assert_eq!(unknown.consumed, None);
     assert_eq!(
@@ -201,8 +273,8 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
     );
 
     // A stamp that says the mirror holds the whole source: complete.
-    cursors(daemon.home(), ACCEPTANCE, 8, 8);
-    let landed = snapshot_for_run(daemon.home(), 11, 7);
+    cursors(daemon.home(), ACCEPTANCE, full, full);
+    let landed = snapshot_for_run(daemon.home(), 11, &item_7);
     assert_eq!(landed.consumed, Some(true));
     assert_eq!(
         spiral_core::run_summary::snapshot_status(true, landed),
@@ -210,8 +282,8 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
     );
 
     // The copy is still short of the source: pending.
-    cursors(daemon.home(), ACCEPTANCE, 4, 8);
-    let short = snapshot_for_run(daemon.home(), 11, 7);
+    cursors(daemon.home(), ACCEPTANCE, 4, full);
+    let short = snapshot_for_run(daemon.home(), 11, &item_7);
     assert_eq!(short.consumed, Some(false));
     assert_eq!(
         spiral_core::run_summary::snapshot_status(true, short),
@@ -220,9 +292,9 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
 
     // A stamp the mirror has moved past (the source grew between the
     // stamp write and the read): pending until the next pass re-stamps.
-    cursors(daemon.home(), ACCEPTANCE, 8, 8);
-    fs::write(&log, "one\ntwo\nthree\n").expect("the mirror grew");
-    let moved = snapshot_for_run(daemon.home(), 11, 7);
+    cursors(daemon.home(), ACCEPTANCE, full, full);
+    fs::write(&log, format!("{body}three\n")).expect("the mirror grew");
+    let moved = snapshot_for_run(daemon.home(), 11, &item_7);
     assert_eq!(
         moved.consumed,
         Some(false),
@@ -231,7 +303,7 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
 
     // A run that was never mirrored: nothing known at all.
     assert_eq!(
-        snapshot_for_run(daemon.home(), 12, 7),
+        snapshot_for_run(daemon.home(), 12, &item_7),
         spiral_core::run_summary::Snapshot::absent()
     );
 }

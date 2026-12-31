@@ -78,7 +78,7 @@ fn make_store(home: &str) -> String {
     // A run log for item A's run 6 (the log retrieval route's data).
     std::fs::write(
         format!("{home}/logs/runs/20260101T000000Z-run6-spiral-i122.log"),
-        "run line one\nrun line two\n",
+        "# run 6 repo masoudghanbarii/spiral issue #122\nrun line one\nrun line two\n",
     )
     .unwrap();
     home.to_string()
