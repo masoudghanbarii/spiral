@@ -156,6 +156,7 @@ pub(super) fn page(view: &View, on: &OnAction) -> impl IntoElement {
                     .mb(px(GROUP_GAP))
                     .text_size(px(LABEL_SIZE))
                     .text_color(rgb(TEXT_MUTED))
+                    .debug_selector(|| "shortcuts-none".into())
                     .child("No shortcuts match"),
             )
         })
@@ -369,20 +370,28 @@ fn line(row: &Row, view: &View, at: usize, on: &OnAction) -> AnyElement {
                     .child(words)
             };
             line.when(*changed, |line| {
-                line.child(acts(
-                    ("shortcut-reset", at),
-                    on,
-                    ShellAction::Shortcuts(Act::Reset(id)),
-                    Feel::Fitted(RADIUS_MD),
-                    glyph("↺"),
+                line.child(super::listed::hint(
+                    ("shortcut-reset-tip", at),
+                    "Put the default keys back (⌫ on the row)",
+                    acts(
+                        ("shortcut-reset", at),
+                        on,
+                        ShellAction::Shortcuts(Act::Reset(id)),
+                        Feel::Fitted(RADIUS_MD),
+                        glyph("↺"),
+                    ),
                 ))
             })
-            .child(acts(
-                ("shortcut-edit", at),
-                on,
-                ShellAction::Shortcuts(Act::Record(id)),
-                Feel::Fitted(RADIUS_MD),
-                glyph("✎"),
+            .child(super::listed::hint(
+                ("shortcut-edit-tip", at),
+                "Press new keys for it (Enter on the row)",
+                acts(
+                    ("shortcut-edit", at),
+                    on,
+                    ShellAction::Shortcuts(Act::Record(id)),
+                    Feel::Fitted(RADIUS_MD),
+                    glyph("✎"),
+                ),
             ))
         }
     }

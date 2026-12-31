@@ -2720,4 +2720,191 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(home);
     }
+
+    /// Matrix SI5, SI6, SI134 and SI147: what an empty search or field says,
+    /// and the controls of those rows under the pointer and the keys.
+    #[gpui::test]
+    fn an_empty_field_and_a_search_without_a_match_are_said(cx: &mut TestAppContext) {
+        use spiral_core::connectors::page::Fold;
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        let toml = "[servers.docs]\ncommand = [\"d\"]\n";
+        assert!(std::fs::write(home.join("mcp.toml"), toml).is_ok());
+        open_tab(&view, SettingsTab::McpServers, cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("zzzz");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("listed-none").is_some());
+        open_tab(&view, SettingsTab::Referrals, cx);
+        view.update_in(cx, |view, window, cx| {
+            view.act(ShellAction::TypeFriend, window, cx)
+        });
+        cx.simulate_keystrokes("enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("Enter one email address")
+            );
+        });
+        assert_eq!(cx.opened_url(), None);
+        open_tab(&view, SettingsTab::Shortcuts, cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("zzzz");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("shortcuts-none").is_some());
+        // A row's pencil and arrow say what they do; ⌫ puts the keys back,
+        // and Enter on "Reset defaults" puts back every one.
+        cx.simulate_keystrokes("cmd-a backspace");
+        open_tab(&view, SettingsTab::Shortcuts, cx);
+        let bound = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| crate::shortcuts::keymap(cx).chord(Id::Palette).spelled())
+        };
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("command palette");
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("cmd-shift-k");
+        assert_eq!(bound(cx), "cmd-shift-k");
+        cx.run_until_parked();
+        hovers(
+            cx,
+            "shortcut-edit-tip-1",
+            "Press new keys for it (Enter on the row)",
+        );
+        hovers(
+            cx,
+            "shortcut-reset-tip-1",
+            "Put the default keys back (⌫ on the row)",
+        );
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(bound(cx), "cmd-p");
+        cx.simulate_keystrokes("enter cmd-shift-k");
+        assert_eq!(bound(cx), "cmd-shift-k");
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(bound(cx), "cmd-p");
+        // A group of connectors folds and opens by the keys, and says so.
+        open_tab(&view, SettingsTab::Connectors, cx);
+        let folds = view.read_with(cx, |view, _| connectors::stops(&view.connectors));
+        let first = folds.iter().find_map(|act| match act {
+            Act::Fold(title, fold) => Some((*title, *fold)),
+            _ => None,
+        });
+        let Some((title, fold)) = first else {
+            panic!("no group folds");
+        };
+        let tip = format!("connectors-group-tip-{title}");
+        let said = |fold| match fold {
+            Fold::Closed => "Close the group",
+            _ => "Open the group",
+        };
+        hovers(cx, &tip, said(fold));
+        let stop = ShellAction::Connectors(Act::Fold(title, fold));
+        for _ in 0..80 {
+            cx.simulate_keystrokes("tab");
+            if view.read_with(cx, |view, _| view.tab_at.at.as_ref() == Some(&stop)) {
+                break;
+            }
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.connectors.folds.get(title), Some(&fold));
+        });
+        hovers(
+            cx,
+            &tip,
+            said(match fold {
+                Fold::Closed => Fold::Open,
+                _ => Fold::Closed,
+            }),
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI216 to SI219 and SI221: each thing on this computer is allowed
+    /// and taken back by the keys, says what it does, and says why a file that
+    /// does not take it does not.
+    #[gpui::test]
+    fn what_is_on_this_computer_is_allowed_by_the_keys(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        let act = ShellAction::Connectors;
+        let reach =
+            |view: &gpui::Entity<SettingsWindow>, cx: &mut VisualTestContext, want: ShellAction| {
+                for _ in 0..80 {
+                    cx.simulate_keystrokes("tab");
+                    let at = view.read_with(cx, |view, _| match view.connectors.sheet {
+                        Some(_) => view.sheet_cursor.clone(),
+                        None => view.tab_at.at.clone(),
+                    });
+                    if at.as_ref() == Some(&want) {
+                        return;
+                    }
+                }
+                panic!("Tab never reaches {want:?}");
+            };
+        for (name, id) in [
+            ("Local Git", "local-git"),
+            ("Local tests", "local-tests"),
+            ("Shell", "shell"),
+            ("Docker", "docker"),
+            ("MCP servers", "mcp"),
+        ] {
+            open_tab(&view, SettingsTab::Connectors, cx);
+            view.update(cx, |view, cx| {
+                for group in spiral_core::connectors::page::sections(
+                    &Default::default(),
+                    Default::default(),
+                    "",
+                    &Default::default(),
+                ) {
+                    let open = spiral_core::connectors::page::Fold::Open;
+                    view.connectors.folds.insert(group.title, open);
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            hovers(
+                cx,
+                &format!("connect-tip-{name}"),
+                &format!("Connect {name}"),
+            );
+            reach(&view, cx, act(Act::Connect(name)));
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            hovers(cx, "connect-sheet-button-1", "Sign in, or allow it");
+            reach(&view, cx, act(Act::Sheet(Does::Authorize)));
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert!(
+                    matches!(step(view), Some(sheet::Step::Connected(_))),
+                    "{name}"
+                );
+                assert!(view.connectors.connections.contains_key(id), "{name}");
+            });
+            hovers(
+                cx,
+                "connect-sheet-button-0",
+                "Take the key and the grant away",
+            );
+            reach(&view, cx, act(Act::Sheet(Does::Disconnect)));
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert!(view.connectors.connections.is_empty(), "{name}");
+            });
+            // A file that does not take it is said on the sheet.
+            view.update_in(cx, |view, window, cx| connect(view, name, window, cx));
+            assert!(std::fs::write(home.join("connections.json"), "{").is_ok());
+            view.update_in(cx, |view, _, cx| view.act_on_sheet(Does::Authorize, cx));
+            cx.run_until_parked();
+            view.read_with(cx, |view, _| {
+                assert!(matches!(step(view), Some(sheet::Step::Failed(_))), "{name}");
+            });
+            assert!(std::fs::remove_file(home.join("connections.json")).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
 }

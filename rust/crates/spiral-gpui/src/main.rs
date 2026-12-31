@@ -8555,6 +8555,19 @@ mod tests {
         cx.run_until_parked();
         wait(cx);
         assert!(!dark(cx), "reduced motion holds it still");
+        // With blinking turned off the caret stands lit.
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        wait(cx);
+        assert!(dark(cx));
+        shell.update(cx, |shell, cx| {
+            assert!(look::change(&shell.home, |look| look.blink = false).is_ok());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        wait(cx);
+        assert!(!dark(cx), "turned off, it stands still");
     }
 
     #[gpui::test]

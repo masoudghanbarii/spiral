@@ -442,7 +442,7 @@ pub(super) fn page(tab: SettingsTab, view: &View, cursor: &Cursor, on: &OnAction
         }))
         .children(view.error.clone().map(|why| said(why, ERROR)))
         .when(view.error.is_none() && rows.is_empty(), |page| {
-            page.child(said(empty, TEXT_MUTED))
+            page.child(said(empty, TEXT_MUTED).debug_selector(|| "listed-none".into()))
         })
         .child(
             div().flex().flex_col().children(
