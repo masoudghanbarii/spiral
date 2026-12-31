@@ -6669,9 +6669,9 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
 /// operationally stopped items, each with its reason, last span time and
 /// whether a retry is open to it.
 #[test]
-fn test_blocked_items_are_listed_with_their_reason() {
+fn test_blocked_items_are_listed_with_their_reason() -> Result<(), Box<dyn std::error::Error>> {
     let home = tmp_path("blocked-filter");
-    let store = TraceStore::open(&home).unwrap();
+    let store = TraceStore::open(&home)?;
     for (item, attrs) in [
         (
             "masoudghanbarii/spiral#1",
@@ -6686,20 +6686,19 @@ fn test_blocked_items_are_listed_with_their_reason() {
             ("2026-12-16T09:00:00Z", "run_started", serde_json::json!({})),
             ("2026-12-16T09:10:00Z", "run_finished", attrs),
         ] {
-            store
-                .append(&work_span(item, Some(1), ts, kind, attrs))
-                .unwrap();
+            store.append(&work_span(item, Some(1), ts, kind, attrs))?;
         }
     }
     let port = pipelines_dashboard(home.clone());
     let (status, body, _) = get(port, "/api/workitems?status=blocked");
     assert_eq!(status, 200);
-    let payload: Value = serde_json::from_slice(&body).unwrap();
-    let rows = payload["items"].as_array().unwrap();
+    let payload: Value = serde_json::from_slice(&body)?;
+    let rows = payload["items"].as_array().ok_or("no items")?;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0]["item"], "masoudghanbarii/spiral#1");
     assert_eq!(rows[0]["blocked_reason"], "provider_refusal");
     assert_eq!(rows[0]["last_ts"], "2026-12-16T09:10:00Z");
     assert_eq!(rows[0]["retry"]["allowed"], true);
     let _ = std::fs::remove_dir_all(&home);
+    Ok(())
 }

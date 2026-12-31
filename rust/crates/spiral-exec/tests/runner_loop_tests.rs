@@ -9020,11 +9020,11 @@ fn a_cli_park_is_retried_into_a_new_run() {
 /// A provider that rejects the credential stops the run without failing
 /// the work (issue #5188).
 #[test]
-fn a_rejected_credential_blocks_the_item_instead_of_failing_it() {
+fn a_rejected_credential_blocks_the_item_instead_of_failing_it() -> std::io::Result<()> {
     let store = store("refused-credential");
     let cfg = config(&["alpha"]);
     let dir = temp_dir("refused-credential-attempts");
-    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    std::fs::create_dir_all(&dir)?;
     let agent = FakeAgentRunner::new()
         .with_build_exit("alpha", 1)
         .with_attempt_transcript("alpha", "API Error: 401 authentication_error")
@@ -9047,4 +9047,5 @@ fn a_rejected_credential_blocks_the_item_instead_of_failing_it() {
     // The supervisor's exit: a retry is open on it.
     assert!(spiral_core::retry::status(&store.read_item(&item()).spans).allowed);
     let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
 }
