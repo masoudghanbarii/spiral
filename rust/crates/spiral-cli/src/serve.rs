@@ -3662,7 +3662,11 @@ pub fn hooks_payload(home: &str, fresh_s: f64) -> Value {
 /// newest first. The optional `?limit=<n>` names the tail's length
 /// (default [`crate::notify::LOG_LIMIT`], capped); anything unreadable
 /// is the default. A missing log is an empty list.
-fn api_notifications(options: &Options, query: &str) -> Vec<u8> {
+fn api_notifications(
+    options: &Options,
+    query: &str,
+    credential: Option<&RequestCredential>,
+) -> Vec<u8> {
     let home = options.home.clone();
     let limit = parse_query(query)
         .iter()
@@ -3670,13 +3674,14 @@ fn api_notifications(options: &Options, query: &str) -> Vec<u8> {
         .and_then(|(_, value)| value.parse::<usize>().ok())
         .unwrap_or(crate::notify::LOG_LIMIT)
         .clamp(1, 500);
-    let payload = match std::panic::catch_unwind(|| notifications_payload(&home, limit)) {
-        Ok(p) => p,
-        Err(_) => serde_json::json!({
-            "notifications": {"schema": 0, "events": []},
-            "error": "RuntimeError: notifications build panicked",
-        }),
-    };
+    let payload =
+        match std::panic::catch_unwind(|| notifications_payload_for(&home, limit, credential)) {
+            Ok(p) => p,
+            Err(_) => serde_json::json!({
+                "notifications": {"schema": 0, "events": []},
+                "error": "RuntimeError: notifications build panicked",
+            }),
+        };
     send(
         200,
         payload.to_string().as_bytes(),
@@ -3688,12 +3693,38 @@ fn api_notifications(options: &Options, query: &str) -> Vec<u8> {
 /// watcher appends, newest first - the events as
 /// `spiral_core::notifications::AttentionEvent` serialised them.
 pub fn notifications_payload(home: &str, limit: usize) -> Value {
+    notifications_body(&read_notifications(home, limit))
+}
+
+/// [`notifications_payload`] for one caller. An event that quotes a run
+/// keeps those words only for a credential that may read that item's runs.
+fn notifications_payload_for(
+    home: &str,
+    limit: usize,
+    credential: Option<&RequestCredential>,
+) -> Value {
+    let mut events = read_notifications(home, limit);
+    for event in &mut events {
+        let reads_run = credential.is_some_and(|caller| {
+            caller.allows("read", "runs") && caller.resource_allowed("runs", Some(&event.item))
+        });
+        if !reads_run {
+            event.withhold_run_words();
+        }
+    }
+    notifications_body(&events)
+}
+
+fn read_notifications(home: &str, limit: usize) -> Vec<spiral_core::notifications::AttentionEvent> {
     let home = if home.is_empty() {
         spiral_home()
     } else {
         PathBuf::from(home)
     };
-    let events = spiral_store::notifications::read_events(&home, limit);
+    spiral_store::notifications::read_events(&home, limit)
+}
+
+fn notifications_body(events: &[spiral_core::notifications::AttentionEvent]) -> Value {
     serde_json::json!({
         "notifications": {
             "schema": spiral_core::notifications::SCHEMA_VERSION,
@@ -15911,7 +15942,7 @@ fn handle_conn(
     } else if path == "/api/memory" {
         api_memory(options, &query) // issue #342
     } else if path == "/api/notifications" {
-        api_notifications(options, &query) // issue #298
+        api_notifications(options, &query, credential.as_ref()) // issue #298
     } else if path == "/api/inbox" {
         api_inbox(options, credential.as_ref()) // issue #5049
     } else if path == "/api/activity" {

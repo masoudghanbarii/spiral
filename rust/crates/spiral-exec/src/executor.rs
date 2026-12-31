@@ -739,7 +739,8 @@ fn contradiction_span(repo: &str, tag: &str, now: &str, factory_version: &str) -
 /// verification status's context is the check's name, its state maps
 /// one-to-one onto the publisher's phases - `pending` a spinner
 /// ([`Phase::Started`](crate::checkrun::Phase)), the verdict a
-/// `success`/`failure` conclusion - and its description the output
+/// `success`/`failure` conclusion - and its description, with the
+/// verdict's tally ([`spiral_core::verify::check_summary`]), the output
 /// summary. The previous verification cycle (the item's trail of
 /// settled actions and verdicts carries every shas it keyed to), when
 /// it differs from this commit, rides the request as its stale cycle:
@@ -779,6 +780,8 @@ fn publish_status_check_run(
         _ => Vec::new(),
     };
     let external_id = crate::checkrun::verification_external_id(&work_item, sha);
+    let summary =
+        spiral_core::verify::check_summary(description, &store.read_item(item).spans, item, sha);
     let request = crate::checkrun::Request {
         repo,
         name: context,
@@ -791,7 +794,7 @@ fn publish_status_check_run(
                 crate::checkrun::Phase::Failed
             }
         },
-        summary: description,
+        summary: &summary,
         stale: &stale,
         attempts: crate::checkrun::ATTEMPTS,
     };

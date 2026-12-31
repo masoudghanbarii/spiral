@@ -117,6 +117,7 @@ pub mod model_resolver;
 /// continuation runs within the grace window, and pauses/restores around
 /// stale snapshots.
 pub mod needs_you;
+pub mod notification_content;
 pub mod notification_grace;
 pub mod notifications;
 pub mod notify;

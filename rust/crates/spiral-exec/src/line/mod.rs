@@ -166,7 +166,10 @@ impl Runner {
         let line = read(yaml)?;
         let project = project_of(project)?;
         let (code, repo) = tree::home(Path::new(&project), &self.home);
+        // A remote that cannot be chosen is told by the step that needs it.
+        let remote = tree::remote(Path::new(&project));
         let about = About {
+            remote: remote.ok().flatten().unwrap_or_default(),
             id: LineRuns::id(&project, line.name(), &start.delivery),
             line: line.name().into(),
             project,
@@ -464,6 +467,9 @@ fn attrs(about: &About, yaml: &str) -> Map<String, serde_json::Value> {
     attrs.insert("line".into(), json!(about.line));
     attrs.insert("line_hash".into(), json!(hash));
     attrs.insert("project".into(), json!(about.project));
+    if !about.remote.is_empty() {
+        attrs.insert("remote".into(), json!(about.remote));
+    }
     attrs
 }
 

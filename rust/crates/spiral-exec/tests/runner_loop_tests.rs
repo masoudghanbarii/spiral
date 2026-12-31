@@ -1079,6 +1079,13 @@ fn a_failed_finish_carries_the_agents_last_words() -> std::io::Result<()> {
         finish.and_then(|span| span.attrs.get("last_reply")),
         Some(&serde_json::json!("Gave up in [path]"))
     );
+    // Issue #5007: what the failure's notification will say.
+    assert_eq!(
+        finish.and_then(|span| span.attrs.get("notice")),
+        Some(&serde_json::json!({
+            "body": "Gave up in [path]", "origin": "assistant", "tool_output": false
+        }))
+    );
     Ok(())
 }
 

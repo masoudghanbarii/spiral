@@ -468,6 +468,61 @@ fn continue_releases_the_queue_without_a_native_session() {
         continued.contains("halfway-through-the-parser"),
         "the interrupted run's transcript rides: {continued}"
     );
+    assert!(!f
+        .store
+        .read_item(&item(1))
+        .spans
+        .iter()
+        .any(|span| span.kind == control::RECOVERY_LOSS_WARNING_KIND));
+}
+
+/// Issue #4983: a continuation that cannot read what it continues says so,
+/// on the trail, in the activity list and to the agent.
+#[test]
+fn a_continuation_without_its_transcript_warns_of_the_loss(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new("lost");
+    let (queue, config) = f.stop_first_run();
+    std::fs::remove_dir_all(f.root.join("home/runs"))?;
+    f.request(1, ControlAction::Continue)?;
+    f.serve_until(&queue, &config, Duration::from_secs(60), &mut |f| {
+        f.argv().len() >= 3
+    });
+    let continued = &f.argv()[1];
+    assert!(
+        continued.contains("transcript could not be read"),
+        "{continued}"
+    );
+    let spans = f.store.read_item(&item(1)).spans;
+    let shown: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == control::RECOVERY_LOSS_WARNING_KIND)
+        .filter_map(spiral_core::activity_search::entry)
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].note.contains("could not be read"), "{shown:?}");
+    Ok(())
+}
+
+/// A run stopped before its agent ever ran had no transcript to lose.
+#[test]
+fn a_run_that_never_reached_its_agent_warns_of_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new("no-turns");
+    f.started(3, 7);
+    f.answer(3, control::STOP_ACKNOWLEDGED_KIND, 7, "stopped");
+    f.request(3, ControlAction::Continue)?;
+    let queue = JobQueue::new();
+    f.serve_until(&queue, &f.config(), Duration::from_secs(60), &mut |f| {
+        !f.argv().is_empty()
+    });
+    assert!(!f.argv()[0].contains("could not be read"), "{:?}", f.argv());
+    assert!(!f
+        .store
+        .read_item(&item(3))
+        .spans
+        .iter()
+        .any(|span| span.kind == control::RECOVERY_LOSS_WARNING_KIND));
+    Ok(())
 }
 
 #[test]

@@ -1475,7 +1475,7 @@ fn only_so_many_worktrees_are_made_at_once() -> Try {
         Ok(dir)
     };
     let make = |folder: &Path, id: &str, stop: &dyn Fn() -> bool| {
-        Tree::of(&making, folder, &project, ("line", id), stop, &|_| {})
+        Tree::of(&making, folder, &project, ("line", id), "", stop, &|_| {})
     };
     let waits = |made: Result<Tree, Trouble>, word: &str| match made {
         Err(Trouble::Blocked(why)) => {
@@ -1603,7 +1603,7 @@ fn made(at: &Path, project: &Path) -> (Result<String, String>, Vec<String>) {
         .and_then(|()| {
             let making = tree::Making::default();
             let name = ("line", "one");
-            tree::Tree::of(&making, &folder, project, name, &|| false, &lost)
+            tree::Tree::of(&making, &folder, project, name, "", &|| false, &lost)
                 .map(|tree| tree.base)
                 .map_err(|trouble| format!("{trouble:?}"))
         });
@@ -1950,6 +1950,7 @@ fn a_merged_base_is_not_the_runs_change() -> Try {
         &folder,
         &project,
         ("line", "one"),
+        "",
         &|| false,
         &|_| {},
     );
@@ -1969,5 +1970,91 @@ fn a_merged_base_is_not_the_runs_change() -> Try {
     assert_eq!(tree.files()?, ["mine.txt"]);
     assert!(!tree.diff()?.contains("theirs"));
     assert!(!tree.subjects()?.contains(&"theirs".to_string()));
+    Ok(())
+}
+
+/// A second server with a copy of the project, one commit ahead on `main`.
+fn second_remote(at: &Path, project: &Path, name: &str) -> Result<String, String> {
+    let other = at.join(format!("{name} with space.git"));
+    let path = other.display().to_string();
+    let from = at.join("origin.git").display().to_string();
+    git(at, &["clone", "-q", "--bare", &from, &path])?;
+    let who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.test"];
+    let make = ["commit-tree", "main^{tree}", "-p", "main", "-m", "theirs"];
+    let commit = git(&other, &[&who[..], &make[..]].concat())?;
+    git(&other, &["update-ref", "refs/heads/main", &commit])?;
+    git(project, &["remote", "add", name, &path])?;
+    git(project, &["fetch", "-q", name])?;
+    Ok(commit)
+}
+
+#[test]
+fn the_named_remote_is_the_base_and_origin_is_not() -> Try {
+    let at = tempfile::tempdir().map_err(words)?;
+    let dir = project(at.path())?;
+    let ours = git(&dir, &["rev-parse", "HEAD"])?;
+    let theirs = second_remote(at.path(), &dir, "upstream")?;
+    // Unnamed, `origin` it is, though another remote is ahead.
+    assert_eq!(tree::remote(&dir)?.as_deref(), Some("origin"));
+    assert_eq!(made(at.path(), &dir).0?, ours);
+
+    git(&dir, &["config", "spiral.remote", "upstream"])?;
+    assert_eq!(tree::remote(&dir)?.as_deref(), Some("upstream"));
+    let next = at.path().join("next");
+    std::fs::create_dir_all(&next).map_err(words)?;
+    git(&dir, &["branch", "-q", "-D", "spiral/line-one"]).ok();
+    let making = tree::Making::default();
+    let name = ("line", "two");
+    let made = tree::Tree::of(&making, &next, &dir, name, "", &|| false, &|_| {});
+    assert_eq!(made.map_err(|why| format!("{why:?}"))?.base, theirs);
+    Ok(())
+}
+
+#[test]
+fn the_only_remote_is_used_and_two_are_never_chosen_between() -> Try {
+    let at = tempfile::tempdir().map_err(words)?;
+    let dir = project(at.path())?;
+    git(&dir, &["remote", "remove", "origin"])?;
+    assert_eq!(tree::remote(&dir)?, None);
+
+    git(&dir, &["config", "remote...url", "."])?;
+    assert_eq!(tree::remote(&dir)?, None);
+    git(&dir, &["config", "spiral.remote", "."])?;
+    assert!(tree::remote(&dir).is_err(), "`.` is never chosen");
+    git(&dir, &["config", "--unset", "spiral.remote"])?;
+
+    // One server under any name is the one meant.
+    let theirs = second_remote(at.path(), &dir, "upstream")?;
+    assert_eq!(tree::remote(&dir)?.as_deref(), Some("upstream"));
+    let one = at.path().join("one");
+    std::fs::create_dir_all(&one).map_err(words)?;
+    assert_eq!(made(&one, &dir).0?, theirs);
+
+    second_remote(at.path(), &dir, "fork")?;
+    let why = tree::remote(&dir).err().ok_or("a remote was guessed")?;
+    assert!(why.contains("spiral.remote"), "{why}");
+    let (made, _) = made(at.path(), &dir);
+    assert!(made.err().is_some_and(|why| why.contains("spiral.remote")));
+    assert_eq!(git(&dir, &["worktree", "list"])?.lines().count(), 2);
+    assert_eq!(tree::home(&dir, at.path()), Default::default());
+    Ok(())
+}
+
+#[test]
+fn a_run_records_the_remote_it_began_with() -> Try {
+    let shop = shop()?;
+    git(&shop.project, &["remote", "rename", "origin", "mirror"])?;
+    git(&shop.project, &["config", "spiral.remote", "mirror"])?;
+    let id = shop.begin("version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: tell, block: notify.slack, channel: \"#a\", message: hi}\n")?;
+    let about = shop.runner.runs().about(&id).map_err(words)?;
+    assert_eq!(
+        (about.remote.as_str(), about.repo.as_str()),
+        ("mirror", "o/r")
+    );
+    let store = TraceStore::open(shop.at.path().join("home")).map_err(words)?;
+    let told = store.fleet_spans();
+    assert!(told
+        .iter()
+        .any(|span| span.attrs.get("remote") == Some(&json!("mirror"))));
     Ok(())
 }
