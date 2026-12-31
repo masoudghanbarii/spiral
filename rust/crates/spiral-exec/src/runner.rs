@@ -237,6 +237,8 @@ pub struct RunnerConfig {
     /// The pre-#158 intake wiring sets it from the factory's own
     /// budget; tests before the feature carry the count they name.
     pub quota_retries: u64,
+    /// Relay handoff (issue #5230): off keeps one continuous run.
+    pub relay: spiral_core::relay::RelayConfig,
     /// The factory's `[holds] resume` (issue #4686): whether child
     /// results held for a paused parent deliver on their own or wait for
     /// an operator.
@@ -477,6 +479,17 @@ pub enum RunOutcome {
         /// The bound it crossed.
         limit: u64,
     },
+    /// A relay slice ended with work left (issue #5230): its artifact and
+    /// `relay_handoff` span are written, and the serve loop queues the next
+    /// slice.
+    Relayed {
+        /// The repo full name the run was for.
+        repo: String,
+        /// The slice's run.
+        run: u64,
+        /// The slice that just ended, from 1.
+        slice: u64,
+    },
     /// The dispatch budget refused the run's dispatch (issue #284): the
     /// backend's slot cap was met or the item's usage ceiling was -
     /// nothing ran, and the item parks (the `parked` span on the trail,
@@ -522,6 +535,7 @@ impl RunOutcome {
             // never-started line would lie twice, exactly as a
             // delivery refusal's does.
             RunOutcome::QuotaPaused { .. } => None,
+            RunOutcome::Relayed { .. } => None,
             // The dispatch budget's refusal (issue #284): the park's
             // own `parked` span is the trail's record - the run is
             // loud already; the line would read a lie into it (the
@@ -1464,6 +1478,59 @@ pub fn run_one(
     }
     let native_resume =
         release.filter(|block| run_control::field(block, "action") == Some("resume"));
+    // The relay handoff this run picks up (issue #5230). A person's retry
+    // starts over; a resume has its own record.
+    let handoff = if config.relay.enabled
+        && release.is_none()
+        && spiral_core::checkpoint::resume_request(job.payload.as_ref()).is_none()
+        && spiral_core::quota::resume_request(job.payload.as_ref()).is_none()
+        && job
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.get("action"))
+            .and_then(Value::as_str)
+            != Some("retry")
+    {
+        match crate::relay::pickup(agent, store, item, std::path::Path::new(repo_dir)) {
+            Ok(handoff) => handoff,
+            Err(why) => {
+                let ts = iso(Some(now())).unwrap_or_default();
+                append(
+                    store,
+                    &run_denied_span(
+                        item,
+                        run,
+                        &ts,
+                        &config.factory_version,
+                        RELAY_ARTIFACT_INVALID,
+                        job.owner.as_deref(),
+                        &why,
+                    ),
+                );
+                let _ = github.comment(
+                    &repo_full,
+                    item.issue,
+                    &report_comment(
+                        Phase::Fail,
+                        run,
+                        "none",
+                        &format!(
+                            "The relay handoff cannot be used, so this slice did not \
+                             start: {why}. Retry the item to start the task over."
+                        ),
+                        &config.home.marker,
+                    ),
+                );
+                return RunOutcome::Denied {
+                    repo: repo_full,
+                    reason: RELAY_ARTIFACT_INVALID.to_string(),
+                };
+            }
+        }
+    } else {
+        None
+    };
+    let slice = handoff.as_ref().map_or(1, |h| h.artifact.slice + 1);
 
     // The subscription-runner flag gate (issue #162): the dispatch
     // layer resolves the canonical flag itself. When the job's resolved
@@ -2068,7 +2135,20 @@ pub fn run_one(
                 .and_then(|block| run_control::field(block, "worktree"))
                 .map(str::to_string)
         })
+        // The next relay slice stands on the last one's commits.
+        .or_else(|| handoff.as_ref().map(|h| h.artifact.worktree.clone()))
         .unwrap_or_else(|| worktree_name(item, &ts0));
+    // The last slice's note and mark do not speak for this one.
+    if handoff.is_some() {
+        if let Some(dir) = agent.worktree_path(std::path::Path::new(repo_dir), &wt) {
+            for file in [
+                spiral_core::relay::NOTE_FILE,
+                spiral_core::runner::STATUS_FILE,
+            ] {
+                let _ = std::fs::remove_file(dir.join(file));
+            }
+        }
+    }
     // The Rust runner's transcript path, in the comment and the span.
     let transcript = format!("spiral/runs/{log_name}");
 
@@ -2454,6 +2534,15 @@ pub fn run_one(
             config.image_compressed_size_bytes,
         );
     }
+    if let Some(handoff) = &handoff {
+        started.attrs.insert(
+            spiral_core::relay::ATTR_FROM_RUN.into(),
+            json!(handoff.from_run),
+        );
+        started
+            .attrs
+            .insert(spiral_core::relay::ATTR_SLICE.into(), json!(slice));
+    }
     // The run's ownership claim (issue #2030): the durable record is
     // persisted BEFORE any execution starts. A run that starts while
     // another is on record is the takeover - the epoch advances
@@ -2714,6 +2803,25 @@ pub fn run_one(
             run_control::prompt_section(block, previous.as_deref(), tail.as_deref(), lost)
         })
         .unwrap_or_default();
+    let slice_minutes = if config.relay.enabled {
+        config.run_minutes.min(config.relay.slice_minutes.max(1))
+    } else {
+        config.run_minutes
+    };
+    let relay_section = if config.relay.enabled {
+        let path = handoff
+            .as_ref()
+            .map(|h| h.path.display().to_string())
+            .unwrap_or_default();
+        spiral_core::relay::prompt_section(
+            slice,
+            &config.relay,
+            slice_minutes,
+            handoff.as_ref().map(|h| (&h.artifact, path.as_str())),
+        )
+    } else {
+        String::new()
+    };
     let prompt = render_builder_prompt(
         &config.template,
         &material,
@@ -2722,9 +2830,10 @@ pub fn run_one(
         RUNNER_PROMPT_MAX_CHARS
             .saturating_sub(guard_chars + 1)
             .saturating_sub(held_section.chars().count())
-            .saturating_sub(control_section.chars().count()),
+            .saturating_sub(control_section.chars().count())
+            .saturating_sub(relay_section.chars().count()),
     );
-    let prompt = format!("{prompt}{control_section}\n{guard}");
+    let prompt = format!("{prompt}{control_section}{relay_section}\n{guard}");
     // The resume's prompt (issue #160): the pause's record rides its
     // own block - the position the agent paused at, the question and
     // the human's answer - so the agent stands at the recorded
@@ -2768,7 +2877,7 @@ pub fn run_one(
         ),
         None => prompt,
     };
-    let timeout_s = config.run_minutes.saturating_mul(60);
+    let timeout_s = slice_minutes.saturating_mul(60);
 
     // The context envelope's configuration (issue #136): the budgets,
     // the chain and the factory's declared pieces, read once per run -
@@ -3739,7 +3848,13 @@ pub fn run_one(
             }
         }
 
-        if code == 0 {
+        // A slice cut off at its budget with its note written is a
+        // boundary (issue #5230), not a model to fall back from.
+        let cut_off = config.relay.enabled
+            && code == 124
+            && crate::relay::note(agent, std::path::Path::new(repo_dir), &wt)
+                .is_some_and(|note| note.is_ok());
+        if code == 0 || cut_off {
             started_answered = answered.map(str::to_string);
             started = Some((model.to_string(), session));
             started_effort = applied;
@@ -4022,6 +4137,15 @@ pub fn run_one(
     } else {
         Default::default()
     };
+    // The slice's note (issue #5230): the agent says work is left. A
+    // pause for a person outranks it.
+    let relay_note = (config.relay.enabled
+        && started.is_some()
+        && !empty_run
+        && rejection.is_none()
+        && agent_mark.as_deref() != Some(STATUS_CHECKPOINT))
+    .then(|| crate::relay::note(agent, std::path::Path::new(repo_dir), &wt))
+    .flatten();
     let (status, model, session): (&str, Option<&str>, Option<&str>) = match &started {
         Some((model, session)) => {
             let verdict = if rejection.is_some() {
@@ -4045,6 +4169,10 @@ pub fn run_one(
                 // commit is a pause, not the empty-run failure - the
                 // question is the work this run did.
                 "checkpoint"
+            } else if relay_note.is_some() {
+                // Unfinished: never read as a success, so nothing merges
+                // before the last slice.
+                "split"
             } else if !empty_run && agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT)
             {
                 // The explicit partial mark (issue #217): the agent
@@ -4145,6 +4273,41 @@ pub fn run_one(
             checkpoint_deadline.clone(),
         )
     });
+
+    // The artifact is written before the comment that names the outcome.
+    let relayed: Option<Result<PathBuf, String>> =
+        relay_note.filter(|_| status == "split").map(|note| {
+            let note = note?;
+            if slice >= config.relay.max_slices {
+                return Err(format!(
+                    "the task used all {} relay slices; still left: {}",
+                    config.relay.max_slices,
+                    spiral_core::redact::redact(&note.remaining)
+                ));
+            }
+            let transcript = std::fs::read_to_string(store.home().join("runs").join(&log_name))
+                .unwrap_or_default();
+            let transcript = match lease.as_ref() {
+                Some(ticket) => ticket.redact_output(&transcript),
+                None => transcript,
+            };
+            crate::relay::save(
+                agent,
+                store,
+                std::path::Path::new(repo_dir),
+                &crate::relay::Slice {
+                    item,
+                    run,
+                    slice,
+                    worktree: &wt,
+                    base: base_branch.as_deref(),
+                    factory_version: version,
+                    transcript: &transcript,
+                    note: &note,
+                    previous: handoff.as_ref().map(|h| &h.artifact),
+                },
+            )
+        });
 
     match (&started, empty_run, rejection.as_ref()) {
         _ if lost.is_some() => {
@@ -4250,7 +4413,17 @@ pub fn run_one(
             // A split mark (issue #217) reads beside the done note:
             // this run delivered its portion of a deliberate split -
             // the run finished, the work continues in later runs.
-            let split_note = if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT) {
+            let split_note = if let Some(relayed) = &relayed {
+                match relayed {
+                    Ok(_) => format!(
+                        " · relay slice {slice} ended with work left: the next slice \
+                         continues from its handoff."
+                    ),
+                    Err(why) => {
+                        format!(" · relay stopped with work left, no next slice is queued: {why}")
+                    }
+                }
+            } else if agent_mark.as_deref() == Some(spiral_core::runner::STATUS_SPLIT) {
                 " · the work is split: this run delivered only its portion \
                  (`.spiral-status` mark), later runs deliver the rest."
                     .to_string()
@@ -4743,6 +4916,19 @@ pub fn run_one(
             }
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
                 append(store, &finished);
+                if let Some(Ok(path)) = &relayed {
+                    append(
+                        store,
+                        &spiral_core::relay::handoff_span(
+                            item,
+                            run,
+                            slice,
+                            &path.display().to_string(),
+                            &ts,
+                            version,
+                        ),
+                    );
+                }
                 // An operational stop is not a failure of the work (issue
                 // #5188): a usage limit no wait could be planned for, or a
                 // rejected credential, with nothing started. The finish
@@ -4933,7 +5119,11 @@ pub fn run_one(
     }
     if budget_refused.is_some() {
         holds.intercept(item, run, "budget_refused", &ts);
-    } else if status != STATUS_CHECKPOINT && operator_stop.is_none() && lost.is_none() {
+    } else if status != STATUS_CHECKPOINT
+        && operator_stop.is_none()
+        && lost.is_none()
+        && !matches!(relayed, Some(Ok(_)))
+    {
         // A stop is a pause, not this run's result.
         holds.intercept(item, run, &status, &ts);
     }
@@ -4999,13 +5189,24 @@ pub fn run_one(
     // session (the agent's work landed); every other ending - failed,
     // interrupted, split, paused - leaves it open for the next run to
     // resume (the spans' truth: the open session is what survived).
+    // A handed-off slice closes its session too: the next one starts from
+    // the artifact, not the conversation.
+    let handed_off = matches!(relayed, Some(Ok(_)));
     crate::backend::close_run_session(
         backend.as_ref(),
         item,
         backend_session.as_ref(),
-        &status,
+        if handed_off { "success" } else { &status },
         &ts,
     );
+
+    if handed_off {
+        return RunOutcome::Relayed {
+            repo: repo_full,
+            run,
+            slice,
+        };
+    }
 
     RunOutcome::Finished {
         run,
@@ -7079,6 +7280,16 @@ pub fn serve(
             .intercept(&job.item, *refused_run, "delivery_refused", &ts);
             continue;
         }
+        // The next relay slice (issue #5230) is the same job, on the same
+        // queue, at its front. Its action is no longer a person's retry or
+        // a resume.
+        if let RunOutcome::Relayed {
+            run: from, slice, ..
+        } = &outcome
+        {
+            let (next, _) = queue.push_elevated(relay_job(&job));
+            eprintln!("spiral runner: run {from} handed relay slice {slice} on to run {next}");
+        }
         // A finished run says something about the item's delivery
         // health: whatever refusals preceded it, one success clears.
         if let RunOutcome::Finished { .. } = &outcome {
@@ -7093,6 +7304,21 @@ pub fn serve(
         }
         served += 1;
     }
+}
+
+/// The denial of a run whose waiting handoff cannot be used.
+const RELAY_ARTIFACT_INVALID: &str = "relay_artifact_invalid";
+
+/// The job of the next relay slice.
+fn relay_job(job: &IntakeJob) -> IntakeJob {
+    let mut next = job.clone();
+    next.action = "relay".to_string();
+    if let Some(Value::Object(payload)) = next.payload.as_mut() {
+        payload.insert("action".into(), json!("relay"));
+        payload.remove("resume");
+        payload.remove("quota_resume");
+    }
+    next
 }
 
 // ------------------------------------------------- throttled pulls (#205)

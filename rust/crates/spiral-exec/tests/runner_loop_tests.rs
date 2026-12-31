@@ -172,6 +172,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         // count, one pause over it fails clean.
         quota_retries: 3,
         hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
@@ -9378,4 +9379,178 @@ fn a_refused_teardown_step_is_recorded_and_leaves_the_run_successful() {
         .map(|failure| (failure.run, failure.step.as_str()))
         .collect();
     assert_eq!(steps, [(7, "in-flight label")]);
+}
+
+// ------------------------------------------------- relay handoff (#5230)
+
+/// A checkout on `main` with a task worktree one commit ahead of it, and the
+/// config that points the runner at it.
+type Checked = Result<(), Box<dyn std::error::Error>>;
+
+fn relay_checkout() -> std::io::Result<(RunnerConfig, std::path::PathBuf)> {
+    let root = temp_dir("relay-checkout");
+    let repo = root.join("repo");
+    let work = root.join("work");
+    std::fs::create_dir_all(&repo)?;
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ran = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output();
+        assert!(ran.is_ok_and(|ran| ran.status.success()), "git {args:?}");
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let path = work.to_string_lossy().into_owned();
+    git(&repo, &["worktree", "add", "-q", "-b", "task", &path]);
+    std::fs::write(work.join("feature.txt"), "half done\n")?;
+    git(&work, &["add", "feature.txt"]);
+    git(&work, &["commit", "-q", "-m", "first half"]);
+    let mut cfg = config(&["alpha"]);
+    cfg.home
+        .repos
+        .insert(REPO.to_string(), repo.to_string_lossy().into_owned());
+    cfg.relay.enabled = true;
+    Ok((cfg, work))
+}
+
+fn leave_note(work: &std::path::Path) -> std::io::Result<()> {
+    std::fs::write(
+        work.join(spiral_core::relay::NOTE_FILE),
+        r#"{"remaining":"wire the second half","open_questions":["which flag?"]}"#,
+    )
+}
+
+#[test]
+fn an_unfinished_slice_hands_over_and_the_next_one_finishes() -> Checked {
+    let (cfg, work) = relay_checkout()?;
+    leave_note(&work)?;
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_path(&work);
+    let store = store("relay-two-slices");
+    let queue = JobQueue::new();
+    queue.push(job(0.0));
+    let loops = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&loops);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 2
+    };
+    let mut now = clock(&[]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(
+        served, 2,
+        "the handed-off slice continues, then the last ends"
+    );
+    let calls = agent.builder_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].worktree, calls[1].worktree);
+    assert!(calls[0].prompt.contains("Relay slice 1 of at most 5"));
+    assert!(calls[1].prompt.contains("Handoff from slice 1"));
+    assert!(calls[1].prompt.contains("wire the second half"));
+
+    let fleet = store.fleet_spans();
+    let statuses: BTreeMap<_, _> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .map(|span| (span.run, attr(span, "status").clone()))
+        .collect();
+    assert_eq!(
+        statuses.into_values().collect::<Vec<_>>(),
+        ["split", "success"]
+    );
+
+    let spans = store.read_item(&item()).spans;
+    let handoff = spans
+        .iter()
+        .find(|span| span.kind == spiral_core::relay::HANDOFF_KIND)
+        .ok_or("no handoff span")?;
+    let path = attr(handoff, "artifact").as_str().ok_or("no path")?;
+    let artifact = spiral_core::relay::parse(&std::fs::read_to_string(path)?, &item())?;
+    assert!(artifact.patch.contains("+half done"));
+    assert_eq!(artifact.open_questions, ["which flag?"]);
+    Ok(())
+}
+
+#[test]
+fn a_handoff_with_no_readable_artifact_stops_the_next_slice() -> Checked {
+    let (cfg, work) = relay_checkout()?;
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_worktree_path(&work);
+    let store = store("relay-lost-artifact");
+    store.append(&spiral_core::relay::handoff_span(
+        &item(),
+        3,
+        1,
+        "gone",
+        "2000-01-01T00:00:00+00:00",
+        "test-factory",
+    ))?;
+    let mut now = clock(&[]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert!(
+        matches!(&outcome, RunOutcome::Denied { reason, .. } if reason == "relay_artifact_invalid"),
+        "{outcome:?}"
+    );
+    assert_eq!(agent.build_calls(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_note_changes_nothing_while_relay_is_off() -> Checked {
+    let (mut cfg, work) = relay_checkout()?;
+    cfg.relay.enabled = false;
+    leave_note(&work)?;
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_path(&work);
+    let store = store("relay-off");
+    let mut now = clock(&[]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert!(!agent.builder_calls()[0].prompt.contains("Relay slice"));
+    Ok(())
 }

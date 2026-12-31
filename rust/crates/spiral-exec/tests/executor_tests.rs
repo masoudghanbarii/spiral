@@ -197,6 +197,7 @@ fn factory() -> Factory {
         switch: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        relay: Default::default(),
         contention: spiral_core::factory::ContentionConfig::default(),
         alerting: None,
         stuck: None,

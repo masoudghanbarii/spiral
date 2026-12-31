@@ -462,6 +462,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         alerting: None,
         stuck: None,
         holds: Default::default(),
+        relay: Default::default(),
         merge_gate: Default::default(),
         flags: None,
         runbook: None,

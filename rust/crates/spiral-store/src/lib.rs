@@ -7,6 +7,7 @@ pub mod alias_store;
 pub mod assignment_store;
 pub mod audit;
 pub mod automation_store;
+pub mod canon_store;
 pub mod catalog_store;
 pub mod chat_store;
 pub mod checkpoint_store;

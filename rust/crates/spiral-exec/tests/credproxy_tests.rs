@@ -932,6 +932,7 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
         // count, one pause over it fails clean.
         quota_retries: 3,
         hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: Some(ProxyConfig {
@@ -985,6 +986,7 @@ fn no_proxy_config() -> RunnerConfig {
         // count, one pause over it fails clean.
         quota_retries: 3,
         hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         factory_version: "test-factory".into(),
         proxy: None,
