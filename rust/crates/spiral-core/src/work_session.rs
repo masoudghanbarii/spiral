@@ -57,7 +57,8 @@ pub const SESSION_STATES: [ItemState; 7] = [
 /// The states the sidebar's lifecycle vocabulary does not name: they keep
 /// their own groups (alphabetically after the badge set) so a session is
 /// never dropped from the grouping.
-const EXTRA_STATES: [ItemState; 11] = [
+const EXTRA_STATES: [ItemState; 12] = [
+    ItemState::Blocked,
     ItemState::Planning,
     ItemState::ReviewPending,
     ItemState::Released,

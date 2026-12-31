@@ -678,6 +678,7 @@ pub fn state_spelling(state: ItemState) -> String {
         ItemState::Stopped => "stopped".into(),
         ItemState::Resuming => "resuming".into(),
         ItemState::Continued => "continued".into(),
+        ItemState::Blocked => "blocked".into(),
     }
 }
 
@@ -705,6 +706,7 @@ pub fn state_parse(text: &str) -> Option<ItemState> {
         "stopped" => ItemState::Stopped,
         "resuming" => ItemState::Resuming,
         "continued" => ItemState::Continued,
+        "blocked" => ItemState::Blocked,
         _ => return None,
     })
 }

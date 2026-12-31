@@ -869,6 +869,7 @@ fn runner_config(rotation: RotationConfig) -> RunnerConfig {
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
         credit_ledger_home: None,
         usage_windows: Vec::new(),
     }

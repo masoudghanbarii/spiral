@@ -2937,13 +2937,66 @@ fn an_awaiting_input_item_names_no_failure_and_reads_snake_case() {
 // ------------------------------------------------- the quota wait rows
 // ------------------------------------------------------- (issue #158)
 
+// ------------------------------------------- operational stops (#5188)
+
+fn started_then(kind: &str, attrs: serde_json::Value) -> Vec<Span> {
+    vec![
+        sp("2026-12-10T21:00:00Z", "run_started", Some(11), json!({})),
+        sp("2026-12-10T21:01:00Z", kind, Some(11), attrs),
+    ]
+}
+
+#[test]
+fn a_named_operational_stop_is_blocked_and_leaves_by_a_retry_or_a_requeue() {
+    for reason in ["quota_exhausted", "provider_refusal"] {
+        let stopped = started_then(
+            "run_finished",
+            json!({"status": "failed", "blocked": reason}),
+        );
+        let view = fold(&stopped);
+        assert_eq!(state_of(&view), Some(ItemState::Blocked));
+        assert_eq!(view.blocked_reason.as_deref(), Some(reason));
+        assert!(!spiral_core::attention::is_attention_worthy(
+            ItemState::Blocked
+        ));
+        for exit in ["retry_initiated", "queued", "run_requeued"] {
+            let mut spans = stopped.clone();
+            spans.push(sp("2026-12-10T21:02:00Z", exit, None, json!({})));
+            let view = fold(&spans);
+            assert_eq!(state_of(&view), Some(ItemState::Queued), "{exit}");
+            assert_eq!(view.blocked_reason, None);
+        }
+    }
+    // A cause the fold does not know is a plain failure.
+    let view = fold(&started_then(
+        "run_finished",
+        json!({"status": "failed", "blocked": "solar_flare"}),
+    ));
+    assert_eq!(state_of(&view), Some(ItemState::Failed));
+}
+
+#[test]
+fn a_quota_wait_stays_blocked_whichever_side_the_pause_finish_sorts() {
+    let finish = json!({"status": "checkpoint"});
+    for (first, second) in [
+        ("run_finished", "quota_wait"),
+        ("quota_wait", "run_finished"),
+    ] {
+        let mut spans = started_then(first, finish.clone());
+        spans.push(sp("2026-12-10T21:01:30Z", second, Some(11), finish.clone()));
+        // An ambient queueing never releases the wait.
+        spans.push(sp("2026-12-10T21:02:00Z", "queued", None, json!({})));
+        assert_eq!(state_of(&fold(&spans)), Some(ItemState::Blocked), "{first}");
+    }
+}
+
 /// The quota wait's four rows, the checkpoint set's mirror: each kind
 /// is a one-gate move the fold flips only from the state it names -
 ///
-///   - `quota_wait` (the wait) moves `Building` → `AwaitingInput`.
-///   - `quota_resumed` moves `AwaitingInput` → `Building`.
+///   - `quota_wait` (the wait) moves `Building` → `Blocked`.
+///   - `quota_resumed` moves `Blocked` → `Building`.
 ///   - `quota_cancelled` and `quota_expired` move
-///     `AwaitingInput` → `Failed`.
+///     `Blocked` → `Failed`.
 #[test]
 fn table_row_quota_wait_resume_cancel_and_expiry() {
     // The wait: a building run stops on a provider quota.
@@ -2956,7 +3009,8 @@ fn table_row_quota_wait_resume_cancel_and_expiry() {
             json!({"token": "qr-tok", "wait_seconds": 900, "attempt": 1}),
         ),
     ]);
-    assert_eq!(state_of(&view), Some(ItemState::AwaitingInput));
+    assert_eq!(state_of(&view), Some(ItemState::Blocked));
+    assert_eq!(view.blocked_reason.as_deref(), Some("quota_exhausted"));
 
     // The resume: the window passed, the requeued run builds again.
     let view = fold(&[

@@ -901,6 +901,16 @@ fn build_runner_wiring<'a>(
                     .map(|binding| (target.repo.clone(), binding.to_string()))
             })
             .collect(),
+        min_cli_versions: factory
+            .target
+            .iter()
+            .filter_map(|target| {
+                factory
+                    .agent_settings(&target.repo)
+                    .min_cli_version
+                    .map(|version| (target.repo.clone(), version))
+            })
+            .collect(),
         // The credit ledger's home (issue #1866): the spiral home's
         // `credits/` directory, where usage-credit records live. The
         // runner gates dequeued jobs on window-valid credits before
@@ -2764,7 +2774,10 @@ fn judge_signed(
                                 job.item.issue,
                                 &builder_runner::queued_ack_comment(
                                     run,
-                                    &wiring.chain,
+                                    &spiral_core::model_pin::chain_for(
+                                        &wiring.chain,
+                                        &store.read_item(&job.item).spans,
+                                    ),
                                     &message,
                                     &wiring.marker,
                                 ),

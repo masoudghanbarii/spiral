@@ -6,12 +6,13 @@
 //! so [`Desk::once`] leaves a mark before it goes out: a run that was cut off
 //! in between fails there, and does not say it twice.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use spiral_core::ci_poll::Ending;
 use spiral_core::connectors::grants::{blocked, lacking, Need};
 use spiral_core::connectors::{manifest, manifests, Connections};
 use spiral_core::factory_line::engine::{Outcome, State, Turn};
@@ -20,13 +21,15 @@ use spiral_core::harness::{May, Said};
 use spiral_store::connections;
 use spiral_store::line_runs::About;
 
-use super::code::{Code, For, Pull};
+use super::check_watch::Watch;
+use super::code::{stand, Checked, Code, For, Pull, RERUN};
 use super::guard::{Holds, Mark};
 use super::tree::{put_away, Tree};
 use super::{Hands, How, Trouble, Work};
 use crate::connect::http::{Request, Response};
 use crate::connect::Connector;
 use crate::harness;
+use crate::mcp::Delivery;
 
 /// How long one agent may work on one step.
 const LONGEST: Duration = Duration::from_secs(2 * 3600);
@@ -35,8 +38,59 @@ const CHECKS: Duration = Duration::from_secs(3 * 3600);
 const NO_CHECKS: Duration = Duration::from_secs(180);
 /// How long checks must stay green: some show up later than others.
 const SETTLED: Duration = Duration::from_secs(30);
+/// How many reads of the checks may fail in a row before the gate gives up.
+const UNREAD: u32 = 5;
 /// How many versions a release looks through for a free one.
 const VERSIONS: usize = 20;
+
+/// The checks asked for again.
+struct Rerun {
+    ids: BTreeSet<u64>,
+    jobs: BTreeSet<Job>,
+    asked: Instant,
+}
+
+/// A check by the workflow run it is in and its name, which a new attempt
+/// keeps.
+type Job = (Option<u64>, String);
+
+fn job(one: &Checked) -> Job {
+    (one.workflow, one.name.clone())
+}
+
+impl Rerun {
+    /// How the checks stand after the rerun. GitHub may show the old attempt
+    /// for a while (`hold`): an old id still there, or a job asked for that
+    /// is missing. After that the list counts as it is, but a job that is
+    /// still missing has not passed.
+    fn judge(&self, listed: &[Checked], hold: Duration) -> Checks {
+        let old = |one: &Checked| one.id.is_some_and(|id| self.ids.contains(&id));
+        let seen: BTreeSet<Job> = listed.iter().map(job).collect();
+        let missing: Vec<String> = self
+            .jobs
+            .difference(&seen)
+            .map(|(_, name)| name.clone())
+            .collect();
+        let held = self.asked.elapsed() <= hold;
+        match stand(listed) {
+            _ if held && (!missing.is_empty() || listed.iter().any(old)) => Checks::Pending,
+            stands if missing.is_empty() => stands,
+            Checks::Red(mut names) => {
+                names.extend(missing);
+                Checks::Red(names)
+            }
+            _ => Checks::Red(missing),
+        }
+    }
+}
+
+fn said(trouble: Trouble) -> String {
+    match trouble {
+        Trouble::Failed { why, .. } => why,
+        Trouble::Blocked(lacks) => lacks.join(", "),
+        Trouble::Stopped => "stopped".into(),
+    }
+}
 
 /// The hands that do real work.
 pub struct Real {
@@ -113,11 +167,13 @@ impl Hands for Real {
         }
         let code = Code::of(&desk)?;
         match fact {
-            "ci-green" | "tests-green" => Ok(match desk.settled(&code, &commit)? {
-                Checks::Green => Some((true, by)),
-                Checks::Red(_) => Some((false, by)),
-                Checks::Pending | Checks::None => None,
-            }),
+            "ci-green" | "tests-green" => Ok(
+                match desk.settled(&commit, stand(&code.checks(&commit)?))? {
+                    Checks::Green => Some((true, by)),
+                    Checks::Red(_) => Some((false, by)),
+                    Checks::Pending | Checks::None => None,
+                },
+            ),
             "review-approved" | "changes-requested" => {
                 let tree = desk.tree()?;
                 let Some(pull) = code.pull(For::Pull, &tree.branch)? else {
@@ -404,7 +460,15 @@ impl Desk<'_> {
         let name = (&*about.line, &*about.id);
         let (making, folder) = (self.work.making, self.work.folder);
         let lost = |why: &str| (self.work.note)(&about.code, "fetch", why);
-        Tree::of(making, folder, project, name, self.work.stop, &lost)
+        Tree::of(
+            making,
+            folder,
+            project,
+            name,
+            &about.remote,
+            self.work.stop,
+            &lost,
+        )
     }
 
     fn task<'b>(&'b self, instructions: &'b Option<String>) -> Task<'b> {
@@ -441,6 +505,15 @@ impl Desk<'_> {
             .agent(word, project, &harness::installed())
             .map_err(Trouble::for_good)?;
         let key = harness::key_of(self.hands.connector.vault(), &name).map_err(Trouble::failed)?;
+        let mcp = match may {
+            May::Write if !agent.mcp.is_empty() => {
+                let all = crate::mcp::servers(home).map_err(Trouble::for_good)?;
+                let vault = self.hands.connector.vault();
+                let given = Delivery::new(&agent.mcp, &all, vault);
+                Some(given.map_err(Trouble::for_good)?)
+            }
+            _ => None,
+        };
         let mut log = self.log()?;
         let prompt = format!("{}\n\n{prompt}", harness::host_note());
         let said = harness::run(harness::Job {
@@ -450,6 +523,7 @@ impl Desk<'_> {
             prompt: &prompt,
             session: None,
             key: key.as_deref(),
+            mcp: mcp.as_ref(),
             limit: LONGEST,
             log: &mut log,
             stop: self.work.stop,
@@ -533,6 +607,10 @@ impl Desk<'_> {
             ("summary", said.text.trim().to_string()),
         ] {
             out.values.insert(key.into(), value);
+        }
+        // The names alone; the run's trace keeps what a step put out.
+        if !said.mcp.is_empty() {
+            out.values.insert("mcp".into(), said.mcp.join(","));
         }
         Ok(out)
     }
@@ -690,8 +768,7 @@ impl Desk<'_> {
     }
 
     /// How the checks stand, green only once they have been so for a while.
-    fn settled(&self, code: &Code, commit: &str) -> Result<Checks, Trouble> {
-        let checks = code.checks(commit)?;
+    fn settled(&self, commit: &str, checks: Checks) -> Result<Checks, Trouble> {
         let mut green = self
             .hands
             .green
@@ -713,8 +790,60 @@ impl Desk<'_> {
         let code = Code::of(self)?;
         let begun = Instant::now();
         let mut wait = 10;
+        let mut again: Option<Rerun> = None;
+        let kept = |error: std::io::Error| {
+            Trouble::for_good(format!(
+                "What was seen of the checks cannot be kept: {error}"
+            ))
+        };
+        let mut watch = Watch::load(self.work.folder, &commit).map_err(kept)?;
+        let mut unread = 0;
         loop {
-            let stands = self.settled(&code, &commit)?;
+            let listed = match code.checks(&commit) {
+                Ok(listed) => listed,
+                // A read that failed says nothing: what runs still runs.
+                Err(Trouble::Failed {
+                    for_good: false, ..
+                }) if unread < UNREAD && begun.elapsed() <= self.long(CHECKS) => {
+                    unread += 1;
+                    self.pause(wait)?;
+                    wait = (wait * 3 / 2).min(60);
+                    continue;
+                }
+                Err(trouble) => return Err(trouble),
+            };
+            unread = 0;
+            let stands = match &again {
+                Some(again) => again.judge(&listed, self.long(NO_CHECKS)),
+                None => stand(&listed),
+            };
+            // GitLab lists only the newest pipeline, which takes the place
+            // of the one before.
+            let missing = match code.hub() {
+                true => {
+                    let before = watch.clone();
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+                    let now = now.map_or(0, |since| since.as_millis() as u64);
+                    let hold = self.long(NO_CHECKS).as_millis() as u64;
+                    let missing = watch.observe(&listed, now, hold);
+                    if watch != before {
+                        watch.save(self.work.folder, &commit).map_err(kept)?;
+                    }
+                    missing
+                }
+                false => Default::default(),
+            };
+            if !missing.lost.is_empty() {
+                return Err(Trouble::for_good(format!(
+                    "These checks left the list before they ended: {}.",
+                    missing.lost.join(", ")
+                )));
+            }
+            let stands = match stands {
+                Checks::Green | Checks::None if !missing.waiting.is_empty() => Checks::Pending,
+                stands => stands,
+            };
+            let stands = self.settled(&commit, stands)?;
             // Read on every look, the first too: a branch that conflicts
             // may get no check at all.
             let (conflict, unread) = match self.conflict(&code, &commit)? {
@@ -732,6 +861,12 @@ impl Desk<'_> {
             };
             match stands {
                 Checks::Green => {
+                    let (connector, scope) = code.scope(For::Checks);
+                    let settled = match code.hub() {
+                        true => format!("{} checks of {commit} settled: green", watch.ended()),
+                        false => format!("the checks of {commit} settled: green"),
+                    };
+                    (self.work.note)(connector, scope, &settled);
                     let mut out = self.outcome(&self.work.about.code);
                     out.values.insert("checked".into(), commit);
                     if let Some(unread) = unread {
@@ -742,7 +877,32 @@ impl Desk<'_> {
                 }
                 Checks::Red(names) => {
                     let why = format!("These checks failed: {}.", names.join(", "));
-                    return Err(also(why));
+                    // Once a step, and only where it can turn the gate green.
+                    let foreign: Vec<&str> = listed
+                        .iter()
+                        .filter(|one| one.ending == Ending::Failed && one.workflow.is_none())
+                        .map(|one| one.name.as_str())
+                        .collect();
+                    let may = again.is_none() && conflict.is_none() && code.may_rerun();
+                    let running = listed.iter().any(|one| one.ending == Ending::Running);
+                    match may {
+                        // Its failure would stand whatever else passes.
+                        true if !foreign.is_empty() => {
+                            let kept = format!(
+                                "Nothing was rerun: not a GitHub Actions job: {}.",
+                                foreign.join(", ")
+                            );
+                            (self.work.note)(RERUN.0, RERUN.1, &kept);
+                            return Err(also(format!("{why} {kept}")));
+                        }
+                        // A workflow that still runs refuses a rerun.
+                        true if running && begun.elapsed() <= self.long(CHECKS) => {}
+                        true => match self.rerun(&code, &listed)? {
+                            (Some(asked), _) => again = Some(asked),
+                            (None, kept) => return Err(also(format!("{why} {kept}"))),
+                        },
+                        false => return Err(also(why)),
+                    }
                 }
                 Checks::None if begun.elapsed() > self.long(NO_CHECKS) => {
                     let why = format!("No check ran for {commit}. Without one nothing is green.");
@@ -756,6 +916,45 @@ impl Desk<'_> {
             self.pause(wait)?;
             wait = (wait * 3 / 2).min(60);
         }
+    }
+
+    /// Ask once for every failed workflow again, saying of each failed
+    /// check what was decided. `None`, and why, when a failure would stand
+    /// all the same.
+    fn rerun(&self, code: &Code, listed: &[Checked]) -> Result<(Option<Rerun>, String), Trouble> {
+        let failed = || listed.iter().filter(|one| one.ending == Ending::Failed);
+        let workflows: BTreeSet<u64> = failed().filter_map(|one| one.workflow).collect();
+        let mut refusals = BTreeMap::new();
+        for workflow in workflows {
+            match code.rerun(workflow) {
+                Ok(()) => {}
+                Err(Trouble::Stopped) => return Err(Trouble::Stopped),
+                // One refusal leaves the others to be asked for.
+                Err(why) => {
+                    refusals.insert(workflow, said(why));
+                }
+            }
+        }
+        let mut kept = Vec::new();
+        for one in failed() {
+            let Some(why) = one.workflow.and_then(|workflow| refusals.get(&workflow)) else {
+                let what = format!("rerun asked for check `{}`", one.name);
+                (self.work.note)(RERUN.0, RERUN.1, &what);
+                continue;
+            };
+            let what = format!("check `{}` was not rerun: {why}", one.name);
+            (self.work.note)(RERUN.0, RERUN.1, &what);
+            kept.push(what);
+        }
+        if !kept.is_empty() {
+            return Ok((None, format!("The {}.", kept.join("; the "))));
+        }
+        let asked = Rerun {
+            ids: failed().filter_map(|one| one.id).collect(),
+            jobs: failed().map(job).collect(),
+            asked: Instant::now(),
+        };
+        Ok((Some(asked), String::new()))
     }
 
     /// Whether the run's pull request conflicts at `commit`.

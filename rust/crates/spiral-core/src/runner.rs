@@ -924,6 +924,32 @@ pub fn model_retry_span(
     )
 }
 
+/// `window_attempt` (issue #5197): the attempt tried to open a window on
+/// an unattended host and was refused.
+pub fn window_attempt_span(
+    item: &ItemRef,
+    run: u64,
+    // The attempt, and the refusal's number within it.
+    (attempt, n): (usize, usize),
+    command: &str,
+    reason: &str,
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("command".into(), json!(command));
+    attrs.insert("reason".into(), json!(reason));
+    runner_span(
+        format!("window_attempt:{}:{run}:{attempt}:{n}", item_key(item)),
+        ts,
+        Some(item.clone()),
+        Some(run),
+        "window_attempt",
+        attrs,
+        factory_version,
+    )
+}
+
 /// `model_chain` (issue #5115): the run dispatches a saved chain with
 /// paused entries. `attrs` keep `chain` (what it walks, in order) and
 /// `skipped` (each entry passed over, with its reason).
@@ -1148,6 +1174,30 @@ pub fn model_turns_span(
         attrs,
         factory_version,
     )
+}
+
+/// The `agent_exit` attribute naming the effort level that was asked for
+/// (issue #5259), beside `effort`, the one that was sent. Absent when
+/// none was asked for.
+pub const ATTR_REQUESTED_EFFORT: &str = "requested_effort";
+
+/// The span attribute naming the model a run asked for (issue #4935).
+pub const ATTR_REQUESTED_MODEL: &str = "requested_model";
+
+/// The one place a span's models are attributed (issue #4935): the
+/// span's `model` - so far the requested one - moves to
+/// [`ATTR_REQUESTED_MODEL`], and `model` becomes the one that answered,
+/// or stays the requested name when the response named none. A span
+/// with no model (nothing produced) is left as it is.
+pub fn attribute_model(mut span: Span, answered: Option<&str>) -> Span {
+    let Some(requested) = span.attrs.get("model").filter(|m| m.is_string()).cloned() else {
+        return span;
+    };
+    if let Some(answered) = answered {
+        span.attrs.insert("model".into(), json!(answered));
+    }
+    span.attrs.insert(ATTR_REQUESTED_MODEL.into(), requested);
+    span
 }
 
 /// `run_finished` (issue #41): the chain is done - `attrs.status` is

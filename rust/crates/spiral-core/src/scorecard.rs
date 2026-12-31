@@ -180,6 +180,9 @@ pub struct Scorecard {
     /// unconfigured rotation serialise exactly as before).
     #[serde(default)]
     pub agent: Option<String>,
+    /// The item's work type (issue #4972); `None` while unclassified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_type: Option<crate::work_type::WorkType>,
     /// `attrs.turn` of the run's `run_started` span (issue #210): the
     /// rotation turn the pinned run rode - the sequence position the
     /// alternation reads. `None` on an unpinned run.
@@ -262,6 +265,11 @@ pub struct Scorecard {
     /// The agent's last words on such a run, redacted and capped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply: Option<String>,
+    /// The line that says why the newest failed action failed (issue
+    /// #4988), for a `real_failure`. It quotes the run's output, so it is
+    /// shown only to who may read the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_cause: Option<String>,
     /// Which step of the run failed (issue #212), for a `real_failure`:
     /// the finish's own `failed_step` attribute first, then the newest
     /// failed action's step, then the gate that stopped it
@@ -491,6 +499,7 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
             )
         })
         .map(|mut card| {
+            card.work_type = crate::work_type::current(spans);
             card.source_identity = crate::attribution::first_in(spans).source_identity;
             // Capture the principal from the run_started span (issue #1818).
             let start_span = spans
@@ -548,6 +557,7 @@ fn score_run(
         factory: String::new(),
         model: None,
         agent: None,
+        work_type: None,
         turn: None,
         fallbacks: 0,
         ci_runs: 0,
@@ -567,6 +577,7 @@ fn score_run(
         failure_reason: None,
         reason_class: None,
         last_reply: None,
+        failure_cause: None,
         failed_step: None,
         runner: None,
         owner: None,
@@ -800,6 +811,12 @@ fn score_run(
                 // produced - `reached_sdk` carries that verdict). A
                 // recorded model is also the SDK-reached evidence.
                 if let Some(executed) = attr_str(&span.attrs, "model") {
+                    // An attributed finish names who answered (issue
+                    // #4935): that is the run's model. Older records
+                    // keep their reading.
+                    if span.attrs.contains_key(crate::runner::ATTR_REQUESTED_MODEL) {
+                        card.model = Some(executed.clone());
+                    }
                     card.model_executed = Some(executed);
                     card.reached_sdk = true;
                 }
@@ -951,6 +968,7 @@ fn score_run(
     };
     if card.outcome == Outcome::Failed {
         card.failed_step = crate::failed_step::failed_step(&run_spans);
+        card.failure_cause = crate::failure_cause::failure_cause(&run_spans);
     }
     if parked
         || matches!(

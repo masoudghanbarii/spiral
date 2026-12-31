@@ -121,6 +121,14 @@ pub fn signature(span: &Span) -> Option<String> {
     if !failing {
         return None;
     }
+    // A failed action groups by its cause (issue #4988), not by the word
+    // `failed`. Signatures travel to improvement issues, so the cause goes
+    // as its hash and its words stay with the run.
+    let cause = (span.kind == "action_failed")
+        .then(|| span.attrs.get("reason").and_then(Value::as_str))
+        .flatten()
+        .and_then(crate::failure_cause::cause_line)
+        .map(|words| format!("cause {}", signature_hash(&normalize(&words))));
     let detail = span
         .attrs
         .get("error")
@@ -130,6 +138,7 @@ pub fn signature(span: &Span) -> Option<String> {
         .and_then(Value::as_str)
         .map(normalize)
         .unwrap_or_default();
+    let detail = cause.unwrap_or(detail);
     Some(format!(
         "{}/{}/{}",
         stage_name(span.stage),

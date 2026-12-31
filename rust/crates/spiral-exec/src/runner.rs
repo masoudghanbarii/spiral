@@ -29,7 +29,7 @@ use crate::run_recheck::{self, Recheck};
 use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
-use spiral_core::cleanup::{CleanupPhase, CleanupRunner};
+use spiral_core::cleanup::{CleanupPhase, CleanupRunner, StepOutcome};
 use spiral_core::context::ContextPropagationConfig;
 use spiral_core::credential_resolution::{
     resolve as resolve_credential, CredentialCandidate, CredentialSourceKind,
@@ -40,12 +40,13 @@ use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
 use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload};
 use spiral_core::runner::{
-    agent_exit_span, checkpoint_cancelled_span, checkpoint_expired_span, checkpoint_resumed_span,
-    checkpoint_span, credential_divergence_warning_span, credential_resolved_span, display_model,
-    empty_run_span, model_chain_span, model_retry_span, model_turns_span, next_model,
-    parse_checkpoint_request, render_builder_prompt, report_comment, run_denied_span,
-    run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span, worktree_name,
-    BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS, STATUS_CHECKPOINT,
+    agent_exit_span, attribute_model, checkpoint_cancelled_span, checkpoint_expired_span,
+    checkpoint_resumed_span, checkpoint_span, credential_divergence_warning_span,
+    credential_resolved_span, display_model, empty_run_span, model_chain_span, model_retry_span,
+    model_turns_span, next_model, parse_checkpoint_request, render_builder_prompt, report_comment,
+    run_denied_span, run_elapsed_warning_span, run_finished_span, run_log_name, run_started_span,
+    worktree_name, BuilderJob, Phase, RunnerHome, CHECKPOINT_FILE, RUNNER_PROMPT_MAX_CHARS,
+    STATUS_CHECKPOINT,
 };
 use spiral_core::runner_resolve::{RunnerSelection, RunnerSelector};
 use spiral_core::scheduler::{self as scheduler, SchedItem};
@@ -311,6 +312,8 @@ pub struct RunnerConfig {
     /// that credits may be scoped to. Empty (no windows declared) means all
     /// credits are all-scope by default.
     pub usage_windows: Vec<String>,
+    /// Each repository's minimum agent CLI version (issue #5060).
+    pub min_cli_versions: BTreeMap<String, String>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -1426,6 +1429,18 @@ pub fn run_one(
     now: &mut dyn FnMut() -> f64,
 ) -> RunOutcome {
     let item = &job.item;
+    // The item's own model choice heads its chain (issue #4984).
+    let pinned_config;
+    let chain = chain_for_item(store, item, &config.chain);
+    let config = if chain == config.chain {
+        config
+    } else {
+        pinned_config = RunnerConfig {
+            chain,
+            ..config.clone()
+        };
+        &pinned_config
+    };
     let repo_full = format!("{}/{}", item.owner, item.repo);
     // The checkout: the run's working directory. Without one the run
     // cannot start (nothing labelled, nothing spanned).
@@ -1966,6 +1981,37 @@ pub fn run_one(
         }
     }
 
+    // The resumed run keeps the model it paused on (issue #5037).
+    let bound_config;
+    let config = match &quota_resume {
+        None => config,
+        Some(record) => {
+            let spans = store.read_item(item).spans;
+            match spiral_core::model_pin::resume_chain(
+                &config.chain,
+                &spans,
+                &record.model,
+                &record.created_at,
+            ) {
+                Some(chain) => {
+                    bound_config = RunnerConfig {
+                        chain,
+                        ..config.clone()
+                    };
+                    &bound_config
+                }
+                None => {
+                    let ts = iso(Some(now())).unwrap_or_default();
+                    refuse_unbound_resume(&holds, record, item, run, job.owner.as_deref(), &ts);
+                    return RunOutcome::Denied {
+                        repo: repo_full,
+                        reason: RESUME_MODEL_UNAVAILABLE.to_string(),
+                    };
+                }
+            }
+        }
+    };
+
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run -
     // no span, no label, no comment, and nothing orphaned (the
@@ -2268,6 +2314,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_resume,
             );
             if holds.cancel_requested(&record.token) {
@@ -2293,6 +2340,9 @@ pub fn run_one(
     // carries a follow-up names it on the `run_started` span, so the
     // timeline shows what context the attempt received - read the same
     // material the prompt renders, never the raw payload again.
+    // The CLI this run resolved and the factory's minimum (issue #5060).
+    let cli = agent.cli_info();
+    let min_cli = config.min_cli_versions.get(&repo_full).cloned();
     let mut started = run_started_span(
         item,
         run,
@@ -2308,6 +2358,18 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    if let Some(cli) = cli.as_ref() {
+        started.attrs.insert("cli_path".into(), json!(cli.path));
+        started
+            .attrs
+            .insert("cli_version".into(), json!(cli.version));
+        started
+            .attrs
+            .insert("cli_ownership".into(), json!(cli.ownership));
+    }
+    if let Some(min) = min_cli.as_deref() {
+        started.attrs.insert("min_cli_version".into(), json!(min));
+    }
     // Held until this function returns: while it is, no other runner on
     // this home may answer for the run (issue #4678).
     let owner_lock = run_control::own(store, item, run);
@@ -2458,6 +2520,31 @@ pub fn run_one(
         Ok(_) => {}
         Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
     }
+    // The acceptance criteria are frozen before the agent starts (issue
+    // #5071): the verifier judges this list, not a body edited later.
+    // Read off the raw payload - the prompt material clips long bodies.
+    // A person's retry, resume or continue (`retry_payload`) reads the
+    // body again and its list replaces the old one; the runner's own
+    // requeues of that payload do not. An empty list is never frozen: it
+    // would skip verification for good.
+    let criteria = payload
+        .pointer("/issue/body")
+        .and_then(serde_json::Value::as_str)
+        .map(spiral_core::verify::parse_criteria)
+        .unwrap_or_default();
+    let refresh = quota_resume.is_none()
+        && resume.is_none()
+        && payload.get("action").and_then(serde_json::Value::as_str) == Some("retry");
+    if !criteria.is_empty()
+        && (refresh || spiral_core::verify::frozen_criteria(&store.read_item(item).spans).is_none())
+    {
+        append(
+            store,
+            &spiral_core::verify::criteria_frozen_span(
+                item, run, refresh, &criteria, &ts0, version,
+            ),
+        );
+    }
     if !config.paused_models.is_empty() {
         append(
             store,
@@ -2605,7 +2692,26 @@ pub fn run_one(
                 .and_then(|name| std::path::Path::new(name).file_name())
                 .map(|name| store.home().join("runs").join(name))
                 .and_then(|path| attempt_transcript_tail(&path.to_string_lossy()));
-            run_control::prompt_section(block, previous.as_deref(), tail.as_deref())
+            let lost =
+                run_control::transcript_lost(block, tail.as_deref(), &store.read_item(item).spans);
+            if lost {
+                let number = |key: &str| block.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let reason = format!(
+                    "the transcript of run {} could not be read: the new session starts \
+                     without it",
+                    number("run")
+                );
+                run_control::acknowledge(
+                    store,
+                    item,
+                    spiral_core::run_control::RECOVERY_LOSS_WARNING_KIND,
+                    number("run"),
+                    number("attempt"),
+                    &[(spiral_core::run_control::REASON_ATTR, reason.as_str())],
+                    now(),
+                );
+            }
+            run_control::prompt_section(block, previous.as_deref(), tail.as_deref(), lost)
         })
         .unwrap_or_default();
     let prompt = render_builder_prompt(
@@ -2788,6 +2894,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_end,
             );
             eprintln!(
@@ -2928,6 +3035,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_end,
             );
             eprintln!(
@@ -3021,6 +3129,10 @@ pub fn run_one(
     let mut started: Option<(String, Option<String>)> = None;
     // The newest attempt's last words (issue #5100), for the finish.
     let mut last_reply: Option<String> = None;
+    // What its notification will say (issue #5007).
+    let mut notice = None;
+    // The model that answered the successful attempt (issue #4935).
+    let mut started_answered: Option<String> = None;
     let mut started_effort: Option<EffortLevel> = None;
     // The successful attempt's resolved advisor (issue #213), tracked
     // beside the effort for the run's finish span - the dashboard's
@@ -3044,6 +3156,8 @@ pub fn run_one(
     // never enters a span or a comment - the taxonomy's marker word,
     // the parsed window and the chain entry are all that ride.
     let mut quota_signal: Option<spiral_core::quota::QuotaExhausted> = None;
+    // The newest attempt ended on a rejected credential (issue #5188).
+    let mut refused = false;
     // The operator's stop (issue #4678): read by the agent while its
     // child runs, and here before each attempt. `Some(confirmed)` once
     // the stop ended the walk.
@@ -3066,7 +3180,15 @@ pub fn run_one(
             true
         })
     };
-    while let Some(model) = next_model(&config.chain, attempts) {
+    // A CLI below the factory's minimum is never launched; a refusal a
+    // model makes is read off each failed attempt.
+    let mut update_needed = min_cli.clone().filter(|min| {
+        cli.as_ref()
+            .and_then(|cli| cli.version.as_deref())
+            .is_some_and(|have| spiral_core::cli_version::older(have, min))
+    });
+    let outdated = update_needed.is_some();
+    while let Some(model) = next_model(&config.chain, attempts).filter(|_| !outdated) {
         if stop_signal.requested() {
             operator_stop = Some(true);
             break;
@@ -3254,6 +3376,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_end,
             );
             eprintln!(
@@ -3437,6 +3560,27 @@ pub fn run_one(
                 // startup-failure span names it and its recovery.
                 Err(error) => (-1, None, None, None, 0.0, Some(error.to_string()), None),
             };
+        // What the attempt tried to open and was refused (issue #5197).
+        if let Some(log) = &attempt_log {
+            let record = crate::headless::record_beside(std::path::Path::new(log));
+            let refused = crate::headless::take(&record);
+            // The clock is read only for something to stamp.
+            let ts = (!refused.is_empty()).then(|| iso(Some(now())).unwrap_or_default());
+            for (n, tried) in refused.iter().enumerate() {
+                append(
+                    store,
+                    &spiral_core::runner::window_attempt_span(
+                        item,
+                        run,
+                        (attempts, n),
+                        &tried.command,
+                        tried.reason,
+                        ts.as_deref().unwrap_or_default(),
+                        version,
+                    ),
+                );
+            }
+        }
         // The execution-time enforcement's warning (issue #105), the
         // safety net's comment: a fallback whose verdict changed or
         // dropped the request warns here - after the attempt, as
@@ -3466,10 +3610,12 @@ pub fn run_one(
         // - a missing log is never a failure, it is nothing to judge.
         let transcript =
             std::fs::read_to_string(store.home().join("runs").join(&log_name)).unwrap_or_default();
-        last_reply = spiral_core::failure_reason::excerpt(&match lease.as_ref() {
+        let said = match lease.as_ref() {
             Some(ticket) => ticket.redact_output(&transcript),
             None => transcript.clone(),
-        });
+        };
+        last_reply = spiral_core::failure_reason::excerpt(&said);
+        notice = Some(spiral_core::notification_content::build(&said));
         for span in spiral_core::cmd_safety::guard_spans_for_attempt(
             &transcript,
             item,
@@ -3480,34 +3626,45 @@ pub fn run_one(
         ) {
             append(store, &span);
         }
-        append(
-            store,
-            &agent_exit_span(
-                item,
-                attempts - 1,
-                &display,
-                code,
-                duration_s,
-                session.as_deref(),
-                effort_text,
-                advisor_text,
-                terminating_signal,
-                terminator.as_deref(),
-                &ts,
-                version,
-            ),
+        // The attempt's tokens and streaming time (issue #5292), read
+        // first: the turns also name the model that answered (issue
+        // #4935). An unreadable transcript records nothing and fails
+        // nothing.
+        let turns = session.as_deref().map_or_else(Vec::new, |session| {
+            agent
+                .model_turns(session, (attempt_start * 1000.0) as u64)
+                .unwrap_or_else(|why| {
+                    eprintln!("spiral runner: run {run} token counts: {why}");
+                    Vec::new()
+                })
+        });
+        let answered = spiral_core::throughput::answering_model(&turns);
+        let mut exit = agent_exit_span(
+            item,
+            attempts - 1,
+            &display,
+            code,
+            duration_s,
+            session.as_deref(),
+            effort_text,
+            advisor_text,
+            terminating_signal,
+            terminator.as_deref(),
+            &ts,
+            version,
         );
-        // The attempt's tokens and streaming time (issue #5292). An
-        // unreadable transcript records nothing and fails nothing.
-        if let Some(session) = session.as_deref() {
-            match agent.model_turns(session, (attempt_start * 1000.0) as u64) {
-                Ok(turns) if !turns.is_empty() => append(
-                    store,
-                    &model_turns_span(item, run, attempts - 1, &display, &turns, &ts, version),
-                ),
-                Ok(_) => {}
-                Err(why) => eprintln!("spiral runner: run {run} token counts: {why}"),
-            }
+        // What was asked for, so a level that was changed or dropped is
+        // on the record beside the one that was sent (issue #5259).
+        if let Some(level) = requested_effort {
+            exit.attrs.insert(
+                spiral_core::runner::ATTR_REQUESTED_EFFORT.into(),
+                serde_json::json!(level.as_str()),
+            );
+        }
+        append(store, &attribute_model(exit, answered));
+        if !turns.is_empty() {
+            let span = model_turns_span(item, run, attempts - 1, &display, &turns, &ts, version);
+            append(store, &attribute_model(span, answered));
         }
         // The startup failure's own span (issue #169): an attempt that
         // never started is recorded beside its `agent_exit` (which
@@ -3583,6 +3740,7 @@ pub fn run_one(
         }
 
         if code == 0 {
+            started_answered = answered.map(str::to_string);
             started = Some((model.to_string(), session));
             started_effort = applied;
             started_advisor = advisor_text.map(str::to_string);
@@ -3593,7 +3751,10 @@ pub fn run_one(
         let ts = iso(Some(now())).unwrap_or_default();
         append(
             store,
-            &model_retry_span(item, run, attempts - 1, &display, code, &ts, version),
+            &attribute_model(
+                model_retry_span(item, run, attempts - 1, &display, code, &ts, version),
+                answered,
+            ),
         );
         // The quota probe (issue #158): the failed attempt's own words
         // decide whether a provider quota refusal is walking the chain
@@ -3609,6 +3770,19 @@ pub fn run_one(
                 .and_then(|tail| spiral_core::quota::probe(&tail, model))
             {
                 quota_signal = Some(signal);
+            }
+            refused = attempt_log
+                .as_deref()
+                .and_then(attempt_transcript_tail)
+                .is_some_and(|tail| {
+                    spiral_core::error_classification::credential_rejected_in(&tail)
+                });
+            if let Some(required) = attempt_log
+                .as_deref()
+                .and_then(attempt_transcript_tail)
+                .and_then(|tail| spiral_core::cli_version::refusal(&tail))
+            {
+                update_needed = Some(required);
             }
         }
         if attempts < config.chain.len() {
@@ -3646,6 +3820,12 @@ pub fn run_one(
     }
 
     let t_end = now();
+    let update_needed =
+        update_needed.filter(|_| started.is_none() && operator_stop.is_none() && lost.is_none());
+    if update_needed.is_some() {
+        // Waiting out a quota window would not update the CLI.
+        quota_signal = None;
+    }
     // The quota pause's decision (issue #158): a line's-end-of-walk
     // move - only a chain that ended with nothing started and a live
     // quota signal may pause. The lineage numbers through the resume
@@ -3679,6 +3859,20 @@ pub fn run_one(
         record.hold_resume = config.hold_resume;
         record.resumed_from = quota_resume.as_ref().map(|from| from.token.clone());
         record.job = spiral_core::quota::JobPins::of(job);
+        record.account = pinned
+            .map(|p| p.credential.clone())
+            .or_else(|| config.proxy.as_ref().map(|p| p.credential_id.clone()));
+        // One account, one window (issue #5051). Fail-open: an unreadable
+        // store leaves this run its own window.
+        match spiral_store::retry_store::RetryStore::open(store.home())
+            .map_err(|e| e.to_string())
+            .and_then(|retries| retries.list().map_err(|e| e.to_string()))
+        {
+            Ok(waits) => record.join_window(&waits, t_end),
+            Err(error) => {
+                eprintln!("spiral runner: run {run} quota pause: no shared window ({error})");
+            }
+        }
         record
     });
     // The empty-run gate (issue #177): a run whose agent exited zero
@@ -3889,7 +4083,7 @@ pub fn run_one(
                     // is the honest finish spelling: a stop that was
                     // not the agent's failure.)
                     "interrupted"
-                } else if was_killed {
+                } else if was_killed || update_needed.is_some() {
                     "interrupted"
                 } else {
                     "failed"
@@ -4287,6 +4481,26 @@ pub fn run_one(
                 ),
             );
         }
+        (None, _, _) if update_needed.is_some() => {
+            let note = spiral_core::cli_version::note(
+                update_needed.as_deref().unwrap_or_default(),
+                cli.as_ref().and_then(|cli| cli.version.as_deref()),
+            );
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Warn,
+                    run,
+                    "none",
+                    &format!(
+                        "The run is parked, not failed (issue #5060). {note} \
+                         The dashboard's work item names the steps."
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
         (None, _, _) => {
             let attempts_text = tried
                 .iter()
@@ -4502,7 +4716,7 @@ pub fn run_one(
     // refusal's record, and the item's fold keeps the park).
     if budget_refused.is_none() {
         {
-            let mut finished = run_finished_for(
+            let finished = run_finished_for(
                 &material.labels,
                 run,
                 &status,
@@ -4514,14 +4728,36 @@ pub fn run_one(
                 &ts,
                 version,
             );
+            let mut finished = attribute_model(finished, started_answered.as_deref());
             if let Some(words) = last_reply.filter(|_| status != "success") {
                 finished.attrs.insert(
                     spiral_core::failure_reason::LAST_REPLY_ATTR.into(),
                     serde_json::json!(words),
                 );
             }
+            if let Some(notice) = notice.filter(|_| status != "success") {
+                finished.attrs.insert(
+                    spiral_core::notification_content::NOTICE_ATTR.into(),
+                    serde_json::json!(notice),
+                );
+            }
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
                 append(store, &finished);
+                // An operational stop is not a failure of the work (issue
+                // #5188): a usage limit no wait could be planned for, or a
+                // rejected credential, with nothing started. The finish
+                // above is the fleet's record, so the item gets its own.
+                let cause = if quota_signal.is_some() {
+                    Some(spiral_core::state::BLOCKED_QUOTA)
+                } else {
+                    refused.then_some(spiral_core::state::BLOCKED_REFUSAL)
+                };
+                if let Some(cause) = cause.filter(|_| status == "failed" && started.is_none()) {
+                    // A fraction past the whole-second stamps: a tie must
+                    // not sort before the run's own start.
+                    let after = ts.replacen("+00:00", ".001+00:00", 1);
+                    append(store, &blocked_finish(&finished, item, cause, after));
+                }
                 // The turn finalization beside the failed finish (issue
                 // #4684): a prompt error closes the turn on the record -
                 // the run's prompt was at work and failed. A finish whose
@@ -4612,6 +4848,18 @@ pub fn run_one(
             }
         }
     }
+    // After the finish: the park is the item's last word (issue #5060).
+    if let Some(required) = update_needed.as_deref() {
+        let need = spiral_core::cli_version::Need {
+            required,
+            declared: min_cli.as_deref(),
+            cli: cli.as_ref(),
+        };
+        append(
+            store,
+            &spiral_core::cli_version::update_span(item, run, &need, &ts, version),
+        );
+    }
     // The quota pause's own trail (issue #158), the mirror of the
     // checkpoint pause's: one `quota_wait` span - the fold's one-gate
     // move, `Building` → `AwaitingInput`, beside the finish's own
@@ -4663,6 +4911,7 @@ pub fn run_one(
         &mut lease,
         rotation.as_ref(),
         &status,
+        run,
         t_end,
     );
 
@@ -4948,6 +5197,7 @@ fn finish_run_teardown(
     lease: &mut Option<crate::credproxy::LeaseTicket>,
     rotation: Option<&crate::rotation::RotationTicket>,
     status: &str,
+    run: u64,
     t_end: f64,
 ) {
     let mut teardown = CleanupRunner::new();
@@ -4959,13 +5209,15 @@ fn finish_run_teardown(
     }
     if status != "checkpoint" {
         teardown.named(CleanupPhase::Stream, "in-flight label", || {
-            let _ = github.remove_label(repo_full, item.issue, &config.home.label);
-            Ok(())
+            github
+                .remove_label(repo_full, item.issue, &config.home.label)
+                .map_err(|e| e.to_string())
         });
         if !config.home.login.is_empty() {
             teardown.named(CleanupPhase::Stream, "assignee", || {
-                let _ = github.remove_assignee(repo_full, item.issue, &config.home.login);
-                Ok(())
+                github
+                    .remove_assignee(repo_full, item.issue, &config.home.login)
+                    .map_err(|e| e.to_string())
             });
         }
     }
@@ -5018,13 +5270,28 @@ fn finish_run_teardown(
             Ok(())
         });
     }
-    // The steps' outcomes are advisory (issue #3916): the walk already
-    // logged one record per failed step; nothing here propagates into
-    // run state.
+    // The steps' outcomes are advisory (issue #3916): nothing here
+    // changes run state; a failed step is recorded so the operator sees
+    // it (issue #4905).
     let mut log = |name: &str, text: &str| {
         eprintln!("spiral runner: cleanup step '{name}' failed: {text}");
     };
-    let _ = teardown.run(&mut log);
+    for failed in teardown
+        .run(&mut log)
+        .iter()
+        .filter(|step| matches!(step.outcome, StepOutcome::Failed(_)))
+    {
+        append(
+            store,
+            &spiral_core::background_failure::failed_span(
+                item,
+                run,
+                &failed.name,
+                &spiral_core::lifecycle::iso(Some(t_end)).unwrap_or_default(),
+                &config.factory_version,
+            ),
+        );
+    }
 }
 
 /// Whether the agent posted its `· summary` comment for this run (the
@@ -5125,6 +5392,34 @@ fn fenced_run_finished(
     );
     append(store, &marker);
     false
+}
+
+/// `chain` as this item walks it: its pinned model first (issue #4984).
+fn chain_for_item(
+    store: &TraceStore,
+    item: &spiral_core::span::ItemRef,
+    chain: &[String],
+) -> Vec<String> {
+    spiral_core::model_pin::chain_for(chain, &store.read_item(item).spans)
+}
+
+/// The item-trail copy of a finish that stopped for an operational reason
+/// (issue #5188): status and cause only, so nothing is measured twice.
+fn blocked_finish(
+    finished: &spiral_core::span::Span,
+    item: &ItemRef,
+    cause: &str,
+    ts: String,
+) -> spiral_core::span::Span {
+    let mut span = finished.clone();
+    span.ts = ts;
+    span.id = spiral_core::span::span_id(&span.source, &format!("blocked:{item}:{}", span.id));
+    span.item = Some(item.clone());
+    span.attrs
+        .retain(|key, _| key == "status" || key == spiral_core::run_ownership::EPOCH_ATTR);
+    span.attrs
+        .insert(spiral_core::state::BLOCKED_ATTR.into(), json!(cause));
+    span
 }
 
 fn append(store: &TraceStore, span: &spiral_core::span::Span) {
@@ -5632,7 +5927,7 @@ pub fn reconcile_manual_runs(
         // (`next_model`), written at enqueue like the fleet resolution
         // rides. An empty chain stamps nothing: the span carries no
         // `model`, never an empty string.
-        if let Some(model) = next_model(&config.chain, 0) {
+        if let Some(model) = next_model(&chain_for_item(store, &item, &config.chain), 0) {
             if !model.is_empty() {
                 queued
                     .attrs
@@ -5664,7 +5959,12 @@ pub fn reconcile_manual_runs(
         let _ = github.comment(
             &repo_full,
             job.item.issue,
-            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+            &queued_ack_comment(
+                run,
+                &chain_for_item(store, &item, &config.chain),
+                &message,
+                &config.home.marker,
+            ),
         );
         enqueued += 1;
         eprintln!("spiral runner: manual run {item} enqueued (run {run}, position {position})");
@@ -5970,6 +6270,57 @@ fn cancel_quota_wait(holds: &Holds<'_>, item: &ItemRef, token: &str, run: u64, t
     );
 }
 
+/// The stable code of a resume whose model the chain no longer holds.
+pub const RESUME_MODEL_UNAVAILABLE: &str = "quota_resume_model_unavailable";
+
+/// End a wait whose bound model is gone (issue #5037). The wait closes, or
+/// the sweep would requeue it into the same refusal forever.
+fn refuse_unbound_resume(
+    holds: &Holds<'_>,
+    record: &spiral_core::quota::RetryCheckpoint,
+    item: &ItemRef,
+    run: u64,
+    owner: Option<&str>,
+    ts: &str,
+) {
+    let model = display_model(&record.model);
+    let token = &record.token;
+    let why = format!(
+        "the resume of quota wait `{token}` was refused \
+         ({RESUME_MODEL_UNAVAILABLE}): the paused run used `{model}`, which \
+         `models.chain` no longer offers"
+    );
+    append(
+        holds.store,
+        &run_denied_span(
+            item,
+            run,
+            ts,
+            holds.factory_version,
+            RESUME_MODEL_UNAVAILABLE,
+            owner,
+            &why,
+        ),
+    );
+    if !holds.end_wait(item, token, Ending::Cancelled, ts) {
+        return;
+    }
+    let _ = holds.github.comment(
+        &format!("{}/{}", item.owner, item.repo),
+        item.issue,
+        &report_comment(
+            Phase::Fail,
+            run,
+            "none",
+            &format!(
+                "`{RESUME_MODEL_UNAVAILABLE}`: {why}. No other model was \
+                 substituted. Reopening the issue queues it fresh."
+            ),
+            holds.marker,
+        ),
+    );
+}
+
 /// The line's availability, the retry reconcile's shape (issue #174):
 /// an item already queued is being served, an item in flight waits
 /// for the queue to free - a sweep never double-queues a resume.
@@ -6039,7 +6390,7 @@ pub fn reconcile_retries(
         // (`next_model`), written at enqueue like the fleet resolution
         // rides. An empty chain stamps nothing: the span carries no
         // `model`, never an empty string.
-        if let Some(model) = next_model(&config.chain, 0) {
+        if let Some(model) = next_model(&chain_for_item(store, &item, &config.chain), 0) {
             if !model.is_empty() {
                 queued
                     .attrs
@@ -6055,7 +6406,12 @@ pub fn reconcile_retries(
         let _ = github.comment(
             &repo_full,
             job.item.issue,
-            &queued_ack_comment(run, &config.chain, &message, &config.home.marker),
+            &queued_ack_comment(
+                run,
+                &chain_for_item(store, &item, &config.chain),
+                &message,
+                &config.home.marker,
+            ),
         );
         enqueued += 1;
         eprintln!("spiral runner: retry {item} enqueued (run {run}, position {position})");
@@ -6089,6 +6445,9 @@ pub fn serve(
     // Turns an earlier runner could not end are stopped before anything
     // is dequeued (issue #4679).
     run_control::recover_unstopped(store, now);
+    // A run its dead runner never ended is closed, so it cannot read as
+    // in flight for good (issue #5242).
+    run_control::settle_abandoned(store, config, now);
     // The reconcile's last look (issues #141, #174): bounded like the
     // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;

@@ -26,8 +26,9 @@ const REPO: &str = "octo/widget";
 /// `session` makes runs report a provider session.
 const STUB: &str = r#"#!/bin/bash
 dir="$(cd "$(dirname "$0")" && pwd)"
-# A transcript read (`api get`) is not a build.
+# A transcript read (`api get`) and a version probe are not builds.
 [ "$1" = api ] && { echo '{"data":[]}'; exit 0; }
+[ "$1" = --version ] && { echo 1.0.0; exit 0; }
 printf '%s\n' "$*" | tr '\n' ' ' >> "$dir/argv.log"
 printf '\n' >> "$dir/argv.log"
 [ -f "$dir/session" ] && printf '{"sessionID":"ses_stub1"}\n'
@@ -349,6 +350,7 @@ fn base_config() -> RunnerConfig {
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
         credit_ledger_home: None,
         usage_windows: Vec::new(),
     }
@@ -466,6 +468,61 @@ fn continue_releases_the_queue_without_a_native_session() {
         continued.contains("halfway-through-the-parser"),
         "the interrupted run's transcript rides: {continued}"
     );
+    assert!(!f
+        .store
+        .read_item(&item(1))
+        .spans
+        .iter()
+        .any(|span| span.kind == control::RECOVERY_LOSS_WARNING_KIND));
+}
+
+/// Issue #4983: a continuation that cannot read what it continues says so,
+/// on the trail, in the activity list and to the agent.
+#[test]
+fn a_continuation_without_its_transcript_warns_of_the_loss(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new("lost");
+    let (queue, config) = f.stop_first_run();
+    std::fs::remove_dir_all(f.root.join("home/runs"))?;
+    f.request(1, ControlAction::Continue)?;
+    f.serve_until(&queue, &config, Duration::from_secs(60), &mut |f| {
+        f.argv().len() >= 3
+    });
+    let continued = &f.argv()[1];
+    assert!(
+        continued.contains("transcript could not be read"),
+        "{continued}"
+    );
+    let spans = f.store.read_item(&item(1)).spans;
+    let shown: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == control::RECOVERY_LOSS_WARNING_KIND)
+        .filter_map(spiral_core::activity_search::entry)
+        .collect();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].note.contains("could not be read"), "{shown:?}");
+    Ok(())
+}
+
+/// A run stopped before its agent ever ran had no transcript to lose.
+#[test]
+fn a_run_that_never_reached_its_agent_warns_of_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new("no-turns");
+    f.started(3, 7);
+    f.answer(3, control::STOP_ACKNOWLEDGED_KIND, 7, "stopped");
+    f.request(3, ControlAction::Continue)?;
+    let queue = JobQueue::new();
+    f.serve_until(&queue, &f.config(), Duration::from_secs(60), &mut |f| {
+        !f.argv().is_empty()
+    });
+    assert!(!f.argv()[0].contains("could not be read"), "{:?}", f.argv());
+    assert!(!f
+        .store
+        .read_item(&item(3))
+        .spans
+        .iter()
+        .any(|span| span.kind == control::RECOVERY_LOSS_WARNING_KIND));
+    Ok(())
 }
 
 #[test]
@@ -864,4 +921,26 @@ fn a_live_owners_recorded_process_is_left_alone() {
     assert!(child.try_wait().expect("wait").is_none(), "still running");
     child.kill().expect("kill");
     child.wait().expect("wait");
+}
+
+#[test]
+fn a_run_its_dead_runner_left_open_is_closed_as_interrupted() {
+    let f = Fixture::new("abandoned");
+    f.started(1, 7);
+    drop(f.owner(1, 7));
+    f.started(2, 8);
+    let _live = f.owner(2, 8);
+    let mut passes = 0;
+    f.serve_until(
+        &JobQueue::new(),
+        &f.config(),
+        Duration::from_secs(20),
+        &mut |_| {
+            passes += 1;
+            passes > 3
+        },
+    );
+    let folded = |number| fold(&trail(&f.store, &item(number), &f.store.fleet_spans())).state;
+    assert_eq!(folded(1), Some(ItemState::Interrupted));
+    assert_eq!(folded(2), Some(ItemState::Building), "its runner is alive");
 }

@@ -5,6 +5,7 @@
 
 pub mod alias_store;
 pub mod assignment_store;
+pub mod audit;
 pub mod automation_store;
 pub mod catalog_store;
 pub mod chat_store;
@@ -69,6 +70,7 @@ pub mod stage_actions;
 pub mod stage_history;
 pub mod stage_index;
 pub mod startup_recovery;
+pub mod state_root;
 pub mod switch_store;
 pub mod sync;
 pub mod sync_api;

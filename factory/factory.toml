@@ -1,5 +1,8 @@
 # The factory definition (ADR-0001, D9). Parsed by spiral-core.
 # Machine-specific values (health URLs, checkout paths) go in $SPIRAL_HOME/local.toml, never here.
+# State roots: SPIRAL_MODE=dev keeps a developer's runs out of live state. Its root is
+# $SPIRAL_HOME, or the default root with a `-dev` suffix; it is refused when it names
+# the default live root or $SPIRAL_LIVE_HOME.
 schema = 1
 trusted_authors = ["masoudghanbarii"]
 
@@ -1202,8 +1205,11 @@ since = "2026-12-26T10:00:34Z"
 # Ratchet (#4694): panicking_calls 6883 -> 6888 for the waiting-jobs
 # capacity regression tests; no product code panics; every other limit is
 # untouched.
+# Ratchet (#5071, #5051): panicking_calls 6888 -> 6894 for the frozen
+# criteria and shared quota window regression tests; no product code panics;
+# every other limit is untouched.
 name = "panicking_calls"
-limit = 6888
+limit = 6894
 since = "2026-12-30T00:00:00Z"
 
 [[quality_budget.metrics]]

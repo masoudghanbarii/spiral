@@ -40,9 +40,10 @@ use spiral_core::decide::{
     ACTION_SHADOW, CONTRADICTION, VERIFY_CONTEXT, VERIFY_STATUS_UNPUBLISHED,
 };
 use spiral_core::evidence;
+use spiral_core::merge_method::MergeDecision;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::verify::{
-    parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
+    frozen_criteria, parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
     VERIFIER_PROMPT_MAX_CHARS,
 };
 use spiral_core::watch::{PROBE, PROBE_FAILURE, PROBE_SUCCESS};
@@ -166,6 +167,7 @@ pub fn execute(
         prober,
         template,
         models,
+        run.verifier_models.as_deref(),
         store,
         now,
         factory_version,
@@ -278,6 +280,7 @@ fn perform(
     prober: &dyn Prober,
     template: &str,
     models: &[String],
+    pinned: Option<&[String]>,
     store: &TraceStore,
     now: &str,
     factory_version: &str,
@@ -312,12 +315,27 @@ fn perform(
             Ok(())
         }
         // The standing merge authorization's effect (issue #229): the
-        // squash merge of the pinned head. No span is appended here -
+        // merge of the pinned head. No merge fact is appended here -
         // the `action_done` bookkeeping is generic above, and the
         // `pr_merged` fact is the next ingest pass's read (the merge
         // gate allowed it; the fold, not the executor, owns the state).
-        Action::MergePR { repo, pr, sha, .. } => {
-            gh.merge_pr(repo, *pr, sha).map_err(EffectError::Gh)
+        // The resolved method and why are recorded on the item (issue
+        // #5027); a refusal lands in `action_failed` with its reason.
+        Action::MergePR {
+            item,
+            repo,
+            pr,
+            sha,
+            methods,
+        } => {
+            let decided = gh
+                .merge_pr(repo, *pr, sha, methods)
+                .map_err(EffectError::Gh)?;
+            append(
+                store,
+                merge_method_span(item, *pr, sha, &decided, now, factory_version),
+            );
+            Ok(())
         }
         Action::RunVerifier {
             item,
@@ -333,6 +351,7 @@ fn perform(
             agent,
             template,
             models,
+            pinned,
             store,
             now,
             factory_version,
@@ -720,7 +739,8 @@ fn contradiction_span(repo: &str, tag: &str, now: &str, factory_version: &str) -
 /// verification status's context is the check's name, its state maps
 /// one-to-one onto the publisher's phases - `pending` a spinner
 /// ([`Phase::Started`](crate::checkrun::Phase)), the verdict a
-/// `success`/`failure` conclusion - and its description the output
+/// `success`/`failure` conclusion - and its description, with the
+/// verdict's tally ([`spiral_core::verify::check_summary`]), the output
 /// summary. The previous verification cycle (the item's trail of
 /// settled actions and verdicts carries every shas it keyed to), when
 /// it differs from this commit, rides the request as its stale cycle:
@@ -760,6 +780,8 @@ fn publish_status_check_run(
         _ => Vec::new(),
     };
     let external_id = crate::checkrun::verification_external_id(&work_item, sha);
+    let summary =
+        spiral_core::verify::check_summary(description, &store.read_item(item).spans, item, sha);
     let request = crate::checkrun::Request {
         repo,
         name: context,
@@ -772,7 +794,7 @@ fn publish_status_check_run(
                 crate::checkrun::Phase::Failed
             }
         },
-        summary: description,
+        summary: &summary,
         stale: &stale,
         attempts: crate::checkrun::ATTEMPTS,
     };
@@ -849,14 +871,23 @@ fn run_verifier(
     agent: &dyn AgentRunner,
     template: &str,
     models: &[String],
+    pinned: Option<&[String]>,
     store: &TraceStore,
     now: &str,
     factory_version: &str,
 ) -> Result<(), EffectError> {
     // The issue material: title and criteria (issue #29).
     let issue = gh.issue(repo, item.issue).map_err(EffectError::Gh)?;
-    let body = issue.body.unwrap_or_default();
-    let criteria = parse_criteria(&body);
+    // The criteria frozen before the first run (issue #5071) outrank the
+    // live body, which the executing agent can edit. An item no run froze
+    // (opened by hand, or older than the freeze) reads the body.
+    let (criteria, criteria_source) = match frozen_criteria(&store.read_item(item).spans) {
+        Some(criteria) => (criteria, "frozen"),
+        None => (
+            parse_criteria(&issue.body.unwrap_or_default()),
+            "issue_body",
+        ),
+    };
 
     // The PR material: the diff and the CI checks of the head SHA.
     let diff = gh.pr_diff(repo, pr).map_err(EffectError::Gh)?;
@@ -930,11 +961,15 @@ fn run_verifier(
         VERIFIER_PROMPT_MAX_CHARS,
     );
 
-    // The model chain, first model first, one fallback after it. The
+    // The pinned verifier models in order (issue #4971), else the
+    // chain's first model and one fallback after it. The
     // first usable verdict ends the chain: only an `error` verdict, like
     // an outright runner failure, hands over to the next model - and
     // then only its final answer's verdict lands.
-    let chain: Vec<&String> = models.iter().take(2).collect();
+    let (chain, source): (Vec<&String>, &str) = match pinned {
+        Some(pinned) => (pinned.iter().collect(), "verify"),
+        None => (models.iter().take(2).collect(), "chain"),
+    };
     for (n, model) in chain.iter().enumerate() {
         let last = n + 1 == chain.len();
         let answer = match agent.complete(&prompt, model, VERIFIER_TIMEOUT_SECS) {
@@ -979,6 +1014,12 @@ fn run_verifier(
             for (key, value) in assessment.attrs() {
                 span.attrs.insert(key, value);
             }
+            // Where the model came from and its place there (issue
+            // #4971).
+            span.attrs.insert("model_source".into(), source.into());
+            span.attrs.insert("model_position".into(), n.into());
+            span.attrs
+                .insert("criteria_source".into(), criteria_source.into());
             span
         });
         return match verdict.overall {
@@ -1036,6 +1077,33 @@ pub(crate) fn parked_span(
         None,
         Stage::Verify,
         "parked",
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The audit record of one merge's method (issue #5027).
+fn merge_method_span(
+    item: &ItemRef,
+    pr: u64,
+    sha: &str,
+    decided: &MergeDecision,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("pr".into(), json!(pr));
+    attrs.insert("sha".into(), json!(sha));
+    attrs.insert("method".into(), json!(decided.method.name()));
+    attrs.insert("reason".into(), json!(decided.reason));
+    Span::new(
+        span_id("spiral", &format!("merge_method:{item}:{pr}:{sha}")),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Verify,
+        "merge_method_resolved",
         "spiral",
         factory_version,
         attrs,
@@ -1160,6 +1228,7 @@ fn action_span(
             repo,
             pr,
             sha,
+            ..
         } => {
             attrs.insert("item".into(), json!(item));
             attrs.insert("repo".into(), json!(repo));

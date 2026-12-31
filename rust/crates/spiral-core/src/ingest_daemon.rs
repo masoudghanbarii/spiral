@@ -29,6 +29,7 @@ use crate::attribution::{self, Attribution};
 use crate::cost::COST_SCOPE_WORKSPACE;
 use crate::lifecycle::to_epoch;
 use crate::span::{span_id, validate_ts, ItemRef, Span, SpanError, Stage};
+use crate::untrusted;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -192,6 +193,29 @@ pub fn daemon_line_to_span(
 /// one place - daemon log records and ledger rows arrive here.
 fn attributed(mut span: Span, attribution: &Attribution) -> Span {
     attribution.apply_to(&mut span);
+    // Issue #5208: the record came from outside this process. Redacted
+    // before cleaning, because removing a control character can glue a
+    // word onto a token; redacted again after it, because a control
+    // character can split one.
+    crate::redact::redact_span_in_place(&mut span);
+    let mut cleaned = untrusted::clean_attrs(&mut span.attrs);
+    let fields = [
+        &mut span.source_identity,
+        &mut span.source_label,
+        &mut span.creator_identity,
+        &mut span.origin_ticket,
+        &mut span.cost_scope,
+        &mut span.created_by_automation,
+    ];
+    for field in fields.into_iter().flatten().chain([&mut span.kind]) {
+        let clean = untrusted::display_safe(field);
+        cleaned |= clean != *field;
+        *field = clean;
+    }
+    if cleaned {
+        span.attrs
+            .insert(untrusted::POLICY_ATTR.into(), untrusted::POLICY.into());
+    }
     // Issue #304: the last stop before either conversion returns. The
     // attribution labels exist (so they are scrubbed too) and both ids
     // were committed above from the raw records, so the free-form
@@ -473,6 +497,73 @@ mod tests {
     use super::*;
 
     use serde_json::json;
+
+    /// Issue #5208: a hostile record ships cleaned and marked; a clean
+    /// path with a space and an apostrophe ships unchanged and unmarked.
+    #[test]
+    fn a_hostile_record_is_cleaned_at_ingest() -> Result<(), SpanError> {
+        let span_of = |worktree: &str, status: &str| {
+            let line = json!({
+                "ts": "2026-12-12T21:06:24+00:00",
+                "kind": "run_failed",
+                "repo": "o/r",
+                "issue": 5,
+                "worktree": worktree,
+                "host": "box\u{1b}[2K",
+                "status": status,
+                "detail": {"lines": ["a\u{202e}\u{200e}\u{200f}\u{061c}b\u{7}"]},
+            })
+            .to_string();
+            daemon_line_to_span(&line, "test", None)?
+                .ok_or_else(|| SpanError::Line("no span".into()))
+        };
+        let hostile = span_of("wt\nforged", "\u{1b}[31mok\u{1b}[0m\rdone")?;
+        assert!(!hostile.attrs.contains_key("worktree"));
+        assert!(!hostile.attrs.contains_key("host"));
+        assert_eq!(hostile.attrs["status"], "okdone");
+        assert_eq!(hostile.attrs["detail"]["lines"][0], "ab");
+        assert_eq!(hostile.attrs[untrusted::POLICY_ATTR], untrusted::POLICY);
+
+        let path = "/Users/a b/it's here";
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "run_failed",
+            "repo": "o/r",
+            "issue": 5,
+            "worktree": path,
+        })
+        .to_string();
+        let clean = daemon_line_to_span(&line, "test", None)?
+            .ok_or_else(|| SpanError::Line("no span".into()))?;
+        assert_eq!(clean.attrs["worktree"], path);
+        assert!(!clean.attrs.contains_key(untrusted::POLICY_ATTR));
+        Ok(())
+    }
+
+    /// Issue #5208: a token is redacted whether a control character
+    /// keeps it apart from a word or splits it.
+    #[test]
+    fn a_control_character_never_hides_a_token() -> Result<(), SpanError> {
+        let token = "sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6";
+        let (head, tail) = token.split_at(10);
+        let line = json!({
+            "ts": "2026-12-12T21:06:24+00:00",
+            "kind": "run_failed",
+            "repo": "o/r",
+            "issue": 5,
+            "glued": format!("done\r{token}"),
+            "split": format!("{head}\u{7}{tail}"),
+        })
+        .to_string();
+        let span = daemon_line_to_span(&line, "test", None)?
+            .ok_or_else(|| SpanError::Line("no span".into()))?;
+        assert_eq!(
+            span.attrs["glued"],
+            format!("done{}", crate::redact::REDACTED)
+        );
+        assert_eq!(span.attrs["split"], crate::redact::REDACTED);
+        Ok(())
+    }
 
     /// Issue #304: free-form prose in the record's attrs carries a
     /// secret-shaped token - the returned span ships it as the

@@ -244,6 +244,7 @@ fn factory() -> Factory {
         },
         models: spiral_core::factory::Models {
             paused: Vec::new(),
+            verify: Vec::new(),
             chain: vec!["model/one".into(), "model/two".into()],
             efforts: std::collections::BTreeMap::new(),
             effort: None,
@@ -837,9 +838,51 @@ fn a_run_verifier_renders_and_appends_the_verdict_span() {
         .expect("criteria ride along");
     assert_eq!(criteria.len(), 2);
 
+    assert_eq!(
+        span.attrs.get("criteria_source").and_then(Value::as_str),
+        Some("issue_body"),
+        "an item no run froze reads the body"
+    );
+
     // The action itself settled with a done span.
     let spans = spans_of(&h.store, &action);
     assert!(spans.iter().any(|s| s.kind == "action_done"));
+}
+
+/// The frozen list outranks the live body (issue #5071): an agent that
+/// rewrites the issue is still judged on what was asked, on every attempt.
+#[test]
+fn an_edited_issue_body_does_not_change_the_frozen_criteria() {
+    let mut h = Harness::new("verifier-frozen");
+    h.gh =
+        h.gh.clone()
+            .with_issue(REPO, 29, issue_with_criteria())
+            .with_diff(REPO, 5, "a reviewable diff");
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+    let item: ItemRef = "masoudghanbarii/spiral#29".parse().expect("the item");
+    let asked = spiral_core::verify::parse_criteria(
+        "## Acceptance criteria\n\n- [ ] the first ask\n- [ ] the second ask\n",
+    );
+    let frozen = spiral_core::verify::criteria_frozen_span(&item, 1, false, &asked, NOW, FACTORY);
+    h.store.append(&frozen).expect("the freeze lands");
+    // A later freeze of another list is the same span id: the first stands.
+    let edited = spiral_core::verify::criteria_frozen_span(&item, 2, false, &[], NOW, FACTORY);
+    h.store.append(&edited).expect("the duplicate is accepted");
+
+    assert_eq!(h.exec(&run_verifier_action(), Mode::On), Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    assert_eq!(
+        spiral_core::verify::criteria_from_span(&spans[0]),
+        asked,
+        "the frozen text, not the live body's"
+    );
+    assert_eq!(
+        spans[0]
+            .attrs
+            .get("criteria_source")
+            .and_then(Value::as_str),
+        Some("frozen")
+    );
 }
 
 #[test]
@@ -887,6 +930,41 @@ fn an_error_answer_falls_back_to_the_next_model_once() {
         spans[0].attrs.get("overall").and_then(Value::as_str),
         Some("pass")
     );
+}
+
+#[test]
+fn pinned_verifier_models_replace_the_chain_and_are_stamped() {
+    let mut h = Harness::new("verifier-pinned");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new()
+        .with_answer("judge/one", ERROR_ANSWER)
+        .with_answer("judge/two", ERROR_ANSWER)
+        .with_answer("judge/three", PASS_ANSWER);
+    let pinned = ["judge/one", "judge/two", "judge/three"].map(String::from);
+    let run = RunContext::new(Mode::On).with_verifier_models(Some(pinned.to_vec()));
+
+    assert_eq!(h.exec_ctx(&run_verifier_action(), &run), Outcome::Done);
+    assert_eq!(h.agent.calls(), 3, "the whole pinned list is walked");
+    let spans = verdict_spans(&h.store);
+    let attr = |key: &str| spans.first().and_then(|span| span.attrs.get(key).cloned());
+    assert_eq!(attr("model"), Some(json!("judge/three")));
+    assert_eq!(attr("model_source"), Some(json!("verify")));
+    assert_eq!(attr("model_position"), Some(json!(2)));
+}
+
+#[test]
+fn an_unpinned_verifier_says_its_model_came_from_the_chain() {
+    let mut h = Harness::new("verifier-unpinned");
+    h.gh = h.gh.with_diff(REPO, 5, "a reviewable diff");
+    h.gh = h.gh.clone().with_issue(REPO, 29, issue_with_criteria());
+    h.agent = FakeAgentRunner::new().with_answer("model/one", PASS_ANSWER);
+
+    assert_eq!(h.exec(&run_verifier_action(), Mode::On), Outcome::Done);
+    let spans = verdict_spans(&h.store);
+    let attr = |key: &str| spans.first().and_then(|span| span.attrs.get(key).cloned());
+    assert_eq!(attr("model_source"), Some(json!("chain")));
+    assert_eq!(attr("model_position"), Some(json!(0)));
 }
 
 #[test]
@@ -2197,6 +2275,7 @@ fn merge_action() -> Action {
         repo: REPO.into(),
         pr: 5,
         sha: SHA.into(),
+        methods: Vec::new(),
     }
 }
 
@@ -2240,12 +2319,22 @@ fn the_standing_merge_merges_the_pinned_head_once() {
             repo: REPO.into(),
             pr: 5,
             sha: SHA.into(),
+            method: MergeMethod::Squash,
         }],
         "the merge rode one pinned commit"
     );
     // The attempt settles the key (`action_done`), so a second pass
     // never merges again.
-    let spans = spans_of(&store, &action);
+    let (records, spans): (Vec<Span>, Vec<Span>) = spans_of(&store, &action)
+        .into_iter()
+        .partition(|span| span.kind == "merge_method_resolved");
+    let recorded = records
+        .first()
+        .map(|span| (&span.attrs["method"], &span.attrs["reason"]));
+    assert_eq!(
+        recorded,
+        Some((&"squash".into(), &"no preference configured".into()))
+    );
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].kind, "action_done");
     assert_eq!(
@@ -2372,8 +2461,42 @@ fn the_standing_merge_rehearses_in_shadow_mode() {
     );
 }
 
+#[test]
+fn a_method_the_branch_forbids_is_never_sent() {
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    gh.set_branch_rules(vec![serde_json::json!({
+        "type": "pull_request",
+        "parameters": {"allowed_merge_methods": ["rebase"]},
+    })]);
+    let mut action = merge_action();
+    if let Action::MergePR { methods, .. } = &mut action {
+        *methods = vec![MergeMethod::Squash];
+    }
+    let refused = store("merge-forbidden");
+    assert_eq!(
+        exec_merge(&refused, &gh, &action, Mode::On),
+        Outcome::Failed
+    );
+    assert!(gh.merges().is_empty(), "nothing permitted, nothing sent");
+
+    if let Action::MergePR { methods, .. } = &mut action {
+        methods.push(MergeMethod::Rebase);
+    }
+    let fallen = store("merge-fallback");
+    assert_eq!(exec_merge(&fallen, &gh, &action, Mode::On), Outcome::Done);
+    assert_eq!(
+        gh.merges().first().map(|call| call.method),
+        Some(MergeMethod::Rebase)
+    );
+}
+
 // ------------------------------------- the review snapshots (issue #204)
 
+use spiral_core::merge_method::MergeMethod;
 use spiral_core::review::{span_review_decision, Decision};
 use spiral_core::review_history::{fold_from_span, ReviewSubmission};
 use spiral_exec::review_refresh::refresh_task_reviewer_state;

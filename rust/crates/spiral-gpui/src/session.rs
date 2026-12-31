@@ -20,6 +20,8 @@ pub enum Act {
     /// Show or hide the changes panel.
     ToggleChanges,
     CloseChanges,
+    /// Read the changes again after a read that failed; reads only.
+    RetryChanges,
     /// Go to a project's folder.
     PickFolder(String),
     /// Add a folder as a project.

@@ -69,5 +69,7 @@ fn state_word(state: ItemState) -> &'static str {
         ItemState::Stopped => "Stopped",
         ItemState::Resuming => "Resuming",
         ItemState::Continued => "Continued",
+        // An operational stop (issue #5188).
+        ItemState::Blocked => "Blocked",
     }
 }

@@ -88,34 +88,40 @@ fn failing_ci_reads_the_newest_red_fact_only() {
     );
 }
 
-// ── the per-SHA chain ───────────────────────────────────────────────────
+// ── the per-PR budget ───────────────────────────────────────────────────
 
-/// Rounds count per SHA: two rounds on `abc123` are two; a fresh push
-/// (a new SHA) starts a fresh chain.
+/// Rounds count per pull request (issue #4975): a new push, a rebase or
+/// a force push does not refill the budget, and another PR has its own.
 #[test]
-fn rounds_count_per_sha_and_reset_on_a_new_push() {
-    let spans = vec![
+fn rounds_count_per_pr_and_survive_a_rewritten_head() -> Result<(), &'static str> {
+    let mut spans = vec![
         red("2026-12-14T09:00:00Z"),
         round_span("2026-12-14T09:01:00Z", "abc123", 1),
         round_span("2026-12-14T09:02:00Z", "abc123", 2),
-        red("2026-12-14T09:03:00Z"),
+        round_span("2026-12-14T09:03:00Z", "def456", 3),
+        sp(
+            "2026-12-14T09:04:00Z",
+            "ci_completed",
+            json!({"pr": 71, "sha": "rewritten", "conclusion": "failure"}),
+        ),
     ];
-    assert_eq!(retries_used(&spans, "abc123"), 2);
-    // A new push: the same item, a new head SHA, zero rounds spent.
-    assert_eq!(retries_used(&spans, "def456"), 0);
-
-    let new_push = vec![sp(
-        "2026-12-14T09:03:00Z",
-        "ci_completed",
-        json!({"pr": 71, "sha": "def456", "conclusion": "failure"}),
-    )];
+    assert_eq!(retries_used(&spans, 71), 3);
+    assert_eq!(retries_used(&spans, 72), 0);
     let (decision, plan) =
-        evaluate(&new_push, &CiFeedbackConfig::default(), None).expect("a decision");
+        evaluate(&spans, &CiFeedbackConfig::default(), None).ok_or("no decision")?;
+    assert_eq!(decision, Decision::Exhausted, "no fresh chain");
+    assert_eq!(plan.sha, "rewritten");
+
+    spans.push(sp(
+        "2026-12-14T09:05:00Z",
+        "ci_completed",
+        json!({"pr": 72, "sha": "other", "conclusion": "failure"}),
+    ));
+    let (decision, plan) =
+        evaluate(&spans, &CiFeedbackConfig::default(), None).ok_or("no decision")?;
     assert_eq!(decision, Decision::Retried);
-    assert_eq!(plan.round, 1, "a new SHA starts at round 1");
-    assert_eq!(plan.sha, "def456");
-    assert_eq!(plan.pr, 71);
-    assert_eq!(plan.conclusion, "failure");
+    assert_eq!((plan.pr, plan.round), (72, 1));
+    Ok(())
 }
 
 // ── the in-flight lock ──────────────────────────────────────────────────
@@ -323,9 +329,21 @@ fn retried_span_ids_dedup_per_sha_and_round() {
     assert_ne!(first.id, other_sha.id, "a new SHA → a new id");
 }
 
-/// The exhausted line is once per item and SHA - no round in the id.
+/// A second PR from the same head has its own round ids, so the store
+/// keeps its rounds and its budget advances.
 #[test]
-fn exhausted_span_ids_are_once_per_sha() {
+fn a_second_pr_on_the_same_head_records_its_own_rounds() {
+    let first = round_span("2026-12-14T09:01:00Z", "abc123", 1);
+    let mut other = plan("abc123", 1);
+    other.pr = 72;
+    let second = retried_span(&item_ref(), &other, "3fa9c1e2b7d0", "2026-12-14T09:02:00Z");
+    assert_ne!(first.id, second.id);
+    assert_eq!(retries_used(&[first, second], 72), 1);
+}
+
+/// The exhausted line is once per item and PR - no round or SHA in the id.
+#[test]
+fn exhausted_span_ids_are_once_per_pr() {
     let spans = vec![
         red("2026-12-14T09:00:00Z"),
         round_span("2026-12-14T09:01:00Z", "abc123", 1),
@@ -337,6 +355,15 @@ fn exhausted_span_ids_are_once_per_sha() {
     let first = exhausted_span(&item_ref(), &plan, "3fa9c1e2b7d0", "2026-12-14T09:10:00Z");
     let second = exhausted_span(&item_ref(), &plan, "3fa9c1e2b7d0", "2026-12-14T09:20:00Z");
     assert_eq!(first.id, second.id, "the store keeps the first line");
+    let mut rewritten = plan.clone();
+    rewritten.sha = "rewritten".into();
+    let third = exhausted_span(
+        &item_ref(),
+        &rewritten,
+        "3fa9c1e2b7d0",
+        "2026-12-14T09:30:00Z",
+    );
+    assert_eq!(first.id, third.id, "a rewritten head adds no second line");
     assert_eq!(first.kind, KIND_EXHAUSTED);
     assert_eq!(first.ts, "2026-12-14T09:10:00Z");
     assert_eq!(first.stage, Stage::Verify);

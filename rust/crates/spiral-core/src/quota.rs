@@ -324,6 +324,11 @@ pub struct RetryCheckpoint {
     pub model: String,
     /// The provider the entry names.
     pub provider: String,
+    /// The credential the run used (issue #5051), `None` for the host's
+    /// own sign-in. With the provider it names the account whose window
+    /// this is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// The marker that named the class.
     pub marker: String,
     /// The chain's completed steps, the walk's `tried` - display
@@ -420,6 +425,7 @@ impl RetryCheckpoint {
             attempt,
             model: signal.model.clone(),
             provider: signal.provider.clone(),
+            account: None,
             marker: signal.marker.to_string(),
             tried: tried.to_vec(),
             worktree,
@@ -458,6 +464,35 @@ impl RetryCheckpoint {
             "{TOKEN_PREFIX}{}",
             span_id("quota", &format!("{item}-run-{run}-{now}"))
         )
+    }
+
+    /// Takes the account's window (issue #5051): when another open wait
+    /// on the same provider and account knows a later reset, or a reset
+    /// this one was not told, this wait ends when that one does.
+    pub fn join_window(&mut self, waits: &[RetryCheckpoint], now_epoch: f64) {
+        let shared = waits
+            .iter()
+            .filter(|other| {
+                other.token != self.token
+                    && other.status == RetryStatus::Open
+                    && other.reset_known
+                    && other.reset_at_epoch > now_epoch
+                    && other.provider == self.provider
+                    && other.account == self.account
+            })
+            .max_by(|a, b| a.reset_at_epoch.total_cmp(&b.reset_at_epoch));
+        let Some(shared) = shared else {
+            return;
+        };
+        if self.reset_known && self.reset_at_epoch >= shared.reset_at_epoch {
+            return;
+        }
+        self.wait_seconds = (shared.reset_at_epoch - now_epoch).ceil() as u64;
+        self.reset_at.clone_from(&shared.reset_at);
+        self.reset_at_epoch = shared.reset_at_epoch;
+        self.deadline.clone_from(&shared.deadline);
+        self.deadline_epoch = shared.deadline_epoch;
+        self.reset_known = true;
     }
 
     /// The wait's expiry, at `now_epoch` - an open pause past its
@@ -883,6 +918,49 @@ mod tests {
             resume_refusal(Some(&record(None, RetryStatus::Expired)), 0.0),
             Some(Refusal::Expired)
         );
+    }
+
+    #[test]
+    fn a_wait_takes_the_window_its_account_knows() {
+        let now = 1_893_450_000.0;
+        let known = record(Some(600), RetryStatus::Open);
+        let mut blind = record(None, RetryStatus::Open);
+        blind.token = "qr-blind".into();
+        blind.reset_at_epoch = now + 10.0;
+
+        let mut joined = blind.clone();
+        joined.join_window(std::slice::from_ref(&known), now);
+        assert_eq!(joined.reset_at_epoch, known.reset_at_epoch);
+        assert_eq!(joined.deadline_epoch, known.deadline_epoch);
+        assert_eq!(joined.wait_seconds, 3_000);
+        assert!(joined.reset_known);
+
+        // Another account, provider, a closed or a passed window, or a
+        // window nobody was told: the wait keeps its own.
+        let mut other_account = known.clone();
+        other_account.account = Some("second".into());
+        let mut other_provider = known.clone();
+        other_provider.provider = "llamacpp".into();
+        let mut closed = known.clone();
+        closed.status = RetryStatus::Resumed;
+        let mut passed = known.clone();
+        passed.reset_at_epoch = now;
+        let mut unknown = known.clone();
+        unknown.reset_known = false;
+        let mut alone = blind.clone();
+        alone.join_window(
+            &[other_account, other_provider, closed, passed, unknown],
+            now,
+        );
+        assert_eq!(alone, blind);
+
+        // A later reset of its own stands.
+        let mut later = known.clone();
+        later.token = "qr-later".into();
+        later.reset_at_epoch += 60.0;
+        let kept = later.clone();
+        later.join_window(&[known], now);
+        assert_eq!(later, kept);
     }
 
     #[test]

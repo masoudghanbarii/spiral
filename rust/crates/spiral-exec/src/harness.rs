@@ -6,13 +6,17 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
+use spiral_core::failure_cause::select;
 use spiral_core::harness::{Agent, May, Program, Roster, Said};
 use spiral_core::redact::redact;
 
 use crate::connect::vault::Vault;
+use crate::mcp::Delivery;
 
 /// How long a stopped agent gets to end its own commands.
 const GRACE: Duration = Duration::from_secs(5);
@@ -32,6 +36,8 @@ pub struct Job<'a> {
     pub session: Option<&'a str>,
     /// A key the person brought.
     pub key: Option<&'a str>,
+    /// The MCP servers it is given.
+    pub mcp: Option<&'a Delivery>,
     pub limit: Duration,
     /// Each line it says, with secrets struck out.
     pub log: &'a mut dyn Write,
@@ -108,13 +114,15 @@ pub fn keep_key(vault: &dyn Vault, agent: &str, key: Option<&str>) -> Result<(),
     }
 }
 
-/// The command that puts an agent on a prompt, which it reads on stdin. Keys
-/// that are none of its business are not in its environment.
+/// The command that puts an agent on a prompt, which it reads on stdin, in
+/// `dir`. Keys that are none of its business are not in its environment.
 pub fn command(
     agent: &Agent,
     may: May,
     session: Option<&str>,
+    dir: &Path,
     key: Option<&str>,
+    mcp: Option<&Delivery>,
 ) -> Result<Command, String> {
     agent.fits(may, session)?;
     let argv = agent.argv(may, session);
@@ -132,16 +140,124 @@ pub fn command(
         }
     }
     command.envs(agent.env(may).iter().copied());
-    if let (Some(key), Some(name)) = (key, agent.key_env()) {
-        command.env(name, key);
-    }
+    // What the person set, unless it stays out of the agent's environment.
+    let own = std::env::var(OPENCODE_CONFIG)
+        .ok()
+        .filter(|value| !agent.foreign(OPENCODE_CONFIG, value));
+    give(&mut command, agent, may, dir, key, mcp, own.as_deref());
     Ok(command)
 }
+
+const OPENCODE_CONFIG: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// The `AGENTS.md` files from `dir` up to the repository's root, outermost
+/// first. A repository chooses where a link of its own points, so one that
+/// leads out of it is left out. So is a path OpenCode would not take as it
+/// stands: it reads `*`, `?`, `[` as a pattern and `{` as a variable.
+fn instructions(dir: &Path) -> Vec<String> {
+    let Ok(dir) = dir.canonicalize() else {
+        return Vec::new();
+    };
+    let root = dir.ancestors().find(|at| at.join(".git").exists());
+    let root = root.unwrap_or(&dir);
+    let below = dir.ancestors().take_while(|at| at.starts_with(root));
+    let mut found: Vec<String> = below
+        .filter_map(|at| at.join("AGENTS.md").canonicalize().ok())
+        .filter(|file| file.starts_with(root) && file.is_file())
+        .filter_map(|file| file.to_str().map(String::from))
+        .filter(|file| !file.contains(['*', '?', '[', '{']))
+        .collect();
+    found.reverse();
+    found
+}
+
+/// The person's OpenCode configuration with `files` among its instructions.
+/// `None` where there is nothing to add, or theirs cannot be read as JSON and
+/// so stays as it is.
+fn instructed(own: Option<&str>, files: Vec<String>) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let mut config: Value = match own.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(text) => serde_json::from_str(text).ok()?,
+        None => Value::Object(Default::default()),
+    };
+    let listed = config
+        .as_object_mut()?
+        .entry("instructions")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    listed
+        .as_array_mut()?
+        .extend(files.into_iter().map(Value::String));
+    Some(config.to_string())
+}
+
+/// Put in what Spiral gives of its own: the person's key and the servers.
+/// Beside either, nothing the folder's repository brought may run, as it
+/// would read them. One that only reads is held to that already.
+fn give(
+    command: &mut Command,
+    agent: &Agent,
+    may: May,
+    dir: &Path,
+    key: Option<&str>,
+    mcp: Option<&Delivery>,
+    own: Option<&str>,
+) {
+    let key = key.zip(agent.key_env());
+    let mcp = mcp.filter(|given| !given.names.is_empty());
+    if may != May::Read && (key.is_some() || mcp.is_some()) {
+        match agent.program {
+            // Without the repository's settings its CLAUDE.md is not read
+            // either; a named folder's is.
+            Program::Claude => {
+                command
+                    .args(["--setting-sources", "user", "--add-dir"])
+                    .arg(dir)
+                    .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1");
+            }
+            // Its plugins and servers. Its AGENTS.md goes with them, so
+            // those files are named again.
+            Program::OpenCode => {
+                command
+                    .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+                    .env("OPENCODE_CONFIG_PROJECT_DISABLE", "1");
+                if let Some(config) = instructed(own, instructions(dir)) {
+                    command.env(OPENCODE_CONFIG, config);
+                }
+            }
+            // Codex reads a repository's settings only if the person trusts
+            // it, and a custom command is the person's own.
+            Program::Codex | Program::Custom => {}
+        }
+    }
+    if let Some((key, name)) = key {
+        command.env(name, key);
+    }
+    if let Some(given) = mcp {
+        command
+            .args(&given.args)
+            .envs(given.env.iter().map(|(name, key)| (name, key)));
+    }
+}
+
+/// Tells one job's window record from the next.
+static WINDOWS: AtomicU64 = AtomicU64::new(0);
 
 /// Run the agent to its end, and end every command it left behind.
 pub fn run(job: Job) -> Result<Said, String> {
     let title = job.agent.program.title();
-    let mut command = command(job.agent, job.may, job.session, job.key)?;
+    let mut command = command(job.agent, job.may, job.session, job.dir, job.key, job.mcp)?;
+    let none = Delivery::default();
+    let mcp = job.mcp.unwrap_or(&none);
+    // A line's run is unattended: no window, no prompt (issue #5197).
+    let windows = std::env::temp_dir().join(format!(
+        "spiral-windows-{}-{}",
+        std::process::id(),
+        WINDOWS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let home = spiral_store::trace::spiral_home();
+    crate::headless::apply(&mut command, &home, Some(&windows));
     command
         .current_dir(job.dir)
         .stdin(Stdio::piped())
@@ -180,18 +296,24 @@ pub fn run(job: Job) -> Result<Said, String> {
             }
         });
     }
-    // The person's own key may look like nothing `redact` knows.
-    let struck = |text: &str| match job.key {
-        Some(key) if !key.is_empty() => redact(&text.replace(key, "[key]")),
-        _ => redact(text),
+    // The person's own keys may look like nothing `redact` knows.
+    let keys = mcp.env.iter().map(|(_, key)| key.as_str());
+    let keys: Vec<&str> = keys.chain(job.key).filter(|key| !key.is_empty()).collect();
+    let unkeyed = |text: &str| {
+        keys.iter()
+            .fold(text.to_string(), |text, key| text.replace(key, "[key]"))
     };
+    let struck = |text: &str| redact(&unkeyed(text));
     let end = Instant::now() + job.limit;
-    let mut said = Said::default();
+    let mut said = Said {
+        mcp: mcp.names.clone(),
+        ..Said::default()
+    };
+    if !said.mcp.is_empty() {
+        let _ = writeln!(job.log, "MCP servers given: {}", said.mcp.join(", "));
+    }
     let mut hear = |line: String| {
-        let line = match job.key {
-            Some(key) if !key.is_empty() => line.replace(key, "[key]"),
-            _ => line,
-        };
+        let line = unkeyed(&line);
         said.hear(job.agent.program, &line);
         let _ = writeln!(job.log, "{}", redact(&line));
     };
@@ -204,17 +326,18 @@ pub fn run(job: Job) -> Result<Said, String> {
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(LOOK),
         }
         if let Some(status) = child.0.try_wait().map_err(|error| error.to_string())? {
-            break status;
+            break Ok(status);
         }
         if (job.stop)() {
-            return Err("It was stopped.".into());
+            break Err("It was stopped.".into());
         }
         if Instant::now() >= end {
             let minutes = job.limit.as_secs() / 60;
-            return Err(format!("{title} was not done after {minutes} minutes."));
+            break Err(format!("{title} was not done after {minutes} minutes."));
         }
     };
     drop(child);
+    let refused = crate::headless::take(&windows);
     // What is still in the pipe. Only a command that left the group can hold
     // it open now, and nobody waits for that one.
     let last = Instant::now() + GRACE;
@@ -224,12 +347,24 @@ pub fn run(job: Job) -> Result<Said, String> {
             Err(_) => break,
         }
     }
+    for tried in refused {
+        let line = unkeyed(&tried.command);
+        let _ = writeln!(job.log, "blocked window ({}): {line}", tried.reason);
+    }
+    let status: std::process::ExitStatus = status?;
     if let Some(why) = &said.error {
         return Err(format!("{title}: {}", struck(why)));
     }
     if !status.success() {
         let errors = complaints.recv_timeout(LAST).unwrap_or_default();
-        let last = errors.lines().rev().find(|line| !line.trim().is_empty());
+        // A command of one's own often says what broke on stdout.
+        let stdout = match job.agent.program {
+            Program::Custom => said.text.as_str(),
+            _ => "",
+        };
+        let last = select(&errors)
+            .or_else(|| select(stdout))
+            .or_else(|| errors.lines().rev().find(|line| !line.trim().is_empty()));
         let last = last.map_or("It said nothing.".to_string(), struck);
         return Err(format!("{title} ended with an error. {last}"));
     }
@@ -297,6 +432,7 @@ mod tests {
             prompt,
             session: None,
             key: Some("sesame"),
+            mcp: None,
             limit: Duration::from_millis(limit),
             log,
             stop: &|| false,
@@ -316,6 +452,144 @@ mod tests {
             on(&failed, "", 20_000, &mut log).err().as_deref(),
             Some("Custom ended with an error. no [key]")
         );
+        Ok(())
+    }
+
+    /// What `give` adds to a command: its words, and the names it sets.
+    fn given(program: Program, may: May, key: Option<&str>) -> (Vec<String>, Vec<String>) {
+        let mut command = Command::new("agent");
+        let mut agent = Agent::of(program);
+        if program == Program::OpenCode {
+            agent.key_env = Some("OWN_AGENT_KEY".into());
+        }
+        give(
+            &mut command,
+            &agent,
+            may,
+            Path::new("/work"),
+            key,
+            None,
+            None,
+        );
+        let words = command.get_args().map(|word| word.to_string_lossy().into());
+        let names = command
+            .get_envs()
+            .map(|(name, _)| name.to_string_lossy().into());
+        (words.collect(), names.collect())
+    }
+
+    #[test]
+    fn a_key_keeps_the_repository_out() {
+        for may in [May::Write, May::Talk] {
+            let (words, names) = given(Program::Claude, may, Some("sesame"));
+            assert_eq!(words, ["--setting-sources", "user", "--add-dir", "/work"]);
+            assert_eq!(
+                names,
+                [
+                    "ANTHROPIC_API_KEY",
+                    "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"
+                ]
+            );
+            let (words, names) = given(Program::OpenCode, may, Some("sesame"));
+            assert!(words.is_empty());
+            assert_eq!(
+                names,
+                [
+                    "OPENCODE_CONFIG_PROJECT_DISABLE",
+                    "OPENCODE_DISABLE_PROJECT_CONFIG",
+                    "OWN_AGENT_KEY"
+                ]
+            );
+        }
+        // Servers alone do the same.
+        let mut command = Command::new("agent");
+        let servers = Delivery {
+            names: vec!["docs".into()],
+            args: vec!["--mcp-config".into()],
+            env: Vec::new(),
+        };
+        let claude = Agent::of(Program::Claude);
+        give(
+            &mut command,
+            &claude,
+            May::Write,
+            Path::new("/work"),
+            None,
+            Some(&servers),
+            None,
+        );
+        let words: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            words,
+            [
+                "--setting-sources",
+                "user",
+                "--add-dir",
+                "/work",
+                "--mcp-config"
+            ]
+        );
+        // No key, no change.
+        for program in [Program::Claude, Program::Codex, Program::OpenCode] {
+            assert_eq!(given(program, May::Write, None), Default::default());
+        }
+        // A reviewer is restricted already.
+        let (words, names) = given(Program::Claude, May::Read, Some("sesame"));
+        assert!(words.is_empty());
+        assert_eq!(names, ["ANTHROPIC_API_KEY"]);
+    }
+
+    #[test]
+    fn a_keyed_opencode_is_told_its_agents_files() -> std::io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let base = home.path().canonicalize()?;
+        let repo = base.join("repo");
+        let deep = repo.join("a/b");
+        std::fs::create_dir_all(&deep)?;
+        std::fs::create_dir(repo.join(".git"))?;
+        // Above the repository, and so none of its own.
+        std::fs::write(base.join("AGENTS.md"), "outside")?;
+        std::fs::write(repo.join("AGENTS.md"), "root")?;
+        std::os::unix::fs::symlink(base.join("AGENTS.md"), repo.join("a/AGENTS.md"))?;
+        std::fs::write(deep.join("AGENTS.md"), "deep")?;
+        let found = instructions(&deep);
+        let named = |path: &Path| path.join("AGENTS.md").display().to_string();
+        assert_eq!(found, [named(&repo), named(&deep)]);
+
+        // A link whose target OpenCode would expand.
+        std::fs::remove_file(deep.join("AGENTS.md"))?;
+        std::fs::write(deep.join("*"), "star")?;
+        std::os::unix::fs::symlink("*", deep.join("AGENTS.md"))?;
+        assert_eq!(instructions(&deep), [named(&repo)]);
+
+        let own = r#"{"model":"a/b","instructions":["mine.md"]}"#;
+        let config = instructed(Some(own), vec!["/r/AGENTS.md".into()]);
+        let config: Value = serde_json::from_str(&config.unwrap_or_default())?;
+        assert_eq!(config["model"], "a/b");
+        assert_eq!(
+            config["instructions"],
+            serde_json::json!(["mine.md", "/r/AGENTS.md"])
+        );
+        assert_eq!(instructed(Some("// mine"), vec!["x".into()]), None);
+        assert_eq!(instructed(Some(own), Vec::new()), None);
+
+        let mut command = Command::new("agent");
+        let mut agent = Agent::of(Program::OpenCode);
+        agent.key_env = Some("OWN_AGENT_KEY".into());
+        give(
+            &mut command,
+            &agent,
+            May::Write,
+            &repo,
+            Some("sesame"),
+            None,
+            None,
+        );
+        let set = command
+            .get_envs()
+            .find(|(name, _)| *name == OPENCODE_CONFIG)
+            .and_then(|(_, value)| value?.to_str());
+        assert_eq!(set, instructed(None, vec![named(&repo)]).as_deref());
         Ok(())
     }
 
@@ -360,6 +634,7 @@ mod tests {
             prompt: "",
             session: None,
             key: None,
+            mcp: None,
             limit: Duration::from_secs(5),
             log: &mut log,
             stop: &|| false,

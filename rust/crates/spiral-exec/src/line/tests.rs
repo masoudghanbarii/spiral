@@ -71,6 +71,10 @@ struct Services {
     conflicted: AtomicBool,
     /// No check ever starts.
     unchecked: AtomicBool,
+    /// `slow` runs on the first look and is not listed after it.
+    vanishes: AtomicBool,
+    /// Checks fail: two workflow runs and a status of another program.
+    red: Mutex<Red>,
 }
 
 impl Services {
@@ -140,10 +144,44 @@ impl Services {
                 )
             }
             ("GET", path) if path.contains("/reviews") => (200, json!([])),
+            ("POST", path) if path.ends_with("/rerun-failed-jobs") => {
+                let workflow = path.rsplit('/').nth(1).and_then(|one| one.parse().ok());
+                let mut red = self.red.lock().unwrap_or_else(PoisonError::into_inner);
+                let workflow = workflow.unwrap_or_default();
+                red.asked.push(workflow);
+                match red.refuses == Some(workflow) {
+                    true => (403, json!({ "message": "too old to rerun" })),
+                    false => (201, json!({})),
+                }
+            }
+            ("GET", path)
+                if path.contains("/check-runs") && self.red.lock().is_ok_and(|red| red.on) =>
+            {
+                let mut red = self.red.lock().unwrap_or_else(PoisonError::into_inner);
+                (200, red.runs())
+            }
+            ("GET", path)
+                if path.contains("/status") && self.red.lock().is_ok_and(|red| red.status) =>
+            {
+                let one = json!({ "context": "guard", "state": "error" });
+                (200, json!({ "statuses": [one] }))
+            }
             ("GET", path)
                 if path.contains("/check-runs") && self.unchecked.load(Ordering::Relaxed) =>
             {
                 (200, json!({ "check_runs": [] }))
+            }
+            ("GET", path)
+                if path.contains("/check-runs") && self.vanishes.load(Ordering::Relaxed) =>
+            {
+                let first = self.looks.fetch_add(1, Ordering::Relaxed) == 0;
+                let mut runs = vec![
+                    json!({ "name": "tests", "status": "completed", "conclusion": "success" }),
+                ];
+                if first {
+                    runs.push(json!({ "name": "slow", "status": "in_progress" }));
+                }
+                (200, json!({ "check_runs": runs }))
             }
             ("GET", path) if path.contains("/check-runs") => {
                 let done = self.looks.fetch_add(1, Ordering::Relaxed) > 1;
@@ -245,6 +283,45 @@ impl Http for Services {
 
 /// A desk with real git, agents that are shell scripts, and services that
 /// live in memory.
+#[derive(Default)]
+struct Red {
+    on: bool,
+    /// The workflow runs asked for again.
+    asked: Vec<u64>,
+    /// This one is refused.
+    refuses: Option<u64>,
+    /// A status that no rerun reaches fails too.
+    status: bool,
+    /// Looks at the list that still show the first attempt after a rerun.
+    stale: usize,
+    /// The new attempt no longer lists `lint`.
+    gone: bool,
+}
+
+impl Red {
+    fn runs(&mut self) -> Value {
+        let again = !self.asked.is_empty() && self.stale == 0;
+        self.stale = self
+            .stale
+            .saturating_sub(usize::from(!self.asked.is_empty()));
+        let run = |name: &str, id: u64, workflow: u64, how: &str| {
+            let url = format!("https://github.com/o/r/actions/runs/{workflow}/job/{id}");
+            let (id, how) = if again {
+                (id + 10, "success")
+            } else {
+                (id, how)
+            };
+            json!({ "id": id, "name": name, "status": "completed", "conclusion": how,
+                "app": { "slug": "github-actions" }, "details_url": url })
+        };
+        let mut runs = vec![run("tests", 1, 7, "failure")];
+        if !(again && self.gone) {
+            runs.push(run("lint", 2, 8, "startup_failure"));
+        }
+        json!({ "check_runs": runs })
+    }
+}
+
 struct Shop {
     at: tempfile::TempDir,
     project: PathBuf,
@@ -1398,7 +1475,7 @@ fn only_so_many_worktrees_are_made_at_once() -> Try {
         Ok(dir)
     };
     let make = |folder: &Path, id: &str, stop: &dyn Fn() -> bool| {
-        Tree::of(&making, folder, &project, ("line", id), stop, &|_| {})
+        Tree::of(&making, folder, &project, ("line", id), "", stop, &|_| {})
     };
     let waits = |made: Result<Tree, Trouble>, word: &str| match made {
         Err(Trouble::Blocked(why)) => {
@@ -1526,7 +1603,7 @@ fn made(at: &Path, project: &Path) -> (Result<String, String>, Vec<String>) {
         .and_then(|()| {
             let making = tree::Making::default();
             let name = ("line", "one");
-            tree::Tree::of(&making, &folder, project, name, &|| false, &lost)
+            tree::Tree::of(&making, &folder, project, name, "", &|| false, &lost)
                 .map(|tree| tree.base)
                 .map_err(|trouble| format!("{trouble:?}"))
         });
@@ -1731,6 +1808,135 @@ fn a_look_that_was_not_allowed_is_said() -> Try {
     Ok(())
 }
 
+const CHECKED: &str =
+    "steps:\n  - {id: build, block: agent.coding}\n  - {id: ci, block: gate.ci}\n";
+
+/// A shop whose checks fail, and that may or may not start workflows again.
+fn red_shop(rerun: bool, red: Red) -> Result<Shop, String> {
+    let shop = shop()?;
+    shop.connect("github", &["github-code", "github-pr", "github-checks"])?;
+    if rerun {
+        shop.connect("github-actions", &["github-actions"])?;
+    }
+    *shop.services.red.lock().map_err(|e| e.to_string())? = Red { on: true, ..red };
+    Ok(shop)
+}
+
+fn asked_again(shop: &Shop) -> Result<Vec<u64>, String> {
+    Ok(shop
+        .services
+        .red
+        .lock()
+        .map_err(|e| e.to_string())?
+        .asked
+        .clone())
+}
+
+/// Issue #5012: each failed workflow is asked for once, the old answer of
+/// the list is waited out, and the gate goes on.
+#[test]
+fn failed_checks_are_run_again_once() -> Try {
+    let shop = red_shop(
+        true,
+        Red {
+            stale: 2,
+            ..Red::default()
+        },
+    )?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_eq!(how, How::Done, "{why}");
+    assert_eq!(asked_again(&shop)?, [7, 8]);
+    Ok(())
+}
+
+#[test]
+fn without_the_grant_nothing_is_run_again() -> Try {
+    let shop = red_shop(false, Red::default())?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert!(why.contains("These checks failed: tests, lint."), "{why}");
+    assert_eq!(asked_again(&shop)?, Vec::<u64>::new());
+    Ok(())
+}
+
+/// One refusal leaves the other workflow to be asked for.
+#[test]
+fn a_refused_rerun_is_said() -> Try {
+    let red = Red {
+        refuses: Some(7),
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert_eq!(asked_again(&shop)?, [7, 8]);
+    assert!(why.contains("check `tests` was not rerun:"), "{why}");
+    assert!(why.contains("too old to rerun"), "{why}");
+    assert!(!why.contains("`lint` was not rerun"), "{why}");
+    Ok(())
+}
+
+#[test]
+fn a_foreign_failure_leaves_nothing_to_rerun() -> Try {
+    let red = Red {
+        status: true,
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert_eq!(asked_again(&shop)?, Vec::<u64>::new());
+    assert!(why.contains("not a GitHub Actions job: guard."), "{why}");
+    Ok(())
+}
+
+/// A check that was asked for and never comes back has not passed, however
+/// green the rest is.
+#[test]
+fn a_rerun_check_that_disappears_stays_red() -> Try {
+    let red = Red {
+        gone: true,
+        ..Red::default()
+    };
+    let shop = red_shop(true, red)?;
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_ne!(how, How::Done);
+    assert!(why.contains("These checks failed: lint."), "{why}");
+    Ok(())
+}
+
+/// Issue #5262: a running check that leaves the list has not passed.
+#[test]
+fn a_running_check_that_vanishes_is_no_green() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    shop.services.vanishes.store(true, Ordering::Relaxed);
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_eq!(how, How::Failed, "{why}");
+    assert!(
+        why.contains("left the list before they ended: slow."),
+        "{why}"
+    );
+    Ok(())
+}
+
+/// Issue #5262: a read of the checks that keeps failing for a moment does
+/// not end the gate.
+#[test]
+fn a_failed_read_of_the_checks_is_tried_again() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    let lost = "GET /repos/o/r/commits";
+    shop.services
+        .lost
+        .lock()
+        .map_err(|e| e.to_string())?
+        .extend([lost; 4]);
+    let (_, how, why) = shop.end(CHECKED)?;
+    assert_eq!(how, How::Done, "{why}");
+    Ok(())
+}
+
 /// What a merge of the newest base brought in is not the run's change.
 #[test]
 fn a_merged_base_is_not_the_runs_change() -> Try {
@@ -1744,6 +1950,7 @@ fn a_merged_base_is_not_the_runs_change() -> Try {
         &folder,
         &project,
         ("line", "one"),
+        "",
         &|| false,
         &|_| {},
     );
@@ -1763,5 +1970,91 @@ fn a_merged_base_is_not_the_runs_change() -> Try {
     assert_eq!(tree.files()?, ["mine.txt"]);
     assert!(!tree.diff()?.contains("theirs"));
     assert!(!tree.subjects()?.contains(&"theirs".to_string()));
+    Ok(())
+}
+
+/// A second server with a copy of the project, one commit ahead on `main`.
+fn second_remote(at: &Path, project: &Path, name: &str) -> Result<String, String> {
+    let other = at.join(format!("{name} with space.git"));
+    let path = other.display().to_string();
+    let from = at.join("origin.git").display().to_string();
+    git(at, &["clone", "-q", "--bare", &from, &path])?;
+    let who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.test"];
+    let make = ["commit-tree", "main^{tree}", "-p", "main", "-m", "theirs"];
+    let commit = git(&other, &[&who[..], &make[..]].concat())?;
+    git(&other, &["update-ref", "refs/heads/main", &commit])?;
+    git(project, &["remote", "add", name, &path])?;
+    git(project, &["fetch", "-q", name])?;
+    Ok(commit)
+}
+
+#[test]
+fn the_named_remote_is_the_base_and_origin_is_not() -> Try {
+    let at = tempfile::tempdir().map_err(words)?;
+    let dir = project(at.path())?;
+    let ours = git(&dir, &["rev-parse", "HEAD"])?;
+    let theirs = second_remote(at.path(), &dir, "upstream")?;
+    // Unnamed, `origin` it is, though another remote is ahead.
+    assert_eq!(tree::remote(&dir)?.as_deref(), Some("origin"));
+    assert_eq!(made(at.path(), &dir).0?, ours);
+
+    git(&dir, &["config", "spiral.remote", "upstream"])?;
+    assert_eq!(tree::remote(&dir)?.as_deref(), Some("upstream"));
+    let next = at.path().join("next");
+    std::fs::create_dir_all(&next).map_err(words)?;
+    git(&dir, &["branch", "-q", "-D", "spiral/line-one"]).ok();
+    let making = tree::Making::default();
+    let name = ("line", "two");
+    let made = tree::Tree::of(&making, &next, &dir, name, "", &|| false, &|_| {});
+    assert_eq!(made.map_err(|why| format!("{why:?}"))?.base, theirs);
+    Ok(())
+}
+
+#[test]
+fn the_only_remote_is_used_and_two_are_never_chosen_between() -> Try {
+    let at = tempfile::tempdir().map_err(words)?;
+    let dir = project(at.path())?;
+    git(&dir, &["remote", "remove", "origin"])?;
+    assert_eq!(tree::remote(&dir)?, None);
+
+    git(&dir, &["config", "remote...url", "."])?;
+    assert_eq!(tree::remote(&dir)?, None);
+    git(&dir, &["config", "spiral.remote", "."])?;
+    assert!(tree::remote(&dir).is_err(), "`.` is never chosen");
+    git(&dir, &["config", "--unset", "spiral.remote"])?;
+
+    // One server under any name is the one meant.
+    let theirs = second_remote(at.path(), &dir, "upstream")?;
+    assert_eq!(tree::remote(&dir)?.as_deref(), Some("upstream"));
+    let one = at.path().join("one");
+    std::fs::create_dir_all(&one).map_err(words)?;
+    assert_eq!(made(&one, &dir).0?, theirs);
+
+    second_remote(at.path(), &dir, "fork")?;
+    let why = tree::remote(&dir).err().ok_or("a remote was guessed")?;
+    assert!(why.contains("spiral.remote"), "{why}");
+    let (made, _) = made(at.path(), &dir);
+    assert!(made.err().is_some_and(|why| why.contains("spiral.remote")));
+    assert_eq!(git(&dir, &["worktree", "list"])?.lines().count(), 2);
+    assert_eq!(tree::home(&dir, at.path()), Default::default());
+    Ok(())
+}
+
+#[test]
+fn a_run_records_the_remote_it_began_with() -> Try {
+    let shop = shop()?;
+    git(&shop.project, &["remote", "rename", "origin", "mirror"])?;
+    git(&shop.project, &["config", "spiral.remote", "mirror"])?;
+    let id = shop.begin("version: 1\nname: x\ntrigger: {type: prompt}\nsteps:\n  - {id: tell, block: notify.slack, channel: \"#a\", message: hi}\n")?;
+    let about = shop.runner.runs().about(&id).map_err(words)?;
+    assert_eq!(
+        (about.remote.as_str(), about.repo.as_str()),
+        ("mirror", "o/r")
+    );
+    let store = TraceStore::open(shop.at.path().join("home")).map_err(words)?;
+    let told = store.fleet_spans();
+    assert!(told
+        .iter()
+        .any(|span| span.attrs.get("remote") == Some(&json!("mirror"))));
     Ok(())
 }

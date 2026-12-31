@@ -1957,6 +1957,66 @@ fn test_retry_endpoint_carries_the_follow_up_steering() {
     let _ = std::fs::remove_dir_all(&home2);
 }
 
+/// The runner records a run's finish on the fleet file, without an
+/// item. A failed item whose runs finished there is retryable, not
+/// "in flight" - for every run, not only the newest.
+#[test]
+fn test_retry_reads_the_run_finishes_on_the_fleet_file() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tmp_path("retry-fleet-finish");
+    let item = "masoudghanbarii/spiral#115";
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    {
+        let store = TraceStore::open(&home)?;
+        for (run, ts, kind, attrs) in [
+            (
+                51,
+                "2026-12-10T21:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            (
+                52,
+                "2026-12-11T21:00:00Z",
+                "run_started",
+                serde_json::json!({}),
+            ),
+            (
+                52,
+                "2026-12-11T21:10:00Z",
+                "action_failed",
+                serde_json::json!({"status": "failed"}),
+            ),
+        ] {
+            store.append(&work_span(item, Some(run), ts, kind, attrs))?;
+        }
+        for (run, ts) in [(51, "2026-12-10T21:20:00Z"), (52, "2026-12-11T21:20:00Z")] {
+            let mut finish = work_span(
+                item,
+                Some(run),
+                ts,
+                "run_finished",
+                serde_json::json!({"status": "failed"}),
+            );
+            finish.item = None;
+            store.append(&finish)?;
+        }
+    }
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).map_err(|e| format!("{e:?}"))?;
+    let port = httpd.listener.local_addr()?.port();
+    std::thread::spawn(move || httpd.serve_forever());
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body)?;
+    assert_eq!(payload["items"][0]["retry"]["allowed"], true, "{payload}");
+    let (status, body, _) = post(port, RETRY_PATH, b"");
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let payload: Value = serde_json::from_slice(&body)?;
+    assert_eq!(payload["of_run"], 52);
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
 /// The in-flight guard answers steering too (issue #174's pitfall): a
 /// follow-up against a work item whose run is in the building state is
 /// rejected 409 `attempt_in_flight` - and nothing is appended.
@@ -4018,6 +4078,26 @@ fn test_pipelines_crud_round_trips() {
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["deleted"], serde_json::json!(true));
+    // The removal left its audit record on the fleet trail (issue #5092),
+    // and the refused deletes below leave none.
+    let audits = || {
+        walk_lines(&std::path::Path::new(&home).join("traces"))
+            .into_iter()
+            .filter(|line| line.contains("\"kind\":\"destructive_action\""))
+            .collect::<Vec<_>>()
+    };
+    let recorded = audits();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    for part in [
+        "\"action\":\"pipeline_delete\"",
+        "\"target\":\"release\"",
+        "\"caller\":\"api_request\"",
+        "\"remaining\":0",
+        "\"reason\":",
+        "\"correlation_id\":",
+    ] {
+        assert!(recorded[0].contains(part), "{part}: {}", recorded[0]);
+    }
     let (status, body, _) = get(port, "/api/pipelines/release");
     assert_eq!(status, 404);
     let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -4029,7 +4109,22 @@ fn test_pipelines_crud_round_trips() {
     assert_eq!(status, 400);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    assert_eq!(audits().len(), 1);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Every line of every file under `dir`.
+fn walk_lines(dir: &std::path::Path) -> Vec<String> {
+    let mut lines = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            lines.extend(walk_lines(&path));
+        } else if let Ok(text) = std::fs::read_to_string(&path) {
+            lines.extend(text.lines().map(str::to_string));
+        }
+    }
+    lines
 }
 
 /// The store never holds an invalid definition (issue #206): a
@@ -6527,6 +6622,11 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
     for (ts, kind, attrs) in [
         ("2026-12-16T09:00:00Z", "run_started", serde_json::json!({})),
         (
+            "2026-12-16T09:05:00Z",
+            "action_failed",
+            serde_json::json!({"status": "failed", "reason": "error: hook words"}),
+        ),
+        (
             "2026-12-16T09:10:00Z",
             "run_finished",
             serde_json::json!({"status": "failed", "last_reply": "agent words"}),
@@ -6549,7 +6649,10 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
         let mut text = String::new();
         stream.read_to_string(&mut text)?;
         assert!(text.contains("\"reason_class\""), "{text}");
-        Ok(text.contains("agent words"))
+        // The cause of the failure (issue #4988) goes with them.
+        let words = text.contains("agent words");
+        assert_eq!(text.contains("error: hook words"), words, "{text}");
+        Ok(words)
     };
     assert!(reply("")?);
     assert!(!reply("X-Spiral-Scopes: read:scorecards\r\n")?);
@@ -6559,5 +6662,43 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
     assert!(reply(&format!(
         "X-Spiral-Scopes: read:scorecards,read:runs\r\nX-Spiral-Resources: scorecards,{item}\r\n"
     ))?);
+    Ok(())
+}
+
+/// The blocked filter (issue #5188): a supervisor reads exactly the
+/// operationally stopped items, each with its reason, last span time and
+/// whether a retry is open to it.
+#[test]
+fn test_blocked_items_are_listed_with_their_reason() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tmp_path("blocked-filter");
+    let store = TraceStore::open(&home)?;
+    for (item, attrs) in [
+        (
+            "masoudghanbarii/spiral#1",
+            serde_json::json!({"status": "failed", "blocked": "provider_refusal"}),
+        ),
+        (
+            "masoudghanbarii/spiral#2",
+            serde_json::json!({"status": "failed"}),
+        ),
+    ] {
+        for (ts, kind, attrs) in [
+            ("2026-12-16T09:00:00Z", "run_started", serde_json::json!({})),
+            ("2026-12-16T09:10:00Z", "run_finished", attrs),
+        ] {
+            store.append(&work_span(item, Some(1), ts, kind, attrs))?;
+        }
+    }
+    let port = pipelines_dashboard(home.clone());
+    let (status, body, _) = get(port, "/api/workitems?status=blocked");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body)?;
+    let rows = payload["items"].as_array().ok_or("no items")?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["item"], "masoudghanbarii/spiral#1");
+    assert_eq!(rows[0]["blocked_reason"], "provider_refusal");
+    assert_eq!(rows[0]["last_ts"], "2026-12-16T09:10:00Z");
+    assert_eq!(rows[0]["retry"]["allowed"], true);
+    let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }

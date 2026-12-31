@@ -176,7 +176,9 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Partial
         | ItemState::AwaitingInput
         | ItemState::Resuming
-        | ItemState::Continued => StateGroup::Waiting,
+        | ItemState::Continued
+        // An operational stop (issue #5188) waits on the outside world.
+        | ItemState::Blocked => StateGroup::Waiting,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -1159,6 +1161,11 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         .reason_class
         .map(|class| format!(" · reason {}", class.as_str().replace('_', " ")))
         .unwrap_or_default();
+    let cause = card
+        .failure_cause
+        .as_deref()
+        .map(|words| format!("\ncause: {words}"))
+        .unwrap_or_default();
     let reply = card
         .last_reply
         .as_deref()
@@ -1194,7 +1201,7 @@ pub fn scorecard_line(card: &Scorecard) -> String {
         });
     }
     format!(
-        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}{reason}{reply}",
+        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}{reason}{cause}{reply}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
         plural::count_phrase(card.ci_runs, "CI run", "CI runs"),
@@ -2205,7 +2212,7 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
                 },
             ],
         },
-        Some(ItemState::Failed) => HintSet {
+        Some(ItemState::Failed | ItemState::Blocked) => HintSet {
             hints: vec![
                 KeyHint {
                     key: "Enter",
@@ -6255,7 +6262,8 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::Partial
         | ItemState::AwaitingInput
         | ItemState::Resuming
-        | ItemState::Continued => "○",
+        | ItemState::Continued
+        | ItemState::Blocked => "○",
         // An archived item (issue #189) is shelved, not failing: the
         // settled glyph, the same one the done states paint.
         ItemState::Archived => "✓",
@@ -6485,7 +6493,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 20] = [
+    const ALL_STATES: [ItemState; 21] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
@@ -6506,6 +6514,7 @@ mod tests {
         ItemState::Stopped,
         ItemState::Resuming,
         ItemState::Continued,
+        ItemState::Blocked,
     ];
 
     /// The timestamp the tests that do not care about order carry.
@@ -6707,6 +6716,7 @@ mod tests {
                             // for the runner.
                             | ItemState::Resuming
                             | ItemState::Continued
+                            | ItemState::Blocked
                     ),
                     "○ is only for waiting states, saw {state:?}"
                 ),
@@ -9657,12 +9667,14 @@ mod tests {
     fn fv_card(item: &str, factory: &str, finished_ts: &str, shipped: bool) -> Scorecard {
         Scorecard {
             last_reply: None,
+            failure_cause: None,
             reason_class: None,
             item: Some(item.parse().expect("a valid item ref")),
             run: 1,
             factory: factory.to_string(),
             model: None,
             agent: None,
+            work_type: None,
             turn: None,
             fallbacks: 0,
             ci_runs: 0,

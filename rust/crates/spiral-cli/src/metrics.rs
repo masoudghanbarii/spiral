@@ -21,7 +21,7 @@
 use serde_json::{Map, Value};
 use spiral_core::cost::{aggregate_by_model, UsageEntry};
 use spiral_core::metrics::{
-    by_factory, by_source, factory_entry, fleet_metrics, last_n_items, source_entry,
+    by_factory, by_source, by_work_type, factory_entry, fleet_metrics, last_n_items, source_entry,
 };
 use spiral_core::scorecard::scorecards;
 use spiral_core::scorecard::Scorecard;
@@ -121,6 +121,10 @@ pub fn metrics_payload(
         .map(|(source, metrics)| source_entry(source, metrics))
         .collect();
     metrics.insert("by_source".into(), Value::Array(entries));
+    let grouped = by_work_type(&window);
+    if !grouped.is_empty() {
+        metrics.insert("by_work_type".into(), Value::Array(grouped));
+    }
 
     // Per-source pricing awareness (issue #356): aggregate usage by
     // model name, preserving unpriced flags through grouping. This

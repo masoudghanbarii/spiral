@@ -215,6 +215,7 @@ fn test_factory() -> Factory {
         },
         models: Models {
             paused: Vec::new(),
+            verify: Vec::new(),
             chain: vec![],
             efforts: Default::default(),
             effort: None,

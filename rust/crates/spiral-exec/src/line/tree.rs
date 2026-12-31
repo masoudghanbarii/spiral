@@ -22,13 +22,52 @@ const FAR: Duration = Duration::from_secs(300);
 /// How long what git started may hold its pipes after git's own end.
 pub const LEFT: Duration = Duration::from_secs(1);
 
+/// The git setting that names the remote a project's lines work with.
+const CHOSEN: &str = "spiral.remote";
+
+/// The remote a run fetches from and whose address it pushes to (issue
+/// #4989): the one `spiral.remote` names, else `origin`, else the only one
+/// there is. `None` where the project has no remote. It never chooses between
+/// two.
+pub fn remote(project: &Path) -> Result<Option<String>, String> {
+    let listed = git(project, &["remote"]).unwrap_or_default();
+    // `.` means this repository itself, not a server.
+    let usable: Vec<&str> = listed
+        .lines()
+        .filter(|name| *name != "." && !name.starts_with('-'))
+        .filter(|name| git(project, &["remote", "get-url", name]).is_ok_and(|url| url != "."))
+        .collect();
+    let chosen = git(project, &["config", "--get", CHOSEN]).unwrap_or_default();
+    let wanted = match chosen.as_str() {
+        "" => "origin",
+        chosen => chosen,
+    };
+    if usable.contains(&wanted) {
+        return Ok(Some(wanted.to_string()));
+    }
+    if chosen.is_empty() {
+        if let [only] = usable[..] {
+            return Ok(Some(only.to_string()));
+        }
+        if listed.lines().all(|name| name == ".") {
+            return Ok(None);
+        }
+    }
+    Err(format!(
+        "The project has no usable remote `{wanted}`. Name one with `git config {CHOSEN} <name>`."
+    ))
+}
+
 /// The word for a project's code home and its name there. Both are empty
 /// where the project has none.
 pub fn home(project: &Path, spiral: &Path) -> (String, String) {
+    let Ok(Some(name)) = remote(project) else {
+        return Default::default();
+    };
     // As it is written; else as the person's own short names for hosts read.
-    let written = git(project, &["config", "--get", "remote.origin.url"]);
+    let written = git(project, &["config", "--get", &format!("remote.{name}.url")]);
     let read = |url: Result<String, String>| url.ok().and_then(|url| work::remote(&url));
-    let full = || read(git(project, &["remote", "get-url", "origin"]));
+    let full = || read(git(project, &["remote", "get-url", &name]));
     let known = |found: &(String, String)| found.0.contains('.');
     let Some((host, repo)) = read(written).filter(known).or_else(full) else {
         return Default::default();
@@ -285,13 +324,14 @@ impl Tree {
         folder: &Path,
         project: &Path,
         (line, id): (&str, &str),
+        remote: &str,
         stop: &dyn Fn() -> bool,
         lost: &dyn Fn(&str),
     ) -> Result<Tree, Trouble> {
         let short: String = id.chars().take(8).collect();
         let branch = format!("spiral/{line}-{short}");
         Tree::named(making, folder, project, "tree", branch, &|| {
-            start(project, stop, lost)
+            start(project, remote, stop, lost)
         })
     }
 
@@ -611,8 +651,13 @@ fn dropped(said: &str) -> bool {
 /// Fetch, and once more when the connection was dropped. `lost` hears what
 /// the failures said, but not a second drop: that one is the `Err`. After
 /// any other failure, first or second, the last known state must do.
-fn fetch(project: &Path, stop: &dyn Fn() -> bool, lost: &dyn Fn(&str)) -> Result<(), String> {
-    let once = || git_heard(project, &["fetch", "-q", "origin"], &[], FAR, stop);
+fn fetch(
+    project: &Path,
+    remote: &str,
+    stop: &dyn Fn() -> bool,
+    lost: &dyn Fn(&str),
+) -> Result<(), String> {
+    let once = || git_heard(project, &["fetch", "-q", remote], &[], FAR, stop);
     let Err((_, said)) = once() else {
         return Ok(());
     };
@@ -643,35 +688,39 @@ fn fetch(project: &Path, stop: &dyn Fn() -> bool, lost: &dyn Fn(&str)) -> Result
 /// git finds them. Without a remote it is where the project stands.
 fn start(
     project: &Path,
+    pinned: &str,
     stop: &dyn Fn() -> bool,
     lost: &dyn Fn(&str),
 ) -> Result<(String, String), String> {
     let here = |name: &str| git(project, &["rev-parse", "--verify", "-q", name]);
-    if git(project, &["remote", "get-url", "origin"]).is_err() {
+    // The run keeps the remote it was begun with.
+    let name = match pinned {
+        "" => remote(project)?,
+        pinned => Some(pinned.to_string()),
+    };
+    let Some(name) = name else {
         let branch = git(project, &["symbolic-ref", "--short", "HEAD"])
             .map_err(|_| "The project stands on no branch.".to_string())?;
         let commit = here("HEAD").map_err(|_| "The project has no commit yet.".to_string())?;
         return Ok((branch, commit));
-    }
+    };
     // Offline, the last known state must do. After two drops it must not.
-    let fetched = fetch(project, stop, lost);
+    let fetched = fetch(project, &name, stop, lost);
     if stop() {
         return Err("It was stopped.".into());
     }
     fetched?;
-    let named = git(
-        project,
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-    );
+    let head = format!("refs/remotes/{name}/HEAD");
+    let named = git(project, &["symbolic-ref", "--short", &head]);
     let named = named
         .ok()
-        .and_then(|name| Some(name.strip_prefix("origin/")?.to_string()));
+        .and_then(|head| Some(head.strip_prefix(&format!("{name}/"))?.to_string()));
     let mut names = named
         .into_iter()
         .chain(["main".to_string(), "master".to_string()]);
-    let found = names.find_map(|name| {
-        let commit = here(&format!("refs/remotes/origin/{name}")).ok()?;
-        Some((name, commit))
+    let found = names.find_map(|branch| {
+        let commit = here(&format!("refs/remotes/{name}/{branch}")).ok()?;
+        Some((branch, commit))
     });
     found.ok_or_else(|| "The project's main branch was not found.".into())
 }

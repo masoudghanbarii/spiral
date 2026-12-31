@@ -269,6 +269,10 @@ pub struct AgentSettings {
     /// carries). Absent leaves the run level-free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    /// The oldest agent CLI the runs accept (issue #5060), as
+    /// `major.minor.patch`. Absent means any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_cli_version: Option<String>,
     /// The context runs execute in (issue #185). Absent is
     /// [`RunContext::Worktree`] - the pre-#185 posture, the runner's
     /// own worktree.
@@ -308,6 +312,7 @@ impl AgentSettings {
         self.timeout.is_none()
             && self.additional_instructions.is_none()
             && self.thinking_level.is_none()
+            && self.min_cli_version.is_none()
             && self.run_context.is_none()
             && self.skip_setup_commands.is_none()
             && self.skip_repository_checkout.is_none()
@@ -333,6 +338,10 @@ impl AgentSettings {
                 .thinking_level
                 .clone()
                 .or_else(|| base.thinking_level.clone()),
+            min_cli_version: over
+                .min_cli_version
+                .clone()
+                .or_else(|| base.min_cli_version.clone()),
             run_context: over.run_context.or(base.run_context),
             skip_setup_commands: over.skip_setup_commands.or(base.skip_setup_commands),
             skip_repository_checkout: over
@@ -638,6 +647,11 @@ pub struct Models {
     /// (issue #5115). Each must name a `models.chain` entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paused: Vec<String>,
+    /// The models the verifier (the independent review of a pull
+    /// request) runs on, tried in order (issue #4971). Independent of
+    /// `chain`; absent, the verifier keeps the chain's first two.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub efforts: BTreeMap<String, String>,
     /// The pipeline-level default reasoning effort (issue #213): the
@@ -679,6 +693,13 @@ pub struct Models {
 }
 
 impl Models {
+    /// The pinned verifier models without the paused ones; `None` when
+    /// the table pins none.
+    pub fn pinned_verifiers(&self) -> Option<Vec<String>> {
+        (!self.verify.is_empty())
+            .then(|| crate::model_fallback::active_chain(&self.verify, &self.paused))
+    }
+
     /// The resolved reasoning effort of one agent step, the chain entry
     /// the step dispatches as (issue #213): the step-level override
     /// (`efforts[entry]`) wins, the pipeline default (`effort`) fills
@@ -705,6 +726,38 @@ impl Models {
             .map(String::as_str)
             .or(self.advisor.as_deref())
     }
+}
+
+/// The `models.verify` entries (issue #4971): each a `models.chain`
+/// entry, or a `provider/model` ref of a provider the workspace already
+/// names (in the chain or in `[[providers]]`).
+fn verifier_model_errors(factory: &Factory) -> Vec<String> {
+    let models = &factory.models;
+    let provider = |text| crate::capabilities::parse_model_ref(text).map(|(provider, _)| provider);
+    let mut providers: Vec<&str> = models.chain.iter().filter_map(|m| provider(m)).collect();
+    providers.extend(factory.providers.iter().map(|p| p.name.as_str()));
+    let mut errors: Vec<String> = models
+        .verify
+        .iter()
+        .filter(|entry| {
+            !models.chain.contains(entry)
+                && !provider(entry).is_some_and(|p| providers.contains(&p))
+        })
+        .map(|entry| {
+            format!(
+                "factory.toml: models.verify entry {entry:?} is not permitted here - name a \
+                 models.chain entry or a provider/model of a provider the chain or \
+                 [[providers]] declares"
+            )
+        })
+        .collect();
+    if models
+        .pinned_verifiers()
+        .is_some_and(|left| left.is_empty())
+    {
+        errors.push("factory.toml: every models.verify entry is paused".into());
+    }
+    errors
 }
 
 /// The `[outbox]` table of `factory.toml` (issue #1594): how an owner
@@ -1560,6 +1613,13 @@ pub struct MergePolicy {
     /// through).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_capability_modes: Vec<String>,
+    /// The preferred merge method (issue #5027). Absent is the squash
+    /// merge, with no branch rules read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<crate::merge_method::MergeMethod>,
+    /// What to send, in order, when the target branch forbids `method`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<crate::merge_method::MergeMethod>,
 }
 
 impl Default for MergePolicy {
@@ -1568,6 +1628,8 @@ impl Default for MergePolicy {
             enabled: false,
             require_pinned_commit: true,
             allowed_capability_modes: Vec::new(),
+            method: None,
+            fallback: Vec::new(),
         }
     }
 }
@@ -1938,6 +2000,14 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
             errors.push(format!(
                 "factory.toml: {prefix}.timeout is 0s - declare a timeout greater than 0 \
                  or drop the field"
+            ));
+        }
+    }
+    if let Some(version) = agent.min_cli_version.as_deref() {
+        if crate::cli_version::version_in(version).as_deref() != Some(version) {
+            errors.push(format!(
+                "factory.toml: {prefix}.min_cli_version is {version:?} - write it as \
+                 major.minor.patch"
             ));
         }
     }
@@ -2436,12 +2506,14 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // carries (`minimal`/`low`/`medium`/`high`, case-insensitive). A
     // chain without efforts stands: level-free is every run's stance.
     for model in &factory.models.paused {
-        if !factory.models.chain.contains(model) {
+        if !factory.models.chain.contains(model) && !factory.models.verify.contains(model) {
             errors.push(format!(
-                "factory.toml: models.paused entry {model:?} is not a models.chain entry"
+                "factory.toml: models.paused entry {model:?} is not a models.chain or \
+                 models.verify entry"
             ));
         }
     }
+    errors.extend(verifier_model_errors(factory));
     for (model, effort) in &factory.models.efforts {
         if !factory.models.chain.contains(model) {
             errors.push(format!(
@@ -3065,6 +3137,9 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // reviewer covered - and must name the capability modes it rides;
     // the names themselves come from the capability vocabulary, never
     // free text.
+    if factory.merge_policy.method.is_none() && !factory.merge_policy.fallback.is_empty() {
+        errors.push("factory.toml: merge_policy.fallback needs merge_policy.method".into());
+    }
     if factory.merge_policy.enabled {
         if !factory.merge_policy.require_pinned_commit {
             errors.push(

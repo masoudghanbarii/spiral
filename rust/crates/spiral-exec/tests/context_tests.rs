@@ -134,6 +134,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         backend: None,
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
         credit_ledger_home: None,
         usage_windows: Vec::new(),
     }
@@ -275,6 +276,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(
         item_kinds(&store),
         [
+            "criteria_frozen",
             "run_started",
             "credential_resolved",
             "context_assembled",
@@ -373,6 +375,7 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     assert_eq!(
         item_kinds(&store),
         [
+            "criteria_frozen",
             "run_started",
             "credential_resolved",
             "context_assembled",
@@ -538,4 +541,42 @@ fn the_run_log_names_the_envelope_file() {
         .clone()
         .expect("the file rode");
     assert_eq!(rode, expected.to_string_lossy().into_owned());
+}
+
+/// Issue #4984: an item pinned to a later chain entry runs on it, and the
+/// run's trail names it as the requested model.
+#[test]
+fn a_pinned_item_runs_on_its_own_model_first() -> std::io::Result<()> {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("beta", 0);
+    let store = store("pinned-model");
+    let pin = spiral_core::model_pin::switch_span(&item(), &[], "beta", "test-factory", &ts0());
+    store.append(&pin)?;
+    let cfg = config(&["alpha", "beta"]);
+    let mut now = clock(&[EPOCH, EPOCH + 5.0, EPOCH, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job_with_payload(EPOCH),
+        1,
+        None,
+        &mut now,
+    );
+
+    assert!(
+        matches!(outcome, RunOutcome::Finished { .. }),
+        "{outcome:?}"
+    );
+    let spans = store.read_item(&item()).spans;
+    let started = spans.iter().find(|span| span.kind == "run_started");
+    assert_eq!(
+        started.map(|span| attr(span, "model")),
+        Some(&serde_json::json!("beta")),
+    );
+    Ok(())
 }

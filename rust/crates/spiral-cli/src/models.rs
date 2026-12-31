@@ -32,14 +32,17 @@
 //! a fact the operator reads, not a failure of this command.
 
 use serde_json::{json, Value};
+use spiral_core::span::ItemRef;
 use spiral_store::factory_files::load_factory;
-use std::path::Path;
+use spiral_store::trace::{spiral_home, AppendStatus, TraceStore};
+use std::path::{Path, PathBuf};
 
 /// Run one `models` verb; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("plan") => plan(&args[1..]),
         Some("providers") => providers(&args[1..]),
+        Some("switch") => switch(&args[1..]),
         Some(other) => {
             eprintln!(
                 "spiral: unrecognized subcommand: models {other}\n\n{}",
@@ -49,7 +52,7 @@ pub fn run(args: &[String]) -> i32 {
         }
         None => {
             eprintln!(
-                "spiral: expected `models plan` or `models providers`\n\n{}",
+                "spiral: expected `models plan`, `models providers` or `models switch`\n\n{}",
                 crate::serve::USAGE
             );
             2
@@ -158,6 +161,118 @@ fn plan_body(root: &Path, explicit: Option<&str>) -> i32 {
             2
         }
     }
+}
+
+/// `models switch`: pin one idle or waiting work item to a model of the
+/// active chain, or `--clear` the pin (issue #4984). A local command: no
+/// served route reaches it.
+fn switch(flags: &[String]) -> i32 {
+    let (mut item, mut model, mut clear) = (None, None, false);
+    let mut root = PathBuf::from(".");
+    let mut store = None;
+    let mut rest = flags.iter();
+    while let Some(flag) = rest.next() {
+        if flag == "--clear" {
+            clear = true;
+            continue;
+        }
+        let Some(value) = rest.next() else {
+            eprintln!("spiral: {flag} requires a value");
+            return 2;
+        };
+        match flag.as_str() {
+            "--item" => item = Some(value),
+            "--model" => model = Some(value.as_str()),
+            "--root" => root = PathBuf::from(value),
+            "--store" => store = Some(PathBuf::from(value)),
+            other => {
+                eprintln!("spiral: unrecognized flag: {other}");
+                return 2;
+            }
+        }
+    }
+    let item = match item.map(|text| ItemRef::parse(text)) {
+        Some(Ok(item)) => item,
+        Some(Err(e)) => {
+            eprintln!("spiral models: {e}");
+            return 2;
+        }
+        None => {
+            eprintln!("spiral models: --item owner/repo#issue is required");
+            return 2;
+        }
+    };
+    let model = match (model, clear) {
+        (Some(model), false) if !model.is_empty() => model,
+        (None, true) => "",
+        _ => {
+            eprintln!("spiral models: name exactly one of --model <text> or --clear");
+            return 2;
+        }
+    };
+    let store = store.unwrap_or_else(spiral_home);
+    let (code, report) = switch_body(&root, &store, &item, model);
+    println!("{report}");
+    code
+}
+
+/// The switch itself: the model checked against the chain the runner
+/// dispatches, the item's state checked, one span appended. The model the
+/// item already has appends nothing.
+fn switch_body(root: &Path, store: &Path, item: &ItemRef, model: &str) -> (i32, Value) {
+    let refused = |code: i32, why: String| (code, json!({"ok": false, "errors": [why]}));
+    let (factory, version) = match load_factory(root) {
+        Ok((factory, _, version)) => (factory, version),
+        Err(e) => return (2, json!({"ok": false, "errors": e.errors})),
+    };
+    if !model.is_empty() {
+        let chain = match spiral_core::model_fallback::dispatch(&factory.models) {
+            Ok(plan) => spiral_core::model_fallback::models_of_plan(&plan),
+            Err(e) => return refused(2, e.to_string()),
+        };
+        if !chain.iter().any(|entry| entry == model) {
+            return refused(
+                2,
+                format!(
+                    "{model:?} is not in the active model chain: {}",
+                    chain.join(", ")
+                ),
+            );
+        }
+    }
+    let store = match TraceStore::open(store) {
+        Ok(store) => store,
+        Err(e) => return refused(1, e.to_string()),
+    };
+    let spans = match store.read_item_strict(item) {
+        Ok(trace) => trace.spans,
+        Err(e) => return refused(1, format!("could not read {item}: {e}")),
+    };
+    let state = spiral_core::state::fold(&spans).state;
+    if let Err(why) = spiral_core::model_pin::switchable(state) {
+        return refused(2, why);
+    }
+    let previous = spiral_core::model_pin::pinned(&spans);
+    let changed = previous.unwrap_or_default() != model;
+    if changed {
+        let ts = crate::run::now_utc();
+        let span = spiral_core::model_pin::switch_span(item, &spans, model, &version, &ts);
+        match store.append(&span) {
+            Ok(AppendStatus::Appended) => {}
+            Ok(_) => return refused(1, "another switch landed first: run it again".into()),
+            Err(e) => return refused(1, e.to_string()),
+        }
+    }
+    (
+        0,
+        json!({
+            "ok": true,
+            "item": item.to_string(),
+            "model": (!model.is_empty()).then_some(model),
+            "previous": previous,
+            "changed": changed,
+        }),
+    )
 }
 
 /// One `models providers` over `--root <dir>` (default: the current
@@ -310,5 +425,57 @@ mod tests {
     #[test]
     fn an_unknown_flag_exits_2() {
         assert_eq!(providers(&["--nope".to_string()]), 2);
+    }
+
+    /// Issue #4984: a switch appends one span, a repeat appends none,
+    /// and an unknown model or item appends nothing.
+    #[test]
+    fn switch_pins_an_idle_item_once() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        write_factory(
+            dir.path(),
+            "schema = 1\ntrusted_authors = [\"a\"]\n\
+             [modes]\nverify = \"on\"\nrelease = \"shadow\"\nrollback = \"shadow\"\n\
+             improve = \"shadow\"\nintake = \"off\"\n\
+             [promotion]\nafter = 5\n\
+             [budgets]\nretries_per_item = 3\nrun_minutes = 60\nruns_per_hour = 10\n\
+             [models]\nchain = [\"m1\", \"m2\"]\n\
+             [release]\nquiet_minutes = 60\n[watch]\nminutes = 10\n\
+             [improve]\nmax_open = 3\ntrial_items = 10\n\
+             [frozen]\npaths = []\n\
+             [[target]]\nrepo = \"octo/solo\"\ndefault_branch = \"main\"\n\
+             release = \"tag\"\ncd = false\n",
+        );
+        let store = dir.path().join("store");
+        let item = ItemRef::parse("octo/solo#1")?;
+        let trail = TraceStore::open(&store)?;
+        let run = |model: &str| switch_body(dir.path(), &store, &item, model);
+
+        assert_eq!(run("m2").0, 2, "no such item");
+        let queued = spiral_core::span::Span::new(
+            spiral_core::span::span_id("test", "queued"),
+            "2026-12-30T00:00:00Z".into(),
+            Some(item.clone()),
+            None,
+            spiral_core::span::Stage::Intake,
+            "queued",
+            "spiral",
+            "v",
+            Default::default(),
+        );
+        trail.append(&queued)?;
+        assert_eq!(run("m9").0, 2, "not in the chain");
+        let (code, report) = run("m2");
+        assert_eq!((code, &report["changed"]), (0, &json!(true)), "{report}");
+        assert_eq!(run("m2").1["changed"], false);
+        assert_eq!(run("").1["previous"], "m2");
+        let switches = trail
+            .read_item(&item)
+            .spans
+            .iter()
+            .filter(|span| span.kind == spiral_core::model_pin::KIND_MODEL_SWITCHED)
+            .count();
+        assert_eq!(switches, 2);
+        Ok(())
     }
 }

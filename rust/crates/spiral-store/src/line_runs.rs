@@ -35,6 +35,9 @@ pub struct About {
     /// The word for its code home, and its name there: `github`, `o/r`.
     pub code: String,
     pub repo: String,
+    /// The git remote chosen when the run began; empty without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote: String,
     /// `o/r#12`, `jira:KEY-1` or `linear:ENG-1`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,

@@ -198,6 +198,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         // gate the feature, the base config never arms it.
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
         credit_ledger_home: None,
         usage_windows: Vec::new(),
     }
@@ -1078,6 +1079,13 @@ fn a_failed_finish_carries_the_agents_last_words() -> std::io::Result<()> {
         finish.and_then(|span| span.attrs.get("last_reply")),
         Some(&serde_json::json!("Gave up in [path]"))
     );
+    // Issue #5007: what the failure's notification will say.
+    assert_eq!(
+        finish.and_then(|span| span.attrs.get("notice")),
+        Some(&serde_json::json!({
+            "body": "Gave up in [path]", "origin": "assistant", "tool_output": false
+        }))
+    );
     Ok(())
 }
 
@@ -1143,6 +1151,9 @@ fn an_unprovable_effort_is_warned_and_the_applied_level_is_recorded() {
     let spans = store.read_item(&item()).spans;
     let exit = spans.iter().find(|span| span.kind == "agent_exit").unwrap();
     assert_eq!(attr(exit, "effort"), &serde_json::json!("medium"));
+    // …beside the level that was asked for (issue #5259), on the run's
+    // surface too.
+    assert_eq!(attr(exit, "requested_effort"), &serde_json::json!("high"));
     // …and on the run-finished one (the producing model's level).
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet
@@ -1240,6 +1251,14 @@ fn the_fallback_rechecks_the_model_actually_invoked() {
     assert_eq!(attr(exits[0], "effort"), &serde_json::json!("medium"));
     assert_eq!(attr(exits[1], "model"), &serde_json::json!("test/beta"));
     assert_eq!(attr(exits[1], "effort"), &serde_json::json!("minimal"));
+    assert_eq!(
+        attr(exits[0], "requested_effort"),
+        &serde_json::json!("high")
+    );
+    assert_eq!(
+        attr(exits[1], "requested_effort"),
+        &serde_json::json!("low")
+    );
     // The producing record carries the level the fallback landed on.
     let fleet = store.fleet_spans();
     let finished: Vec<_> = fleet
@@ -1311,6 +1330,8 @@ struct TuneRecordingHarness {
     fail_once: Vec<String>,
     /// One record per build call, in call order.
     calls: RefCell<Vec<TuneCall>>,
+    /// The model each call's transcript names, in call order.
+    answers: Vec<Option<&'static str>>,
 }
 
 impl TuneRecordingHarness {
@@ -1365,7 +1386,14 @@ impl AgentRunner for TuneRecordingHarness {
 
     fn model_turns(&self, session: &str, since_ms: u64) -> Result<Vec<Turn>, String> {
         assert_eq!(session, "ses_tuned");
+        let call = self.calls.borrow().len().saturating_sub(1);
         Ok(vec![Turn {
+            model: self
+                .answers
+                .get(call)
+                .copied()
+                .flatten()
+                .map(str::to_string),
             usage: TokenBuckets {
                 output: 40,
                 ..TokenBuckets::default()
@@ -1377,12 +1405,76 @@ impl AgentRunner for TuneRecordingHarness {
     }
 }
 
+/// An agent whose command was refused a window (issue #5197): the
+/// stand-in's record lies beside its transcript.
+struct WindowHarness(std::path::PathBuf);
+
+impl AgentRunner for WindowHarness {
+    fn complete(&self, _prompt: &str, _model: &str, _timeout_s: u64) -> Result<String, AgentError> {
+        Ok(String::new())
+    }
+
+    fn run_build(
+        &self,
+        _repo_dir: &std::path::Path,
+        _worktree: &str,
+        _model: &str,
+        _prompt: &str,
+        _timeout_s: u64,
+        _tuning: StepTuning<'_>,
+    ) -> Result<AgentExit, AgentError> {
+        let record = spiral_exec::headless::record_beside(&self.0);
+        std::fs::write(record, "open\tnotes.zzz\n")
+            .map_err(|e| AgentError::Spawn(e.to_string()))?;
+        Ok(AgentExit {
+            log: self.0.to_string_lossy().into_owned(),
+            ..AgentExit::default()
+        })
+    }
+}
+
+#[test]
+fn a_refused_window_is_on_the_items_trace() {
+    let gh = FakeGitHub::new();
+    let store = store("windows");
+    let log = std::env::temp_dir().join(format!("spiral-window-run-{}.log", std::process::id()));
+    let mut now = clock(&[1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0]);
+
+    run_one(
+        &gh,
+        &WindowHarness(log),
+        &store,
+        &config(&["test/alpha"]),
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    let spans = store.read_item(&item()).spans;
+    let seen: Vec<_> = spans
+        .iter()
+        .filter(|span| span.kind == "window_attempt")
+        .map(|span| {
+            let attr = |key: &str| span.attrs.get(key).and_then(|v| v.as_str());
+            (span.run, attr("command"), attr("reason"))
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [(Some(7), Some("open notes.zzz"), Some("desktop handler"))]
+    );
+}
+
 #[test]
 fn a_runs_scorecard_reads_what_the_transcript_reported() {
     let gh = FakeGitHub::new();
     let agent = TuneRecordingHarness {
         fail_once: vec!["test/alpha".into()],
         calls: RefCell::default(),
+        answers: Vec::new(),
     };
     let store = store("throughput");
     let mut now = clock(&[
@@ -1410,6 +1502,69 @@ fn a_runs_scorecard_reads_what_the_transcript_reported() {
     let throughput = cards[0].throughput.expect("the run reported turns");
     assert_eq!(throughput.usage.output, 80);
     assert!(throughput.tokens_per_second.is_some());
+}
+
+#[test]
+fn spans_name_the_model_that_answered_across_a_fallback() {
+    let gh = FakeGitHub::new();
+    // The first attempt is answered by another model than asked for;
+    // the second transcript names the fallback's own answer.
+    for (answers, want) in [
+        (
+            vec![Some("p/routed"), Some("p/other")],
+            ["p/routed", "p/other"],
+        ),
+        // No model in the response: the requested name stands.
+        (vec![None, None], ["test/alpha", "test/beta"]),
+    ] {
+        let agent = TuneRecordingHarness {
+            fail_once: vec!["test/alpha".into()],
+            calls: RefCell::default(),
+            answers,
+        };
+        let store = store(&format!("answered-{}", want[1].replace('/', "-")));
+        let mut now = clock(&[
+            1000.0, 1001.0, 1000.0, 1002.0, 1003.0, 1004.0, 1005.0, 1005.0, 1006.0,
+        ]);
+        run_one(
+            &gh,
+            &agent,
+            &store,
+            &config(&["test/alpha", "test/beta"]),
+            None,
+            None,
+            &job(998.0),
+            7,
+            None,
+            &mut now,
+        );
+
+        let mut spans = store.read_item(&item()).spans;
+        spans.extend(store.read_fleet("1970-01-01").spans);
+        let pair = |kind: &str| -> Vec<(String, String)> {
+            let attr = |span: &spiral_core::span::Span, key: &str| {
+                let value = span.attrs.get(key).and_then(|v| v.as_str());
+                value.unwrap_or_default().to_string()
+            };
+            let of_kind = spans.iter().filter(|span| span.kind == kind);
+            of_kind
+                .map(|span| (attr(span, "model"), attr(span, "requested_model")))
+                .collect()
+        };
+        let both = [
+            (want[0].to_string(), "test/alpha".to_string()),
+            (want[1].to_string(), "test/beta".to_string()),
+        ];
+        assert_eq!(pair("agent_exit"), both);
+        assert_eq!(pair("model_turns"), both);
+        assert_eq!(pair("model_retry"), both[..1]);
+        assert_eq!(pair("run_finished"), both[1..]);
+        let cards = spiral_core::scorecard::scorecards(&spans);
+        let card = cards.iter().find(|card| card.run == 7);
+        assert_eq!(card.and_then(|card| card.model.as_deref()), Some(want[1]));
+        let executed = card.and_then(|card| card.model_executed.as_deref());
+        assert_eq!(executed, Some(want[1]));
+    }
 }
 
 #[test]
@@ -1596,6 +1751,7 @@ fn the_resolved_tuning_survives_a_switch_of_harnesses() {
     let second = TuneRecordingHarness {
         fail_once: vec!["test/alpha".to_string()],
         calls: RefCell::new(Vec::new()),
+        answers: Vec::new(),
     };
     let second_store = store("tuning-harness-two");
     let mut now_second = clock(&[
@@ -6727,7 +6883,127 @@ fn a_quota_exhaustion_pauses_the_walk_on_a_durable_record() {
             .into_iter()
             .filter(|span| span.kind == "run_finished" && span.run == Some(run)),
     );
-    assert_eq!(fold(&trail).state, Some(ItemState::AwaitingInput));
+    assert_eq!(fold(&trail).state, Some(ItemState::Blocked));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs the item once on a payload of `action` carrying `body`, a second
+/// after the run before it, and answers the list the verifier would judge.
+fn frozen_after(store: &TraceStore, action: &str, body: &str, at: f64) -> Option<Vec<String>> {
+    let mut queued = job(at);
+    queued.payload = Some(json!({ "action": action, "issue": { "body": body } }));
+    let queue = JobQueue::new();
+    let (run, _) = queue.push(queued.clone());
+    let ticks = [at; 200];
+    let mut now = clock(&ticks);
+    run_one(
+        &FakeGitHub::new(),
+        &FakeAgentRunner::new(),
+        store,
+        &config(&["alpha"]),
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    spiral_core::verify::frozen_criteria(&store.read_item(&item()).spans)
+        .map(|criteria| criteria.into_iter().map(|c| c.text).collect())
+}
+
+/// The freeze (issue #5071): the checklist off the whole queued body - past
+/// the prompt's clip - stands through later runs, until a person's retry
+/// reads an edited one. A body with no list removes nothing.
+#[test]
+fn a_frozen_checklist_stands_until_a_retry_reads_a_new_one() {
+    let store = store("criteria-freeze");
+    let first = format!(
+        "{}\n## Acceptance criteria\n\n- [ ] the ask\n",
+        "context ".repeat(2_000)
+    );
+    let edited = "## Acceptance criteria\n\n- [x] the new ask\n";
+    let asked = Some(vec!["the ask".to_string()]);
+    assert_eq!(frozen_after(&store, "opened", &first, 10.0), asked);
+    assert_eq!(frozen_after(&store, "edited", edited, 20.0), asked);
+    assert_eq!(frozen_after(&store, "retry", "", 30.0), asked);
+    let renewed = Some(vec!["the new ask".to_string()]);
+    assert_eq!(frozen_after(&store, "retry", edited, 40.0), renewed);
+    assert_eq!(frozen_after(&store, "opened", &first, 50.0), renewed);
+}
+
+/// A first run with no checklist freezes nothing (issue #5071), so criteria
+/// added afterwards are judged instead of skipped for good.
+#[test]
+fn a_run_without_criteria_freezes_nothing() {
+    let store = store("criteria-none");
+    assert_eq!(frozen_after(&store, "opened", "no list here", 10.0), None);
+    assert_eq!(frozen_after(&store, "opened", "", 20.0), None);
+    assert_eq!(
+        frozen_after(
+            &store,
+            "opened",
+            "## Acceptance criteria\n\n- [ ] added later\n",
+            30.0
+        ),
+        Some(vec!["added later".to_string()])
+    );
+}
+
+/// One account, one window (issue #5051): a pause whose words name no
+/// reset waits for the one another open wait of the provider knows.
+#[test]
+fn a_quota_pause_takes_the_window_another_run_knows() {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    let dir = temp_dir("quota-shared-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript("alpha", "the step failed: insufficient_quota")
+        .with_runs_dir(&dir);
+    let store = store("quota-shared");
+    let mut sibling = quota_record(
+        &ItemRef {
+            owner: "masoudghanbarii".into(),
+            repo: "spiral".into(),
+            issue: 77,
+        },
+        7,
+        "qr-sibling",
+        1,
+        7_200,
+        (7_200.0, 9_000.0),
+        RetryStatus::Open,
+    );
+    sibling.reset_known = true;
+    RetryStore::open(store.home())
+        .expect("the retry store")
+        .save(&sibling)
+        .expect("the sibling wait");
+
+    let cfg = config(&["alpha"]);
+    let queue = JobQueue::new();
+    let queued = job(1.0);
+    let (run, _) = queue.push(queued.clone());
+    let mut now = clock(&[]);
+    let outcome = run_one(
+        &FakeGitHub::new(),
+        &agent,
+        &store,
+        &cfg,
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    match outcome {
+        RunOutcome::QuotaPaused { wait_seconds, .. } => assert_eq!(wait_seconds, 7_200),
+        other => panic!("expected a quota pause, got {other:?}"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6858,6 +7134,106 @@ fn a_resume_job_continues_the_quota_walk_from_its_position() {
         .expect("the load reads")
         .expect("the record exists");
     assert!(read.ended_at.is_some(), "the closing stamp stands");
+}
+
+/// The binding (issue #5037): a resume runs the model the paused run used,
+/// whatever leads the chain by then; a switch made since the pause wins.
+#[test]
+fn a_quota_resume_keeps_its_model_when_the_default_changes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    for (switch, expected) in [(None, "alpha"), (Some("beta"), "beta")] {
+        let store = store(&format!("quota-bound-{expected}"));
+        let cfg = config(&["beta", "alpha"]);
+        let token = "qr-bound";
+        let open = quota_record(
+            &item(),
+            29,
+            token,
+            1,
+            900,
+            (1_600.0, 3_400.0),
+            RetryStatus::Open,
+        );
+        RetryStore::open(store.home())?.save(&open)?;
+        if let Some(model) = switch {
+            let ts = iso(Some(900.0)).ok_or("no stamp")?;
+            let span = spiral_core::model_pin::switch_span(&item(), &[], model, "test", &ts);
+            store.append(&span)?;
+        }
+        let agent = FakeAgentRunner::new()
+            .with_build_exit(expected, 0)
+            .with_worktree_commits(1);
+        let mut resume = job(998.0);
+        resume.payload = Some(json!({ "quota_resume": { "token": token } }));
+        let ramp: Vec<f64> = (0..40).map(|i| 1000.0 + f64::from(i)).collect();
+        let mut now = clock(&ramp);
+
+        run_one(
+            &FakeGitHub::new(),
+            &agent,
+            &store,
+            &cfg,
+            None,
+            None,
+            &resume,
+            12,
+            None,
+            &mut now,
+        );
+
+        let models: Vec<String> = agent.builder_calls().into_iter().map(|c| c.model).collect();
+        assert_eq!(models, [expected]);
+    }
+    Ok(())
+}
+
+/// A bound model the chain no longer offers: a stable code, the wait closed,
+/// and no other model substituted.
+#[test]
+fn a_quota_resume_without_its_model_is_refused_by_code() -> Result<(), Box<dyn std::error::Error>> {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    let store = store("quota-unbound");
+    let cfg = config(&["beta"]);
+    let token = "qr-unbound";
+    let open = quota_record(
+        &item(),
+        29,
+        token,
+        1,
+        900,
+        (1_600.0, 3_400.0),
+        RetryStatus::Open,
+    );
+    RetryStore::open(store.home())?.save(&open)?;
+    let agent = FakeAgentRunner::new();
+    let gh = FakeGitHub::new();
+    let mut resume = job(998.0);
+    resume.payload = Some(json!({ "quota_resume": { "token": token } }));
+    let mut now = clock(&[1_000.0, 1_001.0, 1_002.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &resume, 12, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "quota_resume_model_unavailable".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 0);
+    assert!(item_kinds(&store).iter().any(|kind| kind == "run_denied"));
+    let read = RetryStore::open(store.home())?
+        .load(token)?
+        .ok_or("no record")?;
+    assert_eq!(read.status, RetryStatus::Cancelled, "no requeue loop");
+    Ok(())
 }
 
 /// The cancel (test 3 of issue #158): a payload naming the token ends
@@ -7062,6 +7438,10 @@ fn a_zero_hint_or_spent_budget_fails_the_walk_clean() {
             .is_some_and(|records| records.is_empty()),
         "no record on a refused window"
     );
+    // Operationally stopped, not failed work (issue #5188).
+    let view = fold(&horizon_store.read_item(&item()).spans);
+    assert_eq!(view.state, Some(ItemState::Blocked));
+    assert_eq!(view.blocked_reason.as_deref(), Some("quota_exhausted"));
     let _ = std::fs::remove_dir_all(&dir);
 
     // The budget: the same live signal, the cap at zero - the first
@@ -7108,6 +7488,10 @@ fn a_zero_hint_or_spent_budget_fails_the_walk_clean() {
             .is_some_and(|records| records.is_empty()),
         "no record over the budget"
     );
+    // Operationally stopped, not failed work (issue #5188).
+    let view = fold(&budget_store.read_item(&item()).spans);
+    assert_eq!(view.state, Some(ItemState::Blocked));
+    assert_eq!(view.blocked_reason.as_deref(), Some("quota_exhausted"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7355,7 +7739,7 @@ fn the_serve_loop_parks_a_quota_wait_and_requeues_the_run_for_its_window() {
         &json!(open_record.token),
         "the second pause mints its own token"
     );
-    assert_eq!(fold(&spans).state, Some(ItemState::AwaitingInput));
+    assert_eq!(fold(&spans).state, Some(ItemState::Blocked));
 
     // The fleet records both walks' checkpoint faces.
     let finishes: Vec<_> = store
@@ -8777,4 +9161,221 @@ fn a_paused_model_is_not_called_as_advisor() {
         &mut now,
     );
     assert_eq!(agent.builder_calls()[0].advisor, None);
+}
+
+// ------------------------------------------- agent CLI version (#5060)
+
+fn old_cli() -> spiral_core::cli_version::CliInfo {
+    spiral_core::cli_version::CliInfo {
+        path: "/usr/local/bin/opencode".into(),
+        version: Some("1.0.0".into()),
+        ownership: spiral_core::cli_version::Ownership::User,
+    }
+}
+
+fn run_for_cli(
+    agent: &FakeAgentRunner,
+    cfg: &RunnerConfig,
+    label: &str,
+) -> (FakeGitHub, Vec<Span>) {
+    let gh = FakeGitHub::new();
+    let store = store(label);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+    run_one(
+        &gh,
+        agent,
+        &store,
+        cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+    (gh, store.read_item(&item()).spans)
+}
+
+#[test]
+fn a_cli_below_the_minimum_parks_the_item_without_a_launch() {
+    use spiral_core::state::{fold, ItemState};
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_cli(old_cli());
+    let mut cfg = config(&["alpha"]);
+    let repo = format!("{}/{}", item().owner, item().repo);
+    cfg.min_cli_versions = BTreeMap::from([(repo, "2.0.0".to_string())]);
+    let (_, spans) = run_for_cli(&agent, &cfg, "cli-outdated");
+    assert_eq!(agent.build_calls(), 0);
+    assert_eq!(fold(&spans).state, Some(ItemState::Parked));
+    let started = spans.iter().find(|span| span.kind == "run_started");
+    let started = started.map(|span| (attr(span, "cli_path"), attr(span, "cli_version")));
+    assert_eq!(
+        started,
+        Some((&json!("/usr/local/bin/opencode"), &json!("1.0.0")))
+    );
+    let card = spiral_core::cli_version::card(&spans);
+    assert_eq!(card.map(|card| card.required), Some("2.0.0".to_string()));
+}
+
+#[test]
+fn a_version_refusal_parks_without_showing_the_providers_words() {
+    use spiral_core::state::{fold, ItemState};
+    let dir = temp_dir("cli-refusal-attempts");
+    assert!(std::fs::create_dir_all(&dir).is_ok());
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript(
+            "alpha",
+            "Error: SECRETWORDS this model requires opencode 3.1.0 or newer",
+        )
+        .with_runs_dir(&dir)
+        .with_cli(old_cli());
+    let (gh, spans) = run_for_cli(&agent, &config(&["alpha"]), "cli-refusal");
+    assert_eq!(fold(&spans).state, Some(ItemState::Parked));
+    let said = format!("{:?}", gh.comments());
+    assert!(said.contains("3.1.0 or newer"), "{said}");
+    assert!(!said.contains("SECRETWORDS") && !said.contains("All models failed"));
+}
+
+#[test]
+fn a_cli_park_is_retried_into_a_new_run() {
+    use spiral_core::state::{fold, ItemState};
+    let gh = FakeGitHub::new();
+    let store = store("cli-retry");
+    let mut cfg = config(&["alpha"]);
+    let repo = format!("{}/{}", item().owner, item().repo);
+    cfg.min_cli_versions = BTreeMap::from([(repo, "2.0.0".to_string())]);
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_cli(old_cli());
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        // Far past the queue's own counter, which other tests advance.
+        7_000,
+        None,
+        &mut now,
+    );
+
+    let spans = store.read_item(&item()).spans;
+    let plan = spiral_core::retry::plan(&spans);
+    assert_eq!(plan.map(|plan| plan.of_run), Ok(7_000));
+    let ticket = Span::new(
+        span_id("test", "cli-retry"),
+        iso(Some(2000.0)).unwrap_or_default(),
+        Some(item()),
+        None,
+        Stage::Build,
+        spiral_core::retry::RETRY_KIND,
+        "test",
+        "test-factory",
+        Default::default(),
+    );
+    assert!(store.append(&ticket).is_ok());
+    let spans = store.read_item(&item()).spans;
+    assert_eq!(fold(&spans).state, Some(ItemState::Queued));
+
+    // The CLI was updated: the rerun launches.
+    cfg.min_cli_versions.clear();
+    let queue = JobQueue::new();
+    assert_eq!(reconcile_retries(&queue, &gh, &store, &cfg, 2001.0), 1);
+    let (queued, run) = queue.snapshot().remove(0);
+    let mut now = clock(&[2005.0]);
+    run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    let spans = store.read_item(&item()).spans;
+    assert!(spans
+        .iter()
+        .any(|span| span.kind == "run_started" && span.run == Some(run)));
+    assert_eq!(agent.build_calls(), 1);
+    assert_eq!(spiral_core::cli_version::card(&spans), None);
+}
+
+/// A provider that rejects the credential stops the run without failing
+/// the work (issue #5188).
+#[test]
+fn a_rejected_credential_blocks_the_item_instead_of_failing_it() -> std::io::Result<()> {
+    let store = store("refused-credential");
+    let cfg = config(&["alpha"]);
+    let dir = temp_dir("refused-credential-attempts");
+    std::fs::create_dir_all(&dir)?;
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript("alpha", "API Error: 401 authentication_error")
+        .with_runs_dir(&dir);
+    run_one(
+        &FakeGitHub::new(),
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(1.0),
+        3,
+        None,
+        &mut clock(&[]),
+    );
+    let view = fold(&store.read_item(&item()).spans);
+    assert_eq!(view.state, Some(ItemState::Blocked));
+    assert_eq!(view.blocked_reason.as_deref(), Some("provider_refusal"));
+    // The supervisor's exit: a retry is open on it.
+    assert!(spiral_core::retry::status(&store.read_item(&item()).spans).allowed);
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// A refused label removal does not change the run, and is on record
+/// (issue #4905).
+#[test]
+fn a_refused_teardown_step_is_recorded_and_leaves_the_run_successful() {
+    let gh = FakeGitHub::new().with_remove_label_error();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("teardown-refused");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    let view = spiral_core::state::fold(&store.read_item(&item()).spans);
+    let steps: Vec<(u64, &str)> = view
+        .background_failures
+        .iter()
+        .map(|failure| (failure.run, failure.step.as_str()))
+        .collect();
+    assert_eq!(steps, [(7, "in-flight label")]);
 }

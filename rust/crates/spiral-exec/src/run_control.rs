@@ -270,30 +270,42 @@ pub(crate) fn acknowledge(
     }
 }
 
-/// One item's trail as the controls read it: its own spans plus the
-/// newest run's `run_finished`, which the runner records on the fleet
-/// file without an item. Without it a finished run still reads in flight.
+/// One item's trail as the controls and retries read it: its own spans
+/// plus its runs' `run_finished`, which the runner records on the fleet
+/// file without an item. Without them a finished run still reads in flight.
 pub fn trail(store: &TraceStore, item: &ItemRef, fleet: &[Span]) -> Vec<Span> {
     with_finish(store.read_item(item).spans, item, fleet)
 }
 
-/// [`trail`] over item spans the caller already holds.
+/// [`trail`] over item spans the caller already holds. A finish is matched
+/// by run number, from the run's start to the item's next one (run numbers
+/// restart with the runner); an older run the trail already finishes is
+/// left alone.
 pub fn with_finish(mut spans: Vec<Span>, item: &ItemRef, fleet: &[Span]) -> Vec<Span> {
-    let Some(start) = spans
+    let starts: Vec<_> = spans
         .iter()
-        .rev()
-        .find(|span| span.kind == "run_started" && span.run.is_some())
-    else {
-        return spans;
-    };
-    let (run, began) = (start.run, start.ts_key());
-    let finished = fleet
-        .iter()
-        .rev()
-        .find(|span| span.kind == "run_finished" && span.run == run && span.ts_key() >= began);
-    if let Some(finished) = finished {
-        let mut finished = finished.clone();
-        finished.item = Some(item.clone());
+        .filter(|span| span.kind == "run_started" && span.run.is_some())
+        .map(|span| (span.run, span.ts_key()))
+        .collect();
+    let mut found = Vec::new();
+    for (index, &(run, began)) in starts.iter().enumerate() {
+        let next = starts.get(index + 1).and_then(|&(_, ts)| ts);
+        let within = |span: &&Span| {
+            span.kind == "run_finished"
+                && span.run == run
+                && span.ts_key() >= began
+                && next.is_none_or(|next| span.ts_key().is_some_and(|ts| ts <= next))
+        };
+        if next.is_some() && spans.iter().any(|span| within(&span)) {
+            continue;
+        }
+        if let Some(finished) = fleet.iter().rev().find(within) {
+            let mut finished = finished.clone();
+            finished.item = Some(item.clone());
+            found.push(finished);
+        }
+    }
+    for finished in found {
         let key = finished.ts_key();
         let at = spans
             .iter()
@@ -453,6 +465,74 @@ pub(crate) fn recover_unstopped(store: &TraceStore, now: &mut dyn FnMut() -> f64
                     now(),
                 );
             }
+        }
+    }
+}
+
+/// The repair pass for runs a dead runner left open (issue #5242): the
+/// item still reads in flight, its run never recorded an end, and the
+/// run's owner lock proves the runner is gone. Each is closed as
+/// `interrupted`, which the turn-start recovery then walks back. A live
+/// owner, an unanswered stop, a process that may still run and a paused
+/// run are all left alone.
+pub(crate) fn settle_abandoned(
+    store: &TraceStore,
+    config: &RunnerConfig,
+    now: &mut dyn FnMut() -> f64,
+) {
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral runner: repair could not list work items: {e}");
+            return;
+        }
+    };
+    let fleet = store.fleet_spans();
+    for item in &items {
+        let spans = trail(store, item, &fleet);
+        let view = fold(&spans);
+        if !matches!(view.state, Some(ItemState::Building | ItemState::Verifying))
+            || view.stop_pending
+        {
+            continue;
+        }
+        let Some(run) = spans
+            .iter()
+            .rev()
+            .find(|span| {
+                span.kind == "run_started" && span.source == spiral_core::runner::RUNNER_SOURCE
+            })
+            .and_then(|span| span.run)
+        else {
+            continue;
+        };
+        let finished = spans
+            .iter()
+            .any(|span| span.kind == "run_finished" && span.run == Some(run));
+        if finished || !owner_gone(store, item, run) {
+            continue;
+        }
+        let record = run_recheck::record_path(store, item, run);
+        if run_recheck::stop_recorded(&record) == Recovered::Alive {
+            continue;
+        }
+        let at = now();
+        let ts = iso(Some(ts_after(&spans, at))).unwrap_or_default();
+        let span = run_finished_for(
+            &[],
+            run,
+            "interrupted",
+            None,
+            None,
+            None,
+            None,
+            0.0,
+            &ts,
+            &config.factory_version,
+        );
+        match store.append(&span) {
+            Ok(_) => eprintln!("spiral runner: closed run {run} left open by a runner that ended"),
+            Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
         }
     }
 }
@@ -629,11 +709,28 @@ pub(crate) fn already_queued(queue: &JobQueue, item: &ItemRef) -> bool {
 /// How much of the interrupted run's transcript a continuation carries.
 const TRANSCRIPT_TAIL_CHARS: usize = 6_000;
 
+/// Did a continuation lose the transcript of the run it continues? Only a
+/// run that reached its agent has one to lose: a run stopped before that is
+/// not warned about.
+pub(crate) fn transcript_lost(
+    block: &Value,
+    transcript_tail: Option<&str>,
+    spans: &[Span],
+) -> bool {
+    let run = block.get("run").and_then(Value::as_u64);
+    field(block, "action") == Some(ControlAction::Continue.as_str())
+        && transcript_tail.is_none()
+        && spans.iter().any(|span| {
+            span.run == run && matches!(span.kind.as_str(), "context_assembled" | "agent_exit")
+        })
+}
+
 /// The block a resumed or continued run reads beside the issue.
 pub(crate) fn prompt_section(
     block: &Value,
     previous_worktree: Option<&std::path::Path>,
     transcript_tail: Option<&str>,
+    transcript_lost: bool,
 ) -> String {
     let run = block.get("run").and_then(Value::as_u64).unwrap_or(0);
     let reason = field(block, "reason").unwrap_or("none given");
@@ -654,6 +751,12 @@ pub(crate) fn prompt_section(
             "- Its worktree, which may hold unfinished work: {}\n",
             path.display()
         ));
+    }
+    if transcript_lost {
+        section.push_str(
+            "- Its transcript could not be read, so what it did is unknown: check the \
+             current state before redoing anything.\n",
+        );
     }
     if let Some(tail) = transcript_tail {
         let skip = tail.chars().count().saturating_sub(TRANSCRIPT_TAIL_CHARS);

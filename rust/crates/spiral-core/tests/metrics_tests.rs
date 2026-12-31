@@ -31,12 +31,14 @@ fn card(
     let no_ref = item_ref.is_empty();
     Scorecard {
         last_reply: None,
+        failure_cause: None,
         reason_class: None,
         item: if no_ref { None } else { Some(item(item_ref)) },
         run: 1,
         factory: factory.to_string(),
         model: None,
         agent: None,
+        work_type: None,
         turn: None,
         fallbacks: 0,
         ci_runs: 0,

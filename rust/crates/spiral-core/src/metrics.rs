@@ -376,6 +376,26 @@ pub fn source_entry(source: &str, metrics: &FleetMetrics) -> Value {
     grouped_entry("source", source, metrics)
 }
 
+/// The finished runs grouped by work type (issue #4972), unclassified
+/// ones under their own name; empty while no run is classified.
+pub fn by_work_type(scorecards: &[Scorecard]) -> Vec<Value> {
+    if scorecards.iter().all(|card| card.work_type.is_none()) {
+        return Vec::new();
+    }
+    let mut groups: BTreeMap<&str, Vec<&Scorecard>> = BTreeMap::new();
+    for card in scorecards
+        .iter()
+        .filter(|card| card.outcome != Outcome::InFlight)
+    {
+        let name = card.work_type.map_or("unclassified", |kind| kind.as_str());
+        groups.entry(name).or_default().push(card);
+    }
+    groups
+        .iter()
+        .map(|(name, cards)| grouped_entry("work_type", name, &fleet_metrics_of(cards)))
+        .collect()
+}
+
 /// [`factory_entry`]/[`source_entry`]'s body: one label key with
 /// `label`, then the metrics fields flattened into the same object.
 fn grouped_entry(label_key: &str, label: &str, metrics: &FleetMetrics) -> Value {

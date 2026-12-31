@@ -75,6 +75,7 @@ use spiral_core::task_chat::{
 };
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
 use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
+use spiral_store::audit::{self, RemovalError};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
 use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
@@ -170,7 +171,7 @@ pub const SLOT_PRUNE_INTERVAL_S: std::time::Duration = std::time::Duration::from
 /// holds across restarts and processes.
 pub const FORCE_START_GUARD_WINDOW_S: f64 = 300.0;
 
-pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>] [--observability <file>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n--observability <file> points at an observability catalog (issue #209):\nthe fan-out of state-fold events to its webhook destinations plus\nGET /api/integrations and the /metrics exposition; empty defers to\nSPIRAL_OBSERVABILITY_CATALOG, then the cwd observability.toml\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / loop-guard / trusted-author / anti-loop / count-ceiling /\ncooldown / hourly-cap / queue gates and append one span per verdict\n(event_seen, queued, skipped, notify_only, queue_full_drop,\nloop_guard_rejection, unmatched_webhook; the connection lifecycle as\nstream_* spans); exits 2 unless [modes] intake = \"on\", and takes the\nrelay URL and hook secret from [intake] in the spiral home's local.toml\n(neither is ever printed); the capability is off by default\n\nusage: spiral owner add <email> --id <opaque-id> [--name <display-name>]\n           [--type human|bot|service] [--status active|inactive]\n           [--disconnected] [--home <dir>]\n       spiral owner remove <email> [--home <dir>]\n       spiral owner show [--home <dir>]\n\nthe account directory of the owner identity resolution (issue #126): the\naccounts a target's `owner` validates against â one row per account,\nkeyed by the email the factory speaks (the portable spelling; an opaque\ninternal id is never accepted as an owner, by add, export or intake).\n`add` records one account (a duplicate email or id is refused) with its\ntype (default human; only a human may own work), its membership (default\nactive) and its subscription connection (default connected;\n--disconnected records it unconnected); `remove` takes one out by email;\n`show` prints the directory as one JSON line. The directory lives in the\nspiral home's owner_directory/ (--home redirects it); a target whose\nowner is missing, not active, not human or disconnected fails the intake\nwith the named reason â the other targets' events queue unaffected.\nExits 0 on success, 1 on I/O or a held row lock (busy is retryable), 2\non usage or validation failures\n\nusage: spiral outbox dispatch [--root <dir>] [--home <dir>]\n           spiral outbox notify --item <item> --event <event> [--body <text>]\n           [--home <dir>] [--root <dir>]\n       spiral outbox status [--home <dir>]\n       spiral outbox pair --owner <email> --channel <channel>\n           --destination <dest> [--home <dir>]\n       spiral outbox pairings [--home <dir>]\n\nthe owner notification delivery (issue #1594): a durable JSONL outbox\nwith deterministic per-post ids, so a retry, a replay or a restart\nposts exactly once. `dispatch` folds every trace item, enqueues the\nparked/failed ones and (mode `on` only) delivers the pending backlog\nthrough the configured connector - mode `off` records nothing, `shadow`\nrecords the resolved destination and payload without sending, and a\nlater `on` pass delivers the shadow backlog safely. `notify` enqueues\none message explicitly (mode-independent). `status` prints the\npending/sent/dead-letter counts and the per-item delivery history;\n`pair`/`pairings` manage the owner's channel connections. Feishu and\nTelegram are real senders (the webhook URL and the bot token come from\nthe environment, never from factory.toml or any span); iMessage is\nstubbed behind the same transport seam. Exits 0 on success, 1 on\nI/O or store failures, 2 on usage or validation failures\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent Â· run N Â· phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2; a\ndeclared target owner (issue #126) must also resolve against the\naccount directory of the spiral home (active membership, a human\naccount, a connected subscription) â every unresolved target is one\nerror; a target with no owner is never checked\n\nusage: spiral factory export [--root <dir>]\n\nthe factory definition under <dir> (default: the current directory)\nserialised back to factory.toml text on stdout (issue #126): the\nemail-only round-trip â a target's owner serialises as the email the\nfactory carries, never an opaque account id, and an owner-less target\ncarries no owner line; exit 0 with the text, 2 when the definition\ndoes not load\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) â for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral stage-index up|down [--home <dir>]\n\nthe stage-context\nmigration of the trace store (issue #103): up creates or refreshes the\nstage_index artifact of the store home (schema declaration + one index\nfile per pipeline stage), down removes the artifact whole â no orphaned\nschema after a rollback; both print one JSON line\n\nusage: spiral stage <move|actions|view> [flags]\n\nthe stage-action catalog (issue #188): move a work item between\nstages (`move --item owner/repo#n --to staged --run R [--from staged]\n[--reason text] [--urgent] [--scopes \"move:owner/repo,move:*\"]\n[--root dir] [--home dir]`; the merge is only the guarded one, a raw\nmerge spells nowhere), print the generated catalog (`actions`) or one\nitem's stage facts (`view --item owner/repo#n`); every move plans\nthrough the pure checks â the caller's authority (the item's active\nrun and its move scope), the `[modes] stage` capability gate\n(off/shadow/on; shadow records the decision without folding it), the\noptimistic from-stage, the guarded merge gate and the per-item\n`[budgets]` cooldown â then appends one transition span under the\nitem's per-active-run state lock; a held lock is the 409-style\nconflict (exit 3), never a wait; exits 0 on a move/`actions`/`view`,\n2 on usage, 3 on a conflict (held lock, superseded run), 4 on a\nrefusal (mode off, authority, merge gate, cooldown), 1 on store\nfailures\n\nusage: spiral models plan [--root <dir>] [--model <text>]\n\nthe resolved dispatch plan of a factory's model configuration (issue\n#254): the declared models.chain as the runs walk it â priority order,\nevery entry printed once, stamped with the funding route it dispatches\nthrough (subscription/hosted/byok, default for the empty entry) and\nits origin (primary/fallback, or explicit with --model <text>: the\none selection that stands, the chain not walked; a legacy name with\nno alias is an error, never a silent fallback); one JSON line\n({\"ok\", \"version\", \"explicit\", \"plan\"}), a definition that loads not\nor a chain that does not resolve as {\"ok\": false, \"errors\": [...]} at\nexit 2 (the factory check shape), read-only\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory, the always-on\nintake-source segmentation of issue #106, {\"by_source\": [...]}, and\nthe delivery quality of issue #93; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral migrate --forward | --reverse\n\nthe store migrations of issue #106, applied to the trace store at\n$SPIRAL_HOME; --forward backfills every span that carries no\nsource_identity with \"unknown\" (historical data classifies under it,\ncreator_identity and origin_ticket stay unset); --reverse strips the\nattribution and cost_scope fields again, including any incorrectly\nassociated records, the data repair a rollback needs; both passes are\nidempotent, rewrite files atomically, never touch span ids or lines\nthey cannot parse, and print one JSON report (mode, files, spans,\nchanged, parse_errors, errors)\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order â the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads â\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line â {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} â read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` â the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` â a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` â a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral hooks status\n       spiral hooks sync <owner/repo> [--force] [--workspace <id>]\n\nthe webhook lifecycle (issue #108): `status` prints one JSON line\n{\"hooks\": {\"schema\", \"fresh_window_s\", \"repos\": [...]}} â the\nreadiness projection of the hook ledger (state, hook-exists,\nsecret-configured, workspaces, last-delivery freshness of every\nmanaged repository; no secret material anywhere, the boolean only).\n`sync` ensures the workspace's hook on the repository: it shares the\nprovisioned one, adopts a same-url hook GitHub already carries\n(updating its secret), or creates a fresh hook with a fresh signing\nsecret (held encrypted at rest, printed nowhere); --force takes the\nslot past a stale or stuck claim (the manual sync fallback â the\ndisplaced holder is what the sync reports), --workspace <id> names\nthe claiming workspace (default local); failures print a kind name\nonly (gh stderr and every secret stay out of the process's output);\nGET /api/hooks serves the same projection, ?fresh_s=<seconds> is the\ndelivery-freshness window\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n\nusage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties â the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential; taskless\nruns reserve the next turn instead of consuming one, and duplicate\ndeliveries never spend a second one. Exits 0 on success, 1 on I/O or\na held row lock (busy is retryable), 2 on usage or validation failures\n\nusage: spiral verify quality capture|check|propose [--root <dir>]\n\nthe ratcheting code-quality budget (issue #116): capture measures the\ncodebase once and writes the `[quality_budget]` into\nfactory/factory.toml â the baseline, lowered but never raised unless\n--allow-raise is given, and every overridden raise is logged as a\nquality_budget_raised span with the old value, the new value and the\ntimestamp; check measures the same way and enforces the budget as one\nJSON report (pass/fail per metric with the value, the budget and the\ndelta; exit 1 on any regression, a skipped pass with no budget), and\nis what `factory check` runs inside CI so regressing a metric fails\nthe factory step; propose is the drift guard â the limits the improved\ncodebase calls for, with the exact section text to capture\n\nusage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI pipeline optimizer's plan (issue #118): the changed file paths\nof a pull request classified with the committed [ci] rules and one\nJSON line printed ({\"classification\", \"full_ci\", \"selected\", \"skipped\",\n\"post_merge_manifest_validation\", \"allowlist_hits\", \"mode\",\n\"spans_recorded\"}); config-only changes keep the build and the\nsecurity scans and skip the integration and e2e suites, a workspace\nmanifest touch arms the post-merge manifest validation, and every\nsecurity-allowlist or unclassified path folds to full CI; with --item\nand --record the ci_classified and ci_jobs_selected spans are appended\nto the trace store (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record]\n           [--root <dir>] [--store <dir>] [--run <n>]\n\nthe post-merge manifest validation (issue #118): the declared check\nidentifiers of the checkout (rust/Cargo.toml workspace members plus\nthe factory definition's frozen paths) resolved against the files that\nexist; prints {\"ok\", \"declared\", \"unresolved\", \"mode\"} and exits 0\nwhen every identifier resolves, 1 with the unresolved list otherwise;\nwith --item and --record the ci_postmerge_verified or\nci_postmerge_failed span is appended (only under [modes] optimize !=\noff)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233): the CI-wait step the daemon calls\nevery interval after opening the pull request - one bounded gh read\nof the status rollup folded into the dependency-aware grace rule and\nprinted as one JSON line; while a prerequisite check is pending or in\nprogress the grace clock is reset to zero, so an aggregator check\nwhose prerequisite jobs are still running can never expire the\nwindow; the clock only burns once everything registered is terminal,\nan expiry records the ci_grace_expired span and marks the run failed\nwith the reason \"grace period expired while waiting for dependent\ncheck registration\"; exits 0 ready to merge, 1 failed, 3 keep\npolling, 2 on usage or gh errors\n\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--store <dir>] [--run <n>] [--max-rounds <n>]\n           [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212): the item's newest failing\nci_completed fact evaluated against the feedback rounds its head SHA\nalready spent, one JSON line printed (decision no_failure, in_flight,\nretried or exhausted â a round for a SHA already queued and\nunanswered is the per-PR lock, the exhausted line is recorded once\nand escalates to a human); with --record the ci_feedback_retried span\n(or the once-only ci_feedback_exhausted one) is appended, the span-id\ndedup serializing concurrent requeues per PR; --log-file cuts the\ntail from a failing log (last tail-lines lines, then a character\nceiling, the most recent kept); the round limit and tail length come\nfrom the factory's [ci_feedback] table and flag overrides; --check\nevaluates without touching the store\n\nusage: spiral ci repair --repo <owner/name> --branch <name> --head <sha>\n           [--default-branch <name>] [--max-open <n>] [--open-window-s <s>]\n           [--name <check-name>] [--log-file <path>] [--check] [--record]\n           [--root <dir>] [--store <dir>]\n\nthe main-branch CI-failure repair intake (issue #202): the step the\ndaemon calls when the default branch's checks go red - there is no\npull request for the feedback loop to follow, so the intake records\nthe failure as a repair; the store's open intake spans decide one\nJSON line (decision nothing_failed, wrong_branch, already_tracked,\nrepo_limit or created â the origin-based dedup is one repair per\n(branch, head), the live ceiling default 2 with a one-week openness\nwindow the aged intakes age out of), the created (or, once per head,\nthe capped) span is appended under --record and the span-id dedup\nserializes concurrent intakes per origin\n\n\nusage:  template register <dir> [--home <dir>]\n       spiral template list [--home <dir>]\n\nthe workspace template registry (issue #128): register validates a\ntemplate directory (`template.toml`, an optional `files/` tree, an\noptional `scripts/` tree) and stamps its content hash â script bytes\nare stored exactly as given, never trimmed; list prints one JSON line\nper registered template\n\nusage: spiral workspace init <template> <name> [--repo <owner/name>]\n           [--base <branch>] [--branch <branch>] [--dest <dir>]\n           [--idempotency-key <key>] [--home <dir>]\n       spiral workspace migrate up|down [--home <dir>]\n\nthe workspace initialization (issue #128): init allocates the name\nunder an advisory lease, materialises the template's files byte-exact,\nruns its script steps in order (`sh -c`; a script-only setup clears no\nmodel or billing gate) and opens the pull request with conflict retry;\nthe same --idempotency-key resumes an interrupted setup without\nrepeating a side effect. migrate is the two artifacts' migration: up\ncreates or refreshes the templates registry and the setups artifact,\ndown removes both whole â no orphaned schema after a rollback\n\nusage: spiral batch submit (--items <ref1,ref2,...> | --file <items.json>)\n           [--concurrency <n>] [--timeout-secs <s>] [--retry-limit <n>]\n           [--max-prs-per-repo <n>] [--window-secs <s>] [--batch-id <id>]\n           [--worktree-root <dir>] [--home <dir>]\n       spiral batch status <batch-id> [--now <unix-seconds>] [--home <dir>]\n       spiral batch export <batch-id> [--now <unix-seconds>] [--home <dir>]\n\nthe batch job orchestrator (issue #264): submit queues a list of work\nitems (owner/repo#n references, or a JSON file of reference strings\nand/or {\"id\",\"repo\"} descriptors) as one batch; status prints the\nbatch's counts and per-task states as one JSON line; export prints the\nbulk result export as one JSON object per line (status, duration,\nretry count, failure reason). The concurrency limit gates dispatch,\nevery attempt provisions a fresh worktree at <worktree-root>/<batch>/<task>-attempt-<n>, timeouts kill the agent process, and a\nrepository at its sliding-window PR cap is dispatched around; record\nthe executor's callbacks against <state>/<batch-id>.json (complete_task,\nfail_task, record_pr mutate nothing else). POST /api/batch, GET\n/api/batch/{id}, GET /api/batch/{id}/export and GET /api/batch serve\nthe same state from the dashboard; --home redirects the spiral home\nboth edges read. Exits 0 on success, 1 on I/O, 2 on usage or\nvalidation failures\n\n\nusage: spiral sync up|down [--home <dir>]\n       spiral sync binding <owner/name> --credential <key-id> [--actor <login>] [--drop-actor <login>] [--remove] [--home <dir>]\n       spiral sync status [<owner/name>] [--home <dir>]\n       spiral sync actors <owner/name> list|eligible|credential [--members <m1,m2,...>] [--home <dir>]\n       spiral sync enqueue <owner/name> --delivery <id> [--event <type>] [--action <name>] [--head <sha>] [--body-file <path>]\n       spiral sync coalesce <owner/name> [--home <dir>]\n       spiral sync reconcile [--repo <owner/name>] [--force] [--limit <n>] [--home <dir>]\n\nthe durable Git sync source (issue #182): up creates or refreshes the\nsync artifact (schema, bindings, source records, reconcile state, the\nmkdir locks in the annotated binding-then-source order) and scaffolds\nthe factory targets' bindings, down removes it whole - no orphans\nafter a rollback; binding is the definition's one locked write (the\ncredential reference by key id, never a secret; the service-actor\nregistry is the filter credential lookups, member counts and token\nresolutions read); status prints the versioned source records\n(generation, cursor, claim, inbox) as one JSON line; enqueue is the\nbatched receipt of one webhook event (the burst path one committed\nwrite covers); coalesce runs the push coalescing once; reconcile runs\none bounded pass of the open PR rows off the checkout's factory\n(idempotent, position-paged, rate-limit aware, serialized across\nreplicas - a deleted repository or a removed PR surfaces as a named\nsync_error row, never a closure). exits 0 on success, 1 on I/O or a\nheld lock (busy is retryable), 2 on usage\n\nusage: spiral factory validate [--root <dir>] [--strict]\n\nthe schema-first pipeline-definition check (issue #215): the same load,\nquality-budget enforcement and owner resolution `factory check` runs,\nplus the cross-field warnings of the parked sections - a section\nconfigured while the capability that reads it stands off (an [ci] table\nwith [modes] optimize = \"off\", an [intake_routing] table with intake =\n\"off\"). Every error names its full field path and a concrete example of\na valid value, every warning names the section, the gating mode and\nwhat would light it up; the JSON line carries `ok`, `version`, `errors`\nand `warnings` - a parked section is never itself a failure, and\n--strict makes it one (the CI or pre-restart gate that wants the whole\ndefinition honest). Exit 0 when only warnings stand, 2 with --strict\nor on any error\n\nusage: spiral factory diff --against <path> [--root <dir>]\n\nthe upgrade diff of the pipeline definition (issue #215): the local\nfactory/factory.toml under <dir> compared leaf-path by leaf-path\nagainst the reference definition at <path> (a factory.toml file, a\nfactory/ directory, or a checkout root holding one - the reference may\ncome from another Spiral version's checkout, the schemas may disagree,\nthe value trees do not care) and one JSON line printed: {\"ok\", \"same\",\n\"added\" (paths only the reference carries - the new defaults),\n\"removed\" (paths only the local definition carries), \"changed\" (paths\nboth carry with different values - every entry names both sides)}.\nExits 0 when the definitions agree, 1 when they differ (the diff(1)\ncontract), 2 when either side cannot be read\n\nusage: spiral factory merge --against <path> [--root <dir>]\n           [--out <file>] [--force]\n\nthe upgrade merge of the pipeline definition (issue #215): the\nreference's new defaults applied into the local definition with every\nlocal customization preserved - the applied paths are listed, the\npaths the local value kept are flagged as `preserved` (both values\nnamed, the manual-review list), and paths only the local definition\ncarries are carried through and flagged (`local_only`); the merged\ndefinition is written to --out when given (an existing file needs\n--force; nothing is overwritten silently) or printed as the\n`merged_toml` text; exits 2 when either side cannot be read or the\nmerged document cannot be serialised - never a partial document\n\nusage: spiral factory sync [--live <file>] [--write] [--seed] [--root <dir>]\n           [--out <file>] [--force]\n\nthe live settings sync (issue #196): the definition's reapplication\nagainst the live workspace settings - the concurrency, the review\nthresholds and the fleet memberships the runtime actually holds, read\nfrom the canonical settings text of <file>. The dry-run (default)\nprints the report as one JSON line - every declared setting a\n`written` entry, everything the definition does not declare a\n`preserved` one - and writes nothing. --write (which needs --live)\nrewrites the live file in the canonical settings text and ONLY when\nthe report moves something: a no-op plan writes nothing, so a\nsettings file the definition declares no thresholds for stays\nbyte-identical on disk. --seed is the first-load direction: the live\nvalues materialize into the fields the definition lacks (the\nconcurrency, the thresholds, the fleets) and the seeded definition\nprints as factory.toml text on stdout (--out writes it; an existing\nfile needs --force), never overwriting the configuration silently.\nExits 0 on success, 2 on usage, a definition that loads not or an\nunreadable live file\n\nusage: spiral factory spec <op> <body.json> [--home <dir>]\n\nthe factory-spec lifecycle's CLI edge (issue #299): <op> runs one\nlifecycle operation over the JSON API â install (preflight, then\npersist the spec), preflight (the pure impact report, install or\nupdate shape), preview (the update's impact assessment, carrying the\nconfirmation token when the update is destructive), apply (the\nupdate; a destructive one refuses with confirmation_required until\nthe preview's token is presented), delete (explicit confirm: true\nonly; removes the spec alone and every outcome stream it wrote stays\nqueryable under its id) â reading the JSON body from <body.json> (`-`\nfor stdin) and printing the same JSON line POST /api/factory/specs\nanswers; GET /api/factory/specs lists the installed specs and GET\n/api/factory/outcomes reads the streams; exits 0 on success, 1 on a\nnamed refusal, 2 on usage\n\nusage: spiral factory config-diff [--root <dir>]\n\nthe release's default configuration against the user's local one (issue #163): `factory/factory.toml` under <dir> (default: the current directory) compared with `$SPIRAL_HOME/local.toml`, one JSON line classifying every dotted key added (only the local file carries it), removed (only the defaults carry it) or changed (both, different values) - the silent-misconfiguration visibility an upgrade needs; exits 0 when the two documents agree everywhere, 2 on divergence or when either side cannot be read\n\nusage: spiral factory config-merge [--root <dir>]\n\nthe same two documents merged (issue #163): the release defaults with the local values written on top - every local value preserved, every default the local file does not carry filled in, nothing clobbered; one JSON verdict line (`ok`, `merged`, `added_defaults`) then the merged TOML on stdout, exit 0 on success, 2 on a load or parse error\n\nusage: spiral pr import [--repo <owner/name>] [--line <owner/name>]\n           [--limit <n>] [--dry-run] [--root <dir>] [--home <dir>]\n\nthe pull-request import of the factory's line targets (issue #196):\nthe open pull requests of the factory targets (one repository with\n--repo, which must be a declared target; every target without) are\nplanned through the owner's line selection â --line names the owning\nline (a definition declaring exactly one line needs no pick), and a\nplan without a declared route is refused - named, never defaulted\n(an unknown line, an ambiguous definition, an automation id whose\n{{placeholders}} do not render) â and landed, without --dry-run, as\nthe queued span the state fold's own enqueue spelling builds, so an\nimported item enters the pipeline exactly as the intake's events do,\nthe pr, branch, head sha, author and rendered line automation id\nstamped on it. --dry-run plans everything and appends nothing and\nthe report names each import with its item, line and rendered\nautomation id; every refusal is named in the same report. Exits 0\nwhen every import planned (and applied), 1 on a store write failure,\n2 on usage, a definition that loads not or a GitHub read that\nfailed; the dashboard serves the same pass at POST /api/pr_import\n(the JSON body carries repo, line, limit, dry_run)";
+pub const USAGE: &str = "usage: spiral serve [--port 8321] [--bind 127.0.0.1]\n           [--ledger <path>] [--logs-dir <dir>] [--daemon-log <path>]\n           [--daemon-dir <dir>] [--observability <file>]\n\nlocal loopback lifecycle dashboard for the issue-agent daemon\n--observability <file> points at an observability catalog (issue #209):\nthe fan-out of state-fold events to its webhook destinations plus\nGET /api/integrations and the /metrics exposition; empty defers to\nSPIRAL_OBSERVABILITY_CATALOG, then the cwd observability.toml\n\nusage: spiral ingest [--daemon-dir <dir>]\n\none ingest pass of the daemon log and ledger into the trace store;\nprints the report as one JSON line (read, appended, duplicates, parse_errors)\n\nusage: spiral intake\n\nthe relay intake (ADR-0001 D1, issue #40): subscribe to the smee.io\nrelay of the GitHub webhook, verify every event's signature, run the\ndeduplicate / loop-guard / trusted-author / anti-loop / count-ceiling /\ncooldown / hourly-cap / queue gates and append one span per verdict\n(event_seen, queued, skipped, notify_only, queue_full_drop,\nloop_guard_rejection, unmatched_webhook; the connection lifecycle as\nstream_* spans); exits 2 unless [modes] intake = \"on\", and takes the\nrelay URL and hook secret from [intake] in the spiral home's local.toml\n(neither is ever printed); the capability is off by default\n\nusage: spiral owner add <email> --id <opaque-id> [--name <display-name>]\n           [--type human|bot|service] [--status active|inactive]\n           [--disconnected] [--home <dir>]\n       spiral owner remove <email> [--home <dir>]\n       spiral owner show [--home <dir>]\n\nthe account directory of the owner identity resolution (issue #126): the\naccounts a target's `owner` validates against â one row per account,\nkeyed by the email the factory speaks (the portable spelling; an opaque\ninternal id is never accepted as an owner, by add, export or intake).\n`add` records one account (a duplicate email or id is refused) with its\ntype (default human; only a human may own work), its membership (default\nactive) and its subscription connection (default connected;\n--disconnected records it unconnected); `remove` takes one out by email;\n`show` prints the directory as one JSON line. The directory lives in the\nspiral home's owner_directory/ (--home redirects it); a target whose\nowner is missing, not active, not human or disconnected fails the intake\nwith the named reason â the other targets' events queue unaffected.\nExits 0 on success, 1 on I/O or a held row lock (busy is retryable), 2\non usage or validation failures\n\nusage: spiral outbox dispatch [--root <dir>] [--home <dir>]\n           spiral outbox notify --item <item> --event <event> [--body <text>]\n           [--home <dir>] [--root <dir>]\n       spiral outbox status [--home <dir>]\n       spiral outbox pair --owner <email> --channel <channel>\n           --destination <dest> [--home <dir>]\n       spiral outbox pairings [--home <dir>]\n\nthe owner notification delivery (issue #1594): a durable JSONL outbox\nwith deterministic per-post ids, so a retry, a replay or a restart\nposts exactly once. `dispatch` folds every trace item, enqueues the\nparked/failed ones and (mode `on` only) delivers the pending backlog\nthrough the configured connector - mode `off` records nothing, `shadow`\nrecords the resolved destination and payload without sending, and a\nlater `on` pass delivers the shadow backlog safely. `notify` enqueues\none message explicitly (mode-independent). `status` prints the\npending/sent/dead-letter counts and the per-item delivery history;\n`pair`/`pairings` manage the owner's channel connections. Feishu and\nTelegram are real senders (the webhook URL and the bot token come from\nthe environment, never from factory.toml or any span); iMessage is\nstubbed behind the same transport seam. Exits 0 on success, 1 on\nI/O or store failures, 2 on usage or validation failures\n\nusage: spiral report <issue-number> <phase> [message...]\n\nthe builder's issue comment (issue #41): posts one comment of the\n**Issue agent Â· run N Â· phase** shape with the anti-loop marker; the\nrun id, model, repository and marker come from the environment the\nrunner hands the builder (SPIRAL_RUN_ID / SPIRAL_MODEL / SPIRAL_REPO /\nSPIRAL_MARKER, with the daemon's ISSUE_AGENT_* spellings as fallbacks);\nphase is one of queued, start, progress, warn, summary, done, fail;\nexits 0 on a posted comment, otherwise 2\n\nusage: spiral factory check [--root <dir>]\n\nvalidate factory/factory.toml against factory/invariants.toml under <dir>\n(default: the current directory) and print one JSON line: {\"ok\": true,\n\"version\"} with exit 0, or {\"ok\": false, \"errors\"} with exit 2; a\ndeclared target owner (issue #126) must also resolve against the\naccount directory of the spiral home (active membership, a human\naccount, a connected subscription) â every unresolved target is one\nerror; a target with no owner is never checked\n\nusage: spiral factory export [--root <dir>]\n\nthe factory definition under <dir> (default: the current directory)\nserialised back to factory.toml text on stdout (issue #126): the\nemail-only round-trip â a target's owner serialises as the email the\nfactory carries, never an opaque account id, and an owner-less target\ncarries no owner line; exit 0 with the text, 2 when the definition\ndoes not load\n\nusage: spiral score [--item owner/repo#n]\n\nprint one JSON line per run scorecard (ADR-0001 F7) â for one item with\n--item, or for every item of the trace store; finished scorecards are\nalso recorded as scorecard spans, and running the command again appends\nnothing\n\nusage: spiral stage-index up|down [--home <dir>]\n\nthe stage-context\nmigration of the trace store (issue #103): up creates or refreshes the\nstage_index artifact of the store home (schema declaration + one index\nfile per pipeline stage), down removes the artifact whole â no orphaned\nschema after a rollback; both print one JSON line\n\nusage: spiral stage <move|actions|view> [flags]\n\nthe stage-action catalog (issue #188): move a work item between\nstages (`move --item owner/repo#n --to staged --run R [--from staged]\n[--reason text] [--urgent] [--scopes \"move:owner/repo,move:*\"]\n[--root dir] [--home dir]`; the merge is only the guarded one, a raw\nmerge spells nowhere), print the generated catalog (`actions`) or one\nitem's stage facts (`view --item owner/repo#n`); every move plans\nthrough the pure checks â the caller's authority (the item's active\nrun and its move scope), the `[modes] stage` capability gate\n(off/shadow/on; shadow records the decision without folding it), the\noptimistic from-stage, the guarded merge gate and the per-item\n`[budgets]` cooldown â then appends one transition span under the\nitem's per-active-run state lock; a held lock is the 409-style\nconflict (exit 3), never a wait; exits 0 on a move/`actions`/`view`,\n2 on usage, 3 on a conflict (held lock, superseded run), 4 on a\nrefusal (mode off, authority, merge gate, cooldown), 1 on store\nfailures\n\nusage: spiral models plan [--root <dir>] [--model <text>]\n\nthe resolved dispatch plan of a factory's model configuration (issue\n#254): the declared models.chain as the runs walk it â priority order,\nevery entry printed once, stamped with the funding route it dispatches\nthrough (subscription/hosted/byok, default for the empty entry) and\nits origin (primary/fallback, or explicit with --model <text>: the\none selection that stands, the chain not walked; a legacy name with\nno alias is an error, never a silent fallback); one JSON line\n({\"ok\", \"version\", \"explicit\", \"plan\"}), a definition that loads not\nor a chain that does not resolve as {\"ok\": false, \"errors\": [...]} at\nexit 2 (the factory check shape), read-only\n\nusage: spiral models switch --item owner/repo#n (--model <text> | --clear)\n           [--root <dir>] [--store <dir>]\n\npin one idle or waiting work item to a model of the active\nmodels.chain for its later runs (issue #4984): the pinned model heads\nthat item's chain, the other entries stay its fallbacks, factory.toml\nis left alone and --clear removes the pin; an item a run holds or one\nthat is finished is refused with the reason; one model_switched span\nis appended to the item's trail (none when nothing changes) and one\nJSON line printed ({\"ok\", \"item\", \"model\", \"previous\", \"changed\"});\nexits 0 on success, 2 on usage or a refusal, 1 on a store failure\n\nusage: spiral metrics [--last <n>] [--by-factory]\n\nthe fleet metrics of the hill-climbing loop (issue #36) over the\nfinished runs of the trace store, as one JSON object: {\"metrics\":\n{...}}, plus {\"by_factory\": [...]} with --by-factory, the always-on\nintake-source segmentation of issue #106, {\"by_source\": [...]}, and\nthe delivery quality of issue #93; --last <n>\nnarrows the window to the last n items that finished (by item); the\nnumbers are the same as GET /api/metrics reads for the same store\n\nusage: spiral migrate --forward | --reverse\n\nthe store migrations of issue #106, applied to the trace store at\n$SPIRAL_HOME; --forward backfills every span that carries no\nsource_identity with \"unknown\" (historical data classifies under it,\ncreator_identity and origin_ticket stay unset); --reverse strips the\nattribution and cost_scope fields again, including any incorrectly\nassociated records, the data repair a rollback needs; both passes are\nidempotent, rewrite files atomically, never touch span ids or lines\nthey cannot parse, and print one JSON report (mode, files, spans,\nchanged, parse_errors, errors)\n\nusage: spiral experiment list\n\nthe experiment ledger of the hill-climbing loop (issue #38) as one JSON\nline: {\"experiments\": [...]}, in started_ts order â the same list GET\n/api/experiments returns for the same store (issue #38)\n\nusage: spiral update [--check]\n\ncheck for a newer release (--check prints one JSON line with `current`,\n`latest` and `update_available`) or run scripts/install.sh for the latest\nrelease; the running version is what `spiral --version` prints\n\nusage: spiral run [--once] [--interval <seconds>]\n\nthe reactor loop (ADR-0001 D5, issue #26): one pass is load (an invalid\nfactory prints the problems and exits 2), ingest the daemon log and\nGitHub, fold every item, decide, execute each action under its\ncapability's mode, and print one JSON pass line to stderr (ts, items,\nactions, done, shadow, failed); sleeps --interval seconds (default 30)\nbetween passes, or exits after one pass with --once\n\nusage: spiral analyze [--dry-run]\n\none pass of the engine analysis (ADR-0001 D8, issue #37): the failure\nsignatures of the last improve.window_items items (default 30) counted,\nthe candidates under improve.min_count and improve.max_open proposed by\nthe agent chain, and each validated proposal opened as one\nfactory-improvement-labelled issue (or rehearsed, when the improve mode\nis shadow); appends one analysis_run span, the mark spiral run reads â\nanalysis starts at most once per improve.every_hours (default 24);\n--dry-run performs no effect and appends no span\n\nusage: spiral release-check <owner/repo>\n\nprint the release decision of one target (ADR-0001 D7, issue #33) as\none JSON line â {\"decision\":\"ship\", tag, items, notes} or\n{\"decision\":\"hold\", reasons} â read-only: GitHub is read, and no\nrelease is created, no span is appended; a repo that is no factory\ntarget exits 2\n\nusage: spiral automation <verb> [...]\n\nthe declarative automation lifecycle (issue #101): validate a YAML\nautomation document (`validate <file>`), print the plan the document\nwould apply (`plan <file>`, one JSON line with the plan token), apply\nit under that token (`apply <file> --token <token>` â the token is\nre-derived at apply time, so any drift between plan and apply is\nrefused), show the live state (`show`), batch-validate or rotate\ncredentials (`credentials-validate <ref>...` reads the index once for\nany number of refs; `credentials-rotate <id> --fingerprint <f>`\nbumps the credential epoch, never the revision, so in-flight plans\nstay valid), reverse an ownership migration\n(`reverse-owner <name>`), merge freshly-discovered bindings\n(`refresh <file>` â a pinned binding is never touched), or fold an\napi-side view sync (`sync-views <view> <automation>...` â a change\nthe YAML schema cannot express is refused, never dropped); exits 0 on\nsuccess, 1 on I/O or a held row lock, 2 on usage or validation\nfailures, 3 on a refused fold\n\nusage: spiral hooks status\n       spiral hooks sync <owner/repo> [--force] [--workspace <id>]\n\nthe webhook lifecycle (issue #108): `status` prints one JSON line\n{\"hooks\": {\"schema\", \"fresh_window_s\", \"repos\": [...]}} â the\nreadiness projection of the hook ledger (state, hook-exists,\nsecret-configured, workspaces, last-delivery freshness of every\nmanaged repository; no secret material anywhere, the boolean only).\n`sync` ensures the workspace's hook on the repository: it shares the\nprovisioned one, adopts a same-url hook GitHub already carries\n(updating its secret), or creates a fresh hook with a fresh signing\nsecret (held encrypted at rest, printed nowhere); --force takes the\nslot past a stale or stuck claim (the manual sync fallback â the\ndisplaced holder is what the sync reports), --workspace <id> names\nthe claiming workspace (default local); failures print a kind name\nonly (gh stderr and every secret stay out of the process's output);\nGET /api/hooks serves the same projection, ?fresh_s=<seconds> is the\ndelivery-freshness window\n\nusage: spiral credproxy add-token <member> <provider> <token> [--key-file <path>]\n       spiral credproxy status\n       spiral credproxy bump <credential-id> <new-token> [--key-file <path>]\n       spiral credproxy revoke <credential-id>\n       spiral credproxy rotate-owner <credential-id> <new-member>\n       spiral credproxy serve <credential-id> [--port <port>] [--key-file <path>]\n\nthe subscription credential proxy (issue #102): add or rotate a\nmember's subscription token in the sealed credential store (at-rest:\nAES-like keystream seal over SHA-256; the key never touches the\ndisk), revoke it (open leases are reclaimed), rotate the credential's\nowner (open leases move to revalidating), print the store's status,\nor serve the loopback proxy the leased agent runs send their provider\ntraffic through (bound to 127.0.0.1 only; the lease id arrives in the\nX-Spiral-Lease header; redirects are refused, bodies are capped, and\nevery response is redacted of the leased token). The master key comes\nfrom SPIRAL_CREDPROXY_KEY or --key-file <path>; it is never printed\nor stored\n\nusage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties â the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential; taskless\nruns reserve the next turn instead of consuming one, and duplicate\ndeliveries never spend a second one. Exits 0 on success, 1 on I/O or\na held row lock (busy is retryable), 2 on usage or validation failures\n\nusage: spiral verify quality capture|check|propose [--root <dir>]\n\nthe ratcheting code-quality budget (issue #116): capture measures the\ncodebase once and writes the `[quality_budget]` into\nfactory/factory.toml â the baseline, lowered but never raised unless\n--allow-raise is given, and every overridden raise is logged as a\nquality_budget_raised span with the old value, the new value and the\ntimestamp; check measures the same way and enforces the budget as one\nJSON report (pass/fail per metric with the value, the budget and the\ndelta; exit 1 on any regression, a skipped pass with no budget), and\nis what `factory check` runs inside CI so regressing a metric fails\nthe factory step; propose is the drift guard â the limits the improved\ncodebase calls for, with the exact section text to capture\n\nusage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI pipeline optimizer's plan (issue #118): the changed file paths\nof a pull request classified with the committed [ci] rules and one\nJSON line printed ({\"classification\", \"full_ci\", \"selected\", \"skipped\",\n\"post_merge_manifest_validation\", \"allowlist_hits\", \"mode\",\n\"spans_recorded\"}); config-only changes keep the build and the\nsecurity scans and skip the integration and e2e suites, a workspace\nmanifest touch arms the post-merge manifest validation, and every\nsecurity-allowlist or unclassified path folds to full CI; with --item\nand --record the ci_classified and ci_jobs_selected spans are appended\nto the trace store (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record]\n           [--root <dir>] [--store <dir>] [--run <n>]\n\nthe post-merge manifest validation (issue #118): the declared check\nidentifiers of the checkout (rust/Cargo.toml workspace members plus\nthe factory definition's frozen paths) resolved against the files that\nexist; prints {\"ok\", \"declared\", \"unresolved\", \"mode\"} and exits 0\nwhen every identifier resolves, 1 with the unresolved list otherwise;\nwith --item and --record the ci_postmerge_verified or\nci_postmerge_failed span is appended (only under [modes] optimize !=\noff)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233): the CI-wait step the daemon calls\nevery interval after opening the pull request - one bounded gh read\nof the status rollup folded into the dependency-aware grace rule and\nprinted as one JSON line; while a prerequisite check is pending or in\nprogress the grace clock is reset to zero, so an aggregator check\nwhose prerequisite jobs are still running can never expire the\nwindow; the clock only burns once everything registered is terminal,\nan expiry records the ci_grace_expired span and marks the run failed\nwith the reason \"grace period expired while waiting for dependent\ncheck registration\"; exits 0 ready to merge, 1 failed, 3 keep\npolling, 2 on usage or gh errors\n\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--store <dir>] [--run <n>] [--max-rounds <n>]\n           [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212): the item's newest failing\nci_completed fact evaluated against the feedback rounds its pull request\nalready spent, one JSON line printed (decision no_failure, in_flight,\nretried or exhausted â a round for a SHA already queued and\nunanswered is the per-PR lock, the exhausted line is recorded once\nand escalates to a human); with --record the ci_feedback_retried span\n(or the once-only ci_feedback_exhausted one) is appended, the span-id\ndedup serializing concurrent requeues per PR; --log-file cuts the\ntail from a failing log (last tail-lines lines, then a character\nceiling, the most recent kept); the round limit and tail length come\nfrom the factory's [ci_feedback] table and flag overrides; --check\nevaluates without touching the store\n\nusage: spiral ci repair --repo <owner/name> --branch <name> --head <sha>\n           [--default-branch <name>] [--max-open <n>] [--open-window-s <s>]\n           [--name <check-name>] [--log-file <path>] [--check] [--record]\n           [--root <dir>] [--store <dir>]\n\nthe main-branch CI-failure repair intake (issue #202): the step the\ndaemon calls when the default branch's checks go red - there is no\npull request for the feedback loop to follow, so the intake records\nthe failure as a repair; the store's open intake spans decide one\nJSON line (decision nothing_failed, wrong_branch, already_tracked,\nrepo_limit or created â the origin-based dedup is one repair per\n(branch, head), the live ceiling default 2 with a one-week openness\nwindow the aged intakes age out of), the created (or, once per head,\nthe capped) span is appended under --record and the span-id dedup\nserializes concurrent intakes per origin\n\n\nusage:  template register <dir> [--home <dir>]\n       spiral template list [--home <dir>]\n\nthe workspace template registry (issue #128): register validates a\ntemplate directory (`template.toml`, an optional `files/` tree, an\noptional `scripts/` tree) and stamps its content hash â script bytes\nare stored exactly as given, never trimmed; list prints one JSON line\nper registered template\n\nusage: spiral workspace init <template> <name> [--repo <owner/name>]\n           [--base <branch>] [--branch <branch>] [--dest <dir>]\n           [--idempotency-key <key>] [--home <dir>]\n       spiral workspace migrate up|down [--home <dir>]\n\nthe workspace initialization (issue #128): init allocates the name\nunder an advisory lease, materialises the template's files byte-exact,\nruns its script steps in order (`sh -c`; a script-only setup clears no\nmodel or billing gate) and opens the pull request with conflict retry;\nthe same --idempotency-key resumes an interrupted setup without\nrepeating a side effect. migrate is the two artifacts' migration: up\ncreates or refreshes the templates registry and the setups artifact,\ndown removes both whole â no orphaned schema after a rollback\n\nusage: spiral batch submit (--items <ref1,ref2,...> | --file <items.json>)\n           [--concurrency <n>] [--timeout-secs <s>] [--retry-limit <n>]\n           [--max-prs-per-repo <n>] [--window-secs <s>] [--batch-id <id>]\n           [--worktree-root <dir>] [--home <dir>]\n       spiral batch status <batch-id> [--now <unix-seconds>] [--home <dir>]\n       spiral batch export <batch-id> [--now <unix-seconds>] [--home <dir>]\n\nthe batch job orchestrator (issue #264): submit queues a list of work\nitems (owner/repo#n references, or a JSON file of reference strings\nand/or {\"id\",\"repo\"} descriptors) as one batch; status prints the\nbatch's counts and per-task states as one JSON line; export prints the\nbulk result export as one JSON object per line (status, duration,\nretry count, failure reason). The concurrency limit gates dispatch,\nevery attempt provisions a fresh worktree at <worktree-root>/<batch>/<task>-attempt-<n>, timeouts kill the agent process, and a\nrepository at its sliding-window PR cap is dispatched around; record\nthe executor's callbacks against <state>/<batch-id>.json (complete_task,\nfail_task, record_pr mutate nothing else). POST /api/batch, GET\n/api/batch/{id}, GET /api/batch/{id}/export and GET /api/batch serve\nthe same state from the dashboard; --home redirects the spiral home\nboth edges read. Exits 0 on success, 1 on I/O, 2 on usage or\nvalidation failures\n\n\nusage: spiral sync up|down [--home <dir>]\n       spiral sync binding <owner/name> --credential <key-id> [--actor <login>] [--drop-actor <login>] [--remove] [--home <dir>]\n       spiral sync status [<owner/name>] [--home <dir>]\n       spiral sync actors <owner/name> list|eligible|credential [--members <m1,m2,...>] [--home <dir>]\n       spiral sync enqueue <owner/name> --delivery <id> [--event <type>] [--action <name>] [--head <sha>] [--body-file <path>]\n       spiral sync coalesce <owner/name> [--home <dir>]\n       spiral sync reconcile [--repo <owner/name>] [--force] [--limit <n>] [--home <dir>]\n\nthe durable Git sync source (issue #182): up creates or refreshes the\nsync artifact (schema, bindings, source records, reconcile state, the\nmkdir locks in the annotated binding-then-source order) and scaffolds\nthe factory targets' bindings, down removes it whole - no orphans\nafter a rollback; binding is the definition's one locked write (the\ncredential reference by key id, never a secret; the service-actor\nregistry is the filter credential lookups, member counts and token\nresolutions read); status prints the versioned source records\n(generation, cursor, claim, inbox) as one JSON line; enqueue is the\nbatched receipt of one webhook event (the burst path one committed\nwrite covers); coalesce runs the push coalescing once; reconcile runs\none bounded pass of the open PR rows off the checkout's factory\n(idempotent, position-paged, rate-limit aware, serialized across\nreplicas - a deleted repository or a removed PR surfaces as a named\nsync_error row, never a closure). exits 0 on success, 1 on I/O or a\nheld lock (busy is retryable), 2 on usage\n\nusage: spiral factory validate [--root <dir>] [--strict]\n\nthe schema-first pipeline-definition check (issue #215): the same load,\nquality-budget enforcement and owner resolution `factory check` runs,\nplus the cross-field warnings of the parked sections - a section\nconfigured while the capability that reads it stands off (an [ci] table\nwith [modes] optimize = \"off\", an [intake_routing] table with intake =\n\"off\"). Every error names its full field path and a concrete example of\na valid value, every warning names the section, the gating mode and\nwhat would light it up; the JSON line carries `ok`, `version`, `errors`\nand `warnings` - a parked section is never itself a failure, and\n--strict makes it one (the CI or pre-restart gate that wants the whole\ndefinition honest). Exit 0 when only warnings stand, 2 with --strict\nor on any error\n\nusage: spiral factory diff --against <path> [--root <dir>]\n\nthe upgrade diff of the pipeline definition (issue #215): the local\nfactory/factory.toml under <dir> compared leaf-path by leaf-path\nagainst the reference definition at <path> (a factory.toml file, a\nfactory/ directory, or a checkout root holding one - the reference may\ncome from another Spiral version's checkout, the schemas may disagree,\nthe value trees do not care) and one JSON line printed: {\"ok\", \"same\",\n\"added\" (paths only the reference carries - the new defaults),\n\"removed\" (paths only the local definition carries), \"changed\" (paths\nboth carry with different values - every entry names both sides)}.\nExits 0 when the definitions agree, 1 when they differ (the diff(1)\ncontract), 2 when either side cannot be read\n\nusage: spiral factory merge --against <path> [--root <dir>]\n           [--out <file>] [--force]\n\nthe upgrade merge of the pipeline definition (issue #215): the\nreference's new defaults applied into the local definition with every\nlocal customization preserved - the applied paths are listed, the\npaths the local value kept are flagged as `preserved` (both values\nnamed, the manual-review list), and paths only the local definition\ncarries are carried through and flagged (`local_only`); the merged\ndefinition is written to --out when given (an existing file needs\n--force; nothing is overwritten silently) or printed as the\n`merged_toml` text; exits 2 when either side cannot be read or the\nmerged document cannot be serialised - never a partial document\n\nusage: spiral factory sync [--live <file>] [--write] [--seed] [--root <dir>]\n           [--out <file>] [--force]\n\nthe live settings sync (issue #196): the definition's reapplication\nagainst the live workspace settings - the concurrency, the review\nthresholds and the fleet memberships the runtime actually holds, read\nfrom the canonical settings text of <file>. The dry-run (default)\nprints the report as one JSON line - every declared setting a\n`written` entry, everything the definition does not declare a\n`preserved` one - and writes nothing. --write (which needs --live)\nrewrites the live file in the canonical settings text and ONLY when\nthe report moves something: a no-op plan writes nothing, so a\nsettings file the definition declares no thresholds for stays\nbyte-identical on disk. --seed is the first-load direction: the live\nvalues materialize into the fields the definition lacks (the\nconcurrency, the thresholds, the fleets) and the seeded definition\nprints as factory.toml text on stdout (--out writes it; an existing\nfile needs --force), never overwriting the configuration silently.\nExits 0 on success, 2 on usage, a definition that loads not or an\nunreadable live file\n\nusage: spiral factory spec <op> <body.json> [--home <dir>]\n\nthe factory-spec lifecycle's CLI edge (issue #299): <op> runs one\nlifecycle operation over the JSON API â install (preflight, then\npersist the spec), preflight (the pure impact report, install or\nupdate shape), preview (the update's impact assessment, carrying the\nconfirmation token when the update is destructive), apply (the\nupdate; a destructive one refuses with confirmation_required until\nthe preview's token is presented), delete (explicit confirm: true\nonly; removes the spec alone and every outcome stream it wrote stays\nqueryable under its id) â reading the JSON body from <body.json> (`-`\nfor stdin) and printing the same JSON line POST /api/factory/specs\nanswers; GET /api/factory/specs lists the installed specs and GET\n/api/factory/outcomes reads the streams; exits 0 on success, 1 on a\nnamed refusal, 2 on usage\n\nusage: spiral factory config-diff [--root <dir>]\n\nthe release's default configuration against the user's local one (issue #163): `factory/factory.toml` under <dir> (default: the current directory) compared with `$SPIRAL_HOME/local.toml`, one JSON line classifying every dotted key added (only the local file carries it), removed (only the defaults carry it) or changed (both, different values) - the silent-misconfiguration visibility an upgrade needs; exits 0 when the two documents agree everywhere, 2 on divergence or when either side cannot be read\n\nusage: spiral factory config-merge [--root <dir>]\n\nthe same two documents merged (issue #163): the release defaults with the local values written on top - every local value preserved, every default the local file does not carry filled in, nothing clobbered; one JSON verdict line (`ok`, `merged`, `added_defaults`) then the merged TOML on stdout, exit 0 on success, 2 on a load or parse error\n\nusage: spiral pr import [--repo <owner/name>] [--line <owner/name>]\n           [--limit <n>] [--dry-run] [--root <dir>] [--home <dir>]\n\nthe pull-request import of the factory's line targets (issue #196):\nthe open pull requests of the factory targets (one repository with\n--repo, which must be a declared target; every target without) are\nplanned through the owner's line selection â --line names the owning\nline (a definition declaring exactly one line needs no pick), and a\nplan without a declared route is refused - named, never defaulted\n(an unknown line, an ambiguous definition, an automation id whose\n{{placeholders}} do not render) â and landed, without --dry-run, as\nthe queued span the state fold's own enqueue spelling builds, so an\nimported item enters the pipeline exactly as the intake's events do,\nthe pr, branch, head sha, author and rendered line automation id\nstamped on it. --dry-run plans everything and appends nothing and\nthe report names each import with its item, line and rendered\nautomation id; every refusal is named in the same report. Exits 0\nwhen every import planned (and applied), 1 on a store write failure,\n2 on usage, a definition that loads not or a GitHub read that\nfailed; the dashboard serves the same pass at POST /api/pr_import\n(the JSON body carries repo, line, limit, dry_run)";
 
 /// Wall-clock seconds since the epoch - the edge-only clock: ADR-0001 D2
 /// (the pure core takes time as a parameter; `spiral-cli` owns all I/O,
@@ -2776,6 +2777,7 @@ fn api_workitems(options: &Options, credential: &RequestCredential, query: &str)
     if let Some(wanted) = &status_filter {
         filter_status(&mut payload, wanted);
     }
+    recheck_cli_updates(&mut payload, &options.factory_root_path());
     // The scoped field gate (issue #124): the optional task and
     // role/creator fields ship only to callers holding the field scope.
     gate_provenance(&mut payload, credential);
@@ -2784,6 +2786,35 @@ fn api_workitems(options: &Options, credential: &RequestCredential, query: &str)
         payload.to_string().as_bytes(),
         "application/json; charset=utf-8",
     )
+}
+
+/// A card offered against an older minimum is withdrawn (issue #5060).
+/// An unloadable factory leaves the cards as they are.
+fn recheck_cli_updates(payload: &mut Value, root: &std::path::Path) {
+    let Some(rows) = payload.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut factory = None;
+    for row in rows {
+        let repo = row
+            .get("item")
+            .and_then(Value::as_str)
+            .and_then(|item| item.split_once('#'))
+            .map(|(repo, _)| repo.to_string());
+        let (Some(repo), Some(slot)) = (repo, row.get_mut("cli_update")) else {
+            continue;
+        };
+        let loaded =
+            factory.get_or_insert_with(|| spiral_store::factory_files::load_factory(root).ok());
+        let Some((factory, _, _)) = loaded else {
+            return;
+        };
+        if let Ok(mut card) = serde_json::from_value::<spiral_core::cli_version::Card>(slot.clone())
+        {
+            card.recheck(factory.agent_settings(&repo).min_cli_version.as_deref());
+            *slot = serde_json::to_value(card).unwrap_or(Value::Null);
+        }
+    }
 }
 
 /// The `?status=` filter of the work-items read (issue #189): the parsed
@@ -2812,7 +2843,7 @@ fn parse_status_filter(query: &str) -> Result<Option<Vec<ItemState>>, String> {
                         "unknown status '{word}' - the accepted spellings are the item-state \
                          names: seen, queued, building, verifying, review_pending, merged, \
                          released, live, closed, answered, failed, parked, rolled_back, \
-                         interrupted, partial, archived"
+                         interrupted, partial, blocked, archived"
                     ))
                 }
             }
@@ -3118,6 +3149,15 @@ pub fn workitems_payload(home: &str) -> Value {
             );
             // The raised needs-you flag (issue #5176): its own field,
             // never part of `state`; null when nothing is raised.
+            // The CLI update card (issue #5060).
+            if view.state == Some(ItemState::Parked) {
+                if let Some(card) = spiral_core::cli_version::card(spans) {
+                    obj.insert(
+                        "cli_update".into(),
+                        serde_json::to_value(card).unwrap_or(Value::Null),
+                    );
+                }
+            }
             obj.insert(
                 "needs_you".into(),
                 serde_json::to_value(spiral_core::needs_you::fold(spans)).unwrap_or(Value::Null),
@@ -3193,15 +3233,23 @@ pub fn workitems_payload(home: &str) -> Value {
 /// directories; the batch read walks `traces/` and propagates a
 /// listing failure): 200 `ok` when both pass, 503 with the cause when
 /// either fails. Never crashes the server on bad data.
-fn api_health(options: &Options) -> Vec<u8> {
+fn api_health(options: &Options, credential: Option<&RequestCredential>) -> Vec<u8> {
     let home = resolve_home(options);
-    let payload = match std::panic::catch_unwind(|| health_payload(&home)) {
+    let mut payload = match std::panic::catch_unwind(|| health_payload(&home)) {
         Ok(p) => p,
         Err(_) => serde_json::json!({
             "status": "degraded",
             "error": "RuntimeError: health probe panicked",
         }),
     };
+    // Which state this dashboard reads and writes (issue #5254).
+    payload["state"] = spiral_store::state_root::describe(&home);
+    // The root names the user's home folder: provenance readers only.
+    if !credential.is_some_and(RequestCredential::reads_provenance) {
+        if let Some(state) = payload["state"].as_object_mut() {
+            state.remove("root");
+        }
+    }
     let (code, body) = if payload.get("status").and_then(Value::as_str) == Some("ok") {
         (200, payload)
     } else {
@@ -3387,8 +3435,8 @@ pub fn scorecards_payload(home: &str) -> Value {
     scorecards_payload_for(home, None)
 }
 
-/// [`scorecards_payload`] for one caller. `last_reply` quotes a run's
-/// transcript, so a card keeps it only for a credential that may read that
+/// [`scorecards_payload`] for one caller. `last_reply` and `failure_cause`
+/// quote a run, so a card keeps them only for a credential that may read that
 /// item's runs.
 fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) -> Value {
     let home = if home.is_empty() {
@@ -3396,10 +3444,13 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
     } else {
         PathBuf::from(home)
     };
-    let on_error = |message: String| {
+    // The cause (a path, an OS error) goes to the log, never the payload
+    // (issue #5015).
+    let on_error = |cause: String| {
+        eprintln!("scorecards read failed: {cause}");
         serde_json::json!({
             "scorecards": [],
-            "error": message.chars().take(200).collect::<String>(),
+            "error": "the trace store could not be read",
         })
     };
     let store = match TraceStore::open(&home) {
@@ -3413,6 +3464,15 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
         Ok(batch) => batch,
         Err(e) => return on_error(format!("trace store listing: {e}")),
     };
+    // Named as `/api/workitems` names them: their runs are unknown here.
+    let unreadable: Vec<String> = batch
+        .unreadable()
+        .into_iter()
+        .map(|(item, fault)| {
+            eprintln!("scorecards: unreadable trace for {item}: {fault}");
+            item.to_string()
+        })
+        .collect();
     let (spans_by_item, _) = batch.into_spans();
     /// Chronological sort key of a span timestamp (an alias for
     /// bookkeeping here).
@@ -3456,6 +3516,7 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
             });
             if !reads_run {
                 card.last_reply = None;
+                card.failure_cause = None;
             }
             serde_json::to_value(&card).unwrap_or_default()
         })
@@ -3466,6 +3527,9 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
     // Absent while nothing stopped: the empty shape stays as it was.
     if !reason_classes.is_empty() {
         payload["reason_classes"] = serde_json::json!(reason_classes);
+    }
+    if !unreadable.is_empty() {
+        payload["unreadable_items"] = serde_json::json!(unreadable);
     }
     payload
 }
@@ -3598,7 +3662,11 @@ pub fn hooks_payload(home: &str, fresh_s: f64) -> Value {
 /// newest first. The optional `?limit=<n>` names the tail's length
 /// (default [`crate::notify::LOG_LIMIT`], capped); anything unreadable
 /// is the default. A missing log is an empty list.
-fn api_notifications(options: &Options, query: &str) -> Vec<u8> {
+fn api_notifications(
+    options: &Options,
+    query: &str,
+    credential: Option<&RequestCredential>,
+) -> Vec<u8> {
     let home = options.home.clone();
     let limit = parse_query(query)
         .iter()
@@ -3606,13 +3674,14 @@ fn api_notifications(options: &Options, query: &str) -> Vec<u8> {
         .and_then(|(_, value)| value.parse::<usize>().ok())
         .unwrap_or(crate::notify::LOG_LIMIT)
         .clamp(1, 500);
-    let payload = match std::panic::catch_unwind(|| notifications_payload(&home, limit)) {
-        Ok(p) => p,
-        Err(_) => serde_json::json!({
-            "notifications": {"schema": 0, "events": []},
-            "error": "RuntimeError: notifications build panicked",
-        }),
-    };
+    let payload =
+        match std::panic::catch_unwind(|| notifications_payload_for(&home, limit, credential)) {
+            Ok(p) => p,
+            Err(_) => serde_json::json!({
+                "notifications": {"schema": 0, "events": []},
+                "error": "RuntimeError: notifications build panicked",
+            }),
+        };
     send(
         200,
         payload.to_string().as_bytes(),
@@ -3624,12 +3693,38 @@ fn api_notifications(options: &Options, query: &str) -> Vec<u8> {
 /// watcher appends, newest first - the events as
 /// `spiral_core::notifications::AttentionEvent` serialised them.
 pub fn notifications_payload(home: &str, limit: usize) -> Value {
+    notifications_body(&read_notifications(home, limit))
+}
+
+/// [`notifications_payload`] for one caller. An event that quotes a run
+/// keeps those words only for a credential that may read that item's runs.
+fn notifications_payload_for(
+    home: &str,
+    limit: usize,
+    credential: Option<&RequestCredential>,
+) -> Value {
+    let mut events = read_notifications(home, limit);
+    for event in &mut events {
+        let reads_run = credential.is_some_and(|caller| {
+            caller.allows("read", "runs") && caller.resource_allowed("runs", Some(&event.item))
+        });
+        if !reads_run {
+            event.withhold_run_words();
+        }
+    }
+    notifications_body(&events)
+}
+
+fn read_notifications(home: &str, limit: usize) -> Vec<spiral_core::notifications::AttentionEvent> {
     let home = if home.is_empty() {
         spiral_home()
     } else {
         PathBuf::from(home)
     };
-    let events = spiral_store::notifications::read_events(&home, limit);
+    spiral_store::notifications::read_events(&home, limit)
+}
+
+fn notifications_body(events: &[spiral_core::notifications::AttentionEvent]) -> Value {
     serde_json::json!({
         "notifications": {
             "schema": spiral_core::notifications::SCHEMA_VERSION,
@@ -4094,10 +4189,76 @@ fn api_trigger_update(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+/// Run one delete route's removal under the destructive-action audit
+/// (issue #5092). The body's optional `reason` rides the record.
+fn audited_delete<E>(
+    options: &Options,
+    caller_id: Option<&str>,
+    request: &Request,
+    action: &str,
+    target: &str,
+    remove: impl FnOnce() -> Result<Option<std::io::Result<usize>>, E>,
+) -> Result<bool, RemovalError<E>> {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let reason = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("not stated by the caller");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let ts = spiral_core::lifecycle::iso(Some(now.as_secs_f64())).unwrap_or_default();
+    let correlation = spiral_core::span::span_id(
+        "api_request",
+        &format!(
+            "{}:{}:{}",
+            now.as_nanos(),
+            std::process::id(),
+            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ),
+    );
+    let root = if options.factory_root.is_empty() {
+        std::path::Path::new(".")
+    } else {
+        std::path::Path::new(&options.factory_root)
+    };
+    let factory = spiral_store::factory_files::load_factory(root)
+        .map_or_else(|_| "unknown".to_string(), |(_, _, version)| version);
+    audit::audited_removal(
+        Path::new(&options.home),
+        &audit::Removal {
+            action,
+            target,
+            caller: audit::Caller::ApiRequest,
+            caller_id,
+            reason,
+            correlation: &correlation,
+            ts: &ts,
+            factory: &factory,
+        },
+        remove,
+    )
+}
+
+/// The answer when a removal saved and its audit record did not.
+fn audit_failed(error: &std::io::Error) -> Vec<u8> {
+    send(
+        500,
+        serde_json::json!({"ok": false, "error": "audit_failed",
+            "message": format!("removed, but the audit record was not written: {error}")})
+        .to_string()
+        .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// `POST /api/triggers/delete`: remove one rule by id. `200` with
 /// `deleted: true`; `404` an id the table does not hold, `500` an I/O
 /// failure.
-fn api_trigger_delete(options: &Options, request: &Request) -> Vec<u8> {
+fn api_trigger_delete(options: &Options, caller_id: Option<&str>, request: &Request) -> Vec<u8> {
     let home = PathBuf::from(&options.home);
     // The feature is strictly opt-in (issue #131): a write against an
     // unmigrated store refuses cleanly, with the migration hint, before
@@ -4135,17 +4296,23 @@ fn api_trigger_delete(options: &Options, request: &Request) -> Vec<u8> {
             json!({"ok": false, "error": "bad_body", "message": "id is required"}),
         );
     };
-    match trigger_state::delete_rule(&home, id) {
+    let outcome = audited_delete(options, caller_id, request, "trigger_delete", id, || {
+        Ok::<_, std::io::Error>(trigger_state::delete_rule(&home, id)?.then(|| {
+            trigger_state::list_rules(&home).map(|read| read.rules.len() + read.parse_errors)
+        }))
+    });
+    match outcome {
         Ok(true) => json(200, json!({"ok": true, "deleted": true})),
         Ok(false) => json(
             404,
             json!({"ok": false, "error": "unknown_rule",
                 "message": format!("no rule of id {id:?}")}),
         ),
-        Err(e) => json(
+        Err(RemovalError::Remove(e)) => json(
             500,
             json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
         ),
+        Err(RemovalError::Audit(e)) => audit_failed(&e),
     }
 }
 
@@ -5171,7 +5338,7 @@ fn api_pipeline_create(options: &Options, request: &Request) -> Vec<u8> {
 /// `name`. `200` with `deleted: true`; `404` a name the store does not
 /// hold, `400` a missing name or one no safe store key, `500` an I/O
 /// failure.
-fn api_pipeline_delete(options: &Options, request: &Request) -> Vec<u8> {
+fn api_pipeline_delete(options: &Options, caller_id: Option<&str>, request: &Request) -> Vec<u8> {
     let json = |code: u16, value: Value| {
         send(
             code,
@@ -5190,22 +5357,26 @@ fn api_pipeline_delete(options: &Options, request: &Request) -> Vec<u8> {
         );
     };
     let home = PathBuf::from(&options.home);
-    match pipeline_store::delete(&home, name) {
+    let outcome = audited_delete(options, caller_id, request, "pipeline_delete", name, || {
+        Ok(pipeline_store::delete(&home, name)?.then(|| Ok(pipeline_store::list(&home).len())))
+    });
+    match outcome {
         Ok(true) => json(200, json!({"ok": true, "deleted": true})),
         Ok(false) => json(
             404,
             json!({"ok": false, "error": "unknown_pipeline",
                 "message": format!("no pipeline of name {name:?}")}),
         ),
-        Err(pipeline_store::PipelineStoreError::BadName(_)) => json(
+        Err(RemovalError::Remove(pipeline_store::PipelineStoreError::BadName(_))) => json(
             400,
             json!({"ok": false, "error": "bad_name",
                 "message": format!("pipeline name {name:?} is not a safe store key")}),
         ),
-        Err(e) => json(
+        Err(RemovalError::Remove(e)) => json(
             500,
             json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
         ),
+        Err(RemovalError::Audit(e)) => audit_failed(&e),
     }
 }
 
@@ -5447,7 +5618,8 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
 /// GET /api/runs/{item}/activity (issue #5310) - the tool calls the
 /// newest run (or `?run=N`) has started and not ended, with their
 /// arguments so far. Each answer replaces the one before it. A finished
-/// run has none. Authorized like the logs route.
+/// run has none. `summary` counts how the run's calls ended (issue #4854),
+/// or says why it cannot. Authorized like the logs route.
 fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
     let json = |code: u16, value: Value| {
         send(
@@ -5487,40 +5659,76 @@ fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> 
             serde_json::json!({"error": "no_run", "message": format!("{item_text}: no such run")}),
         );
     };
-    let answer = |ended: bool, calls: Vec<spiral_core::run_activity::UnfinishedCall>| {
-        json(
-            200,
-            serde_json::json!({"ok": true, "item": item_text, "run": run,
-                "ended": ended, "calls": calls}),
-        )
+    // The newest of the run's two boundary spans says whether it is over,
+    // and a run that a later one followed is over too.
+    let ended = runs.last() != Some(&run)
+        || spans
+            .iter()
+            .rev()
+            .filter(|span| span.run == Some(run))
+            .find(|span| span.kind == "run_started" || span.kind == "run_finished")
+            .is_some_and(|span| span.kind == "run_finished");
+    let read = run_transcript(options, store.home(), &item, run);
+    let (calls, summary) = match read {
+        Ok(Some((session, messages))) => {
+            let calls = match ended {
+                true => Vec::new(),
+                false => spiral_core::run_activity::unfinished_calls(&item, &session, &messages),
+            };
+            let summary = match run_window(&spans, run) {
+                Some(window) => spiral_core::run_activity::call_summary(
+                    &item, &session, &messages, ended, window,
+                )
+                .ok_or("the transcript is not this item's"),
+                None => Err("this run has no recorded start"),
+            };
+            (calls, summary)
+        }
+        // A run that has written no session yet, or one run elsewhere.
+        Ok(None) => (Vec::new(), Err("no session on this machine for this run")),
+        Err(e) if !ended => {
+            return json(
+                502,
+                serde_json::json!({"error": "transcript", "message": e}),
+            )
+        }
+        Err(_) => (Vec::new(), Err("the transcript cannot be read")),
     };
-    // The newest of the run's two boundary spans says whether it is over.
-    let ended = spans
-        .iter()
-        .rev()
-        .filter(|span| span.run == Some(run))
-        .find(|span| span.kind == "run_started" || span.kind == "run_finished")
-        .is_some_and(|span| span.kind == "run_finished");
-    if ended || runs.last() != Some(&run) {
-        return answer(true, Vec::new());
-    }
-    match unfinished_tool_calls(options, store.home(), &item, run) {
-        Ok(calls) => answer(false, calls),
-        Err(e) => json(
-            502,
-            serde_json::json!({"error": "transcript", "message": e}),
-        ),
-    }
+    let summary = match summary {
+        Ok(summary) => serde_json::json!(summary),
+        Err(why) => serde_json::json!({"unavailable": why}),
+    };
+    json(
+        200,
+        serde_json::json!({"ok": true, "item": item_text, "run": run,
+            "ended": ended, "calls": calls, "summary": summary}),
+    )
 }
 
-/// The run's session, named by its log, read from the agent's transcript.
-/// A run that has written no session yet has no calls.
-fn unfinished_tool_calls(
+/// From the run's `run_started` up to the next run's.
+fn run_window(spans: &[Span], run: u64) -> Option<spiral_core::run_activity::RunWindow> {
+    let started = |of: &dyn Fn(u64) -> bool| {
+        spans
+            .iter()
+            .filter(|span| span.kind == "run_started" && span.run.is_some_and(of))
+            .filter_map(|span| spiral_core::stage_action::ts_epoch_s(&span.ts))
+            .map(|secs| (secs * 1000.0) as u64)
+            .min()
+    };
+    Some(spiral_core::run_activity::RunWindow {
+        start: started(&|other| other == run)?,
+        end: started(&|other| other > run),
+    })
+}
+
+/// The run's session, named by its log: the session and its newest
+/// messages, read once. `None` when the run names none.
+fn run_transcript(
     options: &Options,
     home: &std::path::Path,
     item: &ItemRef,
     run: u64,
-) -> Result<Vec<spiral_core::run_activity::UnfinishedCall>, String> {
+) -> Result<Option<(Value, Value)>, String> {
     // Where a run log may be: the daemon's runs directory, `spiral run`'s
     // own and the store's mirror.
     let daemon = Some(options.daemon_dir.clone())
@@ -5537,21 +5745,20 @@ fn unfinished_tool_calls(
     .flatten()
     .collect();
     let Some(log) = run_logs::newest_run_log(&dirs, run, item.issue) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let window = run_logs::anchored_tail(&log, None, READ_TAIL_BYTES)
         .map_err(|e| format!("log read: {e}"))?;
     let lines = window.lines.iter().map(String::as_str);
     let Some(session) = spiral_core::run_activity::session_id(lines) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let agent = spiral_exec::agent::OpenCodeRunner::from_home(home);
     let base = format!("/api/session/{session}");
     let info = agent.transcript_get(&base)?;
-    let messages = agent.transcript_get(&format!("{base}/message?order=desc&limit=10"))?;
-    Ok(spiral_core::run_activity::unfinished_calls(
-        item, &info, &messages,
-    ))
+    let limit = spiral_core::run_activity::MESSAGE_LIMIT;
+    let messages = agent.transcript_get(&format!("{base}/message?order=desc&limit={limit}"))?;
+    Ok(Some((info, messages)))
 }
 
 /// GET /api/runs/{item}/result (issue #2033) - the workflow's top-level
@@ -5854,6 +6061,7 @@ fn api_item_failure_log(options: &Options, item_text: &str, query: &str) -> Vec<
             "last_reply": stopped.as_ref().and_then(|card| card.last_reply.as_deref()),
             "failure_reason": view.failure_reason,
             "failed_step": view.failed_step,
+            "failure_cause": stopped.as_ref().and_then(|card| card.failure_cause.as_deref()),
             "failure_log": name,
             "log_slices": slices,
             "truncated": truncated,
@@ -7032,6 +7240,116 @@ fn api_activity(options: &Options, query: &str) -> Vec<u8> {
     )
 }
 
+/// The user-state namespace of the inbox's read marks (issue #5049).
+const INBOX_NS: &str = "inbox";
+/// The most marks one request may set.
+const INBOX_MARKS: usize = 500;
+
+fn inbox_json(code: u16, value: Value) -> Vec<u8> {
+    send(
+        code,
+        value.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The one query behind the badge and the list: the feed as `user` sees
+/// it.
+fn read_inbox(options: &Options, user: &str) -> Result<spiral_core::inbox::Inbox, (u16, String)> {
+    let home = resolve_home(options);
+    let store = spiral_store::user_state::UserStateStore::open(&home)
+        .map_err(|e| (500, format!("user state: {e}")))?;
+    let read = store
+        .read_namespace(user, INBOX_NS)
+        .map_err(|e| (500, format!("user state: {e}")))?
+        .into_iter()
+        .map(|entry| entry.key)
+        .collect();
+    let batch = TraceStoreReader::open(&home)
+        .read_all_items()
+        .map_err(|e| (500, format!("trace store: {e}")))?;
+    let (spans, _) = batch.into_spans();
+    let repos = std::fs::read_to_string(home.join("local.toml"))
+        .ok()
+        .and_then(|text| spiral_core::runner::runner_home_config(&text))
+        .map(|config| config.repos)
+        .unwrap_or_default();
+    let detached = |item: &ItemRef| {
+        repos
+            .get(&format!("{}/{}", item.owner, item.repo))
+            .is_some_and(|path| !std::path::Path::new(path).exists())
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs_f64())
+        .unwrap_or_default();
+    Ok(spiral_core::inbox::inbox(&spans, now, &read, &detached))
+}
+
+/// GET /api/inbox (issue #5049): `{"entries": [...], "unread": N}`.
+fn api_inbox(options: &Options, credential: Option<&RequestCredential>) -> Vec<u8> {
+    let Some(credential) = credential else {
+        return inbox_json(500, serde_json::json!({"error": "authorization_state"}));
+    };
+    match read_inbox(options, &credential.id) {
+        Ok(inbox) => inbox_json(200, serde_json::to_value(inbox).unwrap_or_default()),
+        Err((code, message)) => inbox_json(
+            code,
+            serde_json::json!({"error": "inbox", "message": message}),
+        ),
+    }
+}
+
+/// POST /api/inbox/read `{"ids": [...]}` (issue #5049): marks listed
+/// entries read and answers the feed that follows. Ids the feed does not
+/// list are ignored.
+fn api_inbox_read(
+    options: &Options,
+    credential: Option<&RequestCredential>,
+    request: &Request,
+) -> Vec<u8> {
+    let Some(credential) = credential else {
+        return inbox_json(500, serde_json::json!({"error": "authorization_state"}));
+    };
+    let ids = serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .and_then(|body| body.get("ids").cloned())
+        .and_then(|ids| serde_json::from_value::<Vec<String>>(ids).ok())
+        .filter(|ids| ids.len() <= INBOX_MARKS);
+    let Some(ids) = ids else {
+        return inbox_json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": format!("ids must be at most {INBOX_MARKS} strings")}),
+        );
+    };
+    let mark = || -> Result<(), (u16, String)> {
+        let listed = read_inbox(options, &credential.id)?;
+        let home = resolve_home(options);
+        let store = spiral_store::user_state::UserStateStore::open(&home)
+            .map_err(|e| (500, format!("user state: {e}")))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or_default();
+        for entry in listed.entries.iter().filter(|entry| !entry.read) {
+            if ids.contains(&entry.id) {
+                store
+                    .upsert(&credential.id, INBOX_NS, &entry.id, true.into(), None, now)
+                    .map_err(|e| (503, format!("user state: {e}")))?;
+            }
+        }
+        Ok(())
+    };
+    match mark() {
+        Ok(()) => api_inbox(options, Some(credential)),
+        Err((code, message)) => inbox_json(
+            code,
+            serde_json::json!({"error": "inbox", "message": message}),
+        ),
+    }
+}
+
 /// Percent-decode a request-target fragment (the dashboard sends the item
 /// ref encoded: `owner%2Frepo%23115`). Invalid escapes keep their text -
 /// the item parser rejects the mess with 400.
@@ -7249,7 +7567,7 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
             )
         }
     };
-    let trace = store.read_item(&item);
+    let spans = spiral_exec::run_control::trail(&store, &item, &store.fleet_spans());
     // The subscription-runner flag gate (issue #162): only a
     // subscription item's retry is refused here - the item's own
     // trace names the fleet, and a fleet that dispatches through the
@@ -7258,11 +7576,11 @@ fn api_retry(options: &Options, guard: &RetryGuard, item_text: &str, request: &R
     // verdicts (the pre-#162 posture, unchanged). The guard slot is
     // released like every other refusal's: the verdict is stable, not
     // a transient failure.
-    if let Some(response) = subscription_flag_off_response(options, &trace.spans) {
+    if let Some(response) = subscription_flag_off_response(options, &spans) {
         guard.release(&key);
         return response;
     }
-    match spiral_core::retry::plan(&trace.spans) {
+    match spiral_core::retry::plan(&spans) {
         Ok(plan) => {
             // The restart signal: one new span, linked to the same work
             // item - the failed run's spans are never rewritten.
@@ -8281,6 +8599,7 @@ impl FleetFinishes {
 struct ControlEntry {
     signature: (usize, String, usize),
     value: Value,
+    retry: Value,
 }
 
 #[derive(Default)]
@@ -8291,9 +8610,9 @@ struct ControlCache {
 
 static CONTROL_CACHE: LazyLock<Mutex<ControlCache>> = LazyLock::new(Mutex::default);
 
-/// The stop, resume and continue buttons' state (issue #4678), on every
-/// row with a run. Outside the row cache: a run's finish is recorded on
-/// the fleet file, which the cache's signature does not cover.
+/// The stop, resume, continue and retry buttons' state (issue #4678), on
+/// every row with a run. Outside the row cache: a run's finish is recorded
+/// on the fleet file, which the cache's signature does not cover.
 fn add_run_controls(
     rows: &mut [(Option<TsKey>, String, Value)],
     spans_by_item: &BTreeMap<ItemRef, Vec<Span>>,
@@ -8327,10 +8646,20 @@ fn add_run_controls(
         let Some(spans) = spans_by_item.get(&item) else {
             continue;
         };
-        let Some(run) = latest_run(spans) else {
+        if latest_run(spans).is_none() {
             continue;
-        };
-        let finished = finishes.get(&run).map_or(&[][..], Vec::as_slice);
+        }
+        let runs: std::collections::BTreeSet<u64> = spans
+            .iter()
+            .filter(|span| span.kind == "run_started")
+            .filter_map(|span| span.run)
+            .collect();
+        let finished: Vec<Span> = runs
+            .iter()
+            .filter_map(|run| finishes.get(run))
+            .flatten()
+            .cloned()
+            .collect();
         let signature = (
             spans.len(),
             spans.last().map(|span| span.id.clone()).unwrap_or_default(),
@@ -8342,15 +8671,19 @@ fn add_run_controls(
             .or_insert_with(|| ControlEntry {
                 signature: (0, String::new(), 0),
                 value: Value::Null,
+                retry: Value::Null,
             });
         if entry.signature != signature {
-            let spans = spiral_exec::run_control::with_finish(spans.clone(), &item, finished);
+            let spans = spiral_exec::run_control::with_finish(spans.clone(), &item, &finished);
             entry.value = serde_json::to_value(spiral_core::run_control::control_status(&spans))
                 .unwrap_or(Value::Null);
+            entry.retry =
+                serde_json::to_value(spiral_core::retry::status(&spans)).unwrap_or(Value::Null);
             entry.signature = signature;
         }
         if let Some(object) = row.as_object_mut() {
             object.insert("control".into(), entry.value.clone());
+            object.insert("retry".into(), entry.retry.clone());
         }
     }
 }
@@ -9482,6 +9815,27 @@ fn api_usage(options: &Options, query: &str) -> Vec<u8> {
     )
 }
 
+/// GET /api/skills?project=&provider=&model=&from=&to= (issue #5233) -
+/// fail-soft like every read here.
+fn api_skills(options: &Options, query: &str) -> Vec<u8> {
+    let filters: Vec<(String, String)> = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_string(), percent_decode(value)))
+        .collect();
+    let payload = crate::skill_usage::skills_payload(
+        &resolve_home(options),
+        &options.factory_root_path(),
+        &filters,
+    )
+    .unwrap_or_else(|e| serde_json::json!({"skills": [], "unused": [], "error": e}));
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 // ------------------------------------------------------ the DORA read (#239)
 
 /// GET /api/dora (issue #239) - the DORA delivery metrics per
@@ -9773,7 +10127,11 @@ fn api_corrupted_items(options: &Options) -> Vec<u8> {
 }
 
 /// Delete a corrupted item by ID (issue #334).
-fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
+fn api_corrupted_item_delete(
+    options: &Options,
+    caller_id: Option<&str>,
+    request: &Request,
+) -> Vec<u8> {
     use spiral_store::corrupted;
 
     let daemon_dir = if options.daemon_dir.is_empty() {
@@ -9806,7 +10164,20 @@ fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
         }
     };
 
-    match corrupted::delete_corrupted_item(&daemon_dir, item_id) {
+    let outcome = audited_delete(
+        options,
+        caller_id,
+        request,
+        "corrupted_item_delete",
+        item_id,
+        || {
+            Ok::<_, std::io::Error>(
+                corrupted::delete_corrupted_item(&daemon_dir, item_id)?
+                    .then(|| corrupted::list_corrupted_items(&daemon_dir).map(|items| items.len())),
+            )
+        },
+    );
+    match outcome {
         Ok(true) => {
             let json = serde_json::json!({
                 "ok": true,
@@ -9822,7 +10193,8 @@ fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
             });
             serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
         }
-        Err(e) => {
+        Err(RemovalError::Audit(e)) => audit_failed(&e),
+        Err(RemovalError::Remove(e)) => {
             let json = serde_json::json!({
                 "error": "delete_failed",
                 "message": e.to_string(),
@@ -10978,7 +11350,7 @@ fn parse_work_session_filter(query: &str) -> (Option<String>, Result<Vec<ItemSta
                         "unknown status '{word}' - the accepted spellings are the item-state \
                          names: seen, queued, building, verifying, review_pending, merged, \
                          released, live, closed, answered, failed, parked, rolled_back, \
-                         interrupted, partial, archived"
+                         interrupted, partial, blocked, archived"
                     ));
                 }
             }
@@ -13101,7 +13473,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 56] = [
+pub const DASHBOARD_SCOPES: [&str; 59] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -13145,6 +13517,8 @@ pub const DASHBOARD_SCOPES: [&str; 56] = [
     "read:dora",
     // Token usage and cost per agent (issue #5127): a read off the traces.
     "read:usage",
+    // Skill invocations per run (issue #5233): a read off the traces.
+    "read:skills",
     // The integrations console (issue #209): the dashboard reads the
     // observability catalog and the fan-out's per-destination delivery
     // health.
@@ -13231,6 +13605,9 @@ pub const DASHBOARD_SCOPES: [&str; 56] = [
     // The outbox console (issue #1594): the dashboard lists the owner
     // notification outbox state and its delivery history.
     "read:outbox",
+    // The unread activity feed and its read marks (issue #5049).
+    "read:inbox",
+    "write:inbox",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -13319,6 +13696,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/providers") => resource_route("providers"),
         ("GET", "/api/dora") => resource_route("dora"), // issue #239
         ("GET", "/api/usage") => resource_route("usage"), // issue #5127
+        ("GET", "/api/skills") => resource_route("skills"), // issue #5233
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
         // The work-session list (issue #1646): the session-centric fleet
@@ -13335,6 +13713,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The attention-event log (issue #298): the watcher's record,
         // newest first (?limit= names the tail's length).
         ("GET", "/api/notifications") => resource_route("notifications"), // issue #298
+        // The unread activity feed and its badge count (issue #5049).
+        ("GET", "/api/inbox") => resource_route("inbox"),
         // The desktop-control channel's poll (issue #1695): a read of
         // the queued commands.
         ("GET", "/api/desktop/commands") => resource_route("desktop"),
@@ -13389,6 +13769,16 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     return Some(RoutePermission {
                         action: "write",
                         resource: "user_state",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // The inbox's read marks (issue #5049).
+                if path == "/api/inbox/read" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "inbox",
                         item: None,
                         stream: false,
                         field_scope: false,
@@ -13566,6 +13956,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         action: "write",
                         resource: "aliases",
                         item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // Putting a work item away (issue #5190): the same
+                // write resource the archive names.
+                if let Some(item) = agent_archive_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
                         stream: false,
                         field_scope: false,
                     });
@@ -15310,7 +15711,11 @@ fn handle_conn(
         // The corrupted-item delete (issue #334): removes a corrupted
         // item from the registry without attempting to fetch child records.
         else if path == "/api/corrupted_items/delete" {
-            api_corrupted_item_delete(options, &request)
+            api_corrupted_item_delete(
+                options,
+                credential.as_ref().map(|c| c.id.as_str()),
+                &request,
+            )
         }
         // The error-slot clear (issue #334): clears one agent's error slot.
         else if path == "/api/error_slots/clear" {
@@ -15322,7 +15727,11 @@ fn handle_conn(
         } else if path == "/api/triggers/update" {
             api_trigger_update(options, &request)
         } else if path == "/api/triggers/delete" {
-            api_trigger_delete(options, &request)
+            api_trigger_delete(
+                options,
+                credential.as_ref().map(|c| c.id.as_str()),
+                &request,
+            )
         }
         // The factory spec lifecycle's writes (issue #299): the ops
         // share one dispatcher (`spiral_cli::factory_spec`), the body's
@@ -15376,7 +15785,11 @@ fn handle_conn(
         else if path == "/api/pipelines" {
             api_pipeline_create(options, &request)
         } else if path == "/api/pipelines/delete" {
-            api_pipeline_delete(options, &request)
+            api_pipeline_delete(
+                options,
+                credential.as_ref().map(|c| c.id.as_str()),
+                &request,
+            )
         }
         // The schema handshake (issue #292): the client's manifest in,
         // the negotiated common ground out - a read-shaped POST, the
@@ -15388,7 +15801,9 @@ fn handle_conn(
         // compare-and-swap write inside the caller's own namespace -
         // the identity names the user, the body names the key, value
         // and the CAS token.
-        else if path == "/api/user_state" {
+        else if path == "/api/inbox/read" {
+            api_inbox_read(options, credential.as_ref(), &request)
+        } else if path == "/api/user_state" {
             match credential {
                 Some(ref credential) => api_user_state_upsert(options, &credential.id, &request),
                 None => send(
@@ -15519,7 +15934,7 @@ fn handle_conn(
         // The readiness probe (issue #362): the trace store's open and
         // the batch read in one answer - 200 when serving is possible,
         // 503 with the cause when it is not.
-        api_health(options)
+        api_health(options, credential.as_ref())
     } else if path == "/api/stage_history" {
         api_stage_history(options, &query)
     } else if path == "/api/hooks" {
@@ -15527,7 +15942,9 @@ fn handle_conn(
     } else if path == "/api/memory" {
         api_memory(options, &query) // issue #342
     } else if path == "/api/notifications" {
-        api_notifications(options, &query) // issue #298
+        api_notifications(options, &query, credential.as_ref()) // issue #298
+    } else if path == "/api/inbox" {
+        api_inbox(options, credential.as_ref()) // issue #5049
     } else if path == "/api/activity" {
         api_activity(options, &query) // issue #5183
     } else if path == "/api/actions" {
@@ -15570,6 +15987,8 @@ fn handle_conn(
         api_dora(options, &query) // issue #239
     } else if path == "/api/usage" {
         api_usage(options, &query) // issue #5127
+    } else if path == "/api/skills" {
+        api_skills(options, &query) // issue #5233
     } else if path == "/api/integrations" {
         api_integrations(options) // issue #209
     } else if path == "/metrics" {

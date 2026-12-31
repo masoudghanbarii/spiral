@@ -74,6 +74,8 @@ rust/
 
 Everything that happens is a **span** in the trace store: a webhook delivery, a run start, a model retry, a CI result, a verifier verdict, a release, a health probe, a human comment. Each span has a `source` (`daemon`, `github`, `ci`, `deploy`, `runtime`, `spiral`, `human`).
 
+A runner span's `attrs.model` is the model that answered, read from the attempt's transcript; `attrs.requested_model` is the chain entry that was asked for. When the transcript names no model, `model` is the requested name, so it is never empty on a span that had one. This covers `agent_exit`, `model_retry`, `model_turns` and `run_finished`; `run_started` is written before any answer and names the requested model only. The verifier's `verdict` carries the model it asked for, plus `model_source` (`verify` or `chain`) and `model_position` in that list.
+
 Human input is the subset with `source = "human"` from a login in `trusted_authors`. It steers work in flight (the daemon already re-runs the agent on a new comment) and it is the strongest learning signal, since it marks where the factory got something wrong. It never gates anything.
 
 ### D4. Trace store: append-only JSONL, one file per work item
@@ -183,6 +185,10 @@ runs_per_hour = 10
 
 [models]
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
+# Optional: the verifier's own models, tried in order. Each is a chain entry
+# or a model of a provider the chain or [[providers]] names. Absent, the
+# verifier uses the chain's first two.
+# verify = ["llamacpp/qwen4"]
 
 [release]
 quiet_minutes = 60

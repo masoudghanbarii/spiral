@@ -115,6 +115,8 @@ mod tests {
             detail: detail.into(),
             factory: "3fa9c1e2b7d0".into(),
             source: "daemon".into(),
+            origin: None,
+            tool_output: None,
         }
     }
 

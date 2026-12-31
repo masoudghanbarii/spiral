@@ -578,7 +578,7 @@ fn the_feedback_loop_retries_locks_and_exhausts() {
         "never a duplicate round span",
     );
 
-    // The limit at 1: the SHA already spent it → exhausted, the line
+    // The limit at 1: the PR already spent it → exhausted, the line
     // once - a repeated --record does not stack exhausted lines.
     for expected_recorded in [true, false] {
         let (code, report) = report_of(run_ci(&[
@@ -608,7 +608,7 @@ fn the_feedback_loop_retries_locks_and_exhausts() {
             .filter(|kind| kind.as_str() == KIND_EXHAUSTED)
             .count(),
         1,
-        "the exhausted line is once per SHA",
+        "the exhausted line is once per PR",
     );
 }
 

@@ -45,6 +45,7 @@ use spiral_gpui::desk::{self, DeskEffect, DeskFacts, DeskMsg, STOP_CONFIRM_SECON
 use spiral_gpui::drafts;
 use spiral_gpui::factory_file;
 use spiral_gpui::fields;
+use spiral_gpui::folder_store::Removal;
 use spiral_gpui::folders;
 use spiral_gpui::kit::loader;
 use spiral_gpui::layout::{self, Panel, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -812,8 +813,10 @@ impl Shell {
                 let folders = match folders {
                     Ok(folders) => folders,
                     Err(why) => {
-                        this.toast =
-                            Some((why, "Put the list of projects right; it is left as it is."));
+                        this.toast = Some((
+                            why,
+                            "It is left as it is. Earlier lists are in projects-backups.",
+                        ));
                         cx.notify();
                         return false;
                     }
@@ -1028,7 +1031,7 @@ impl Shell {
         }
         self.remove_armed = None;
         let folder = std::path::PathBuf::from(&folder.path);
-        if let Err(why) = folders::remove(&self.home, &folder) {
+        if let Err(why) = folders::remove(&self.home, &folder, Removal::Person) {
             self.toast = Some((why, "The project was not removed."));
             return;
         }
@@ -5329,6 +5332,11 @@ impl Shell {
                 self.read_changes(cx);
             }
             Act::CloseChanges => self.close_changes(),
+            Act::RetryChanges => {
+                // Forgotten first, so the panel says it is reading.
+                self.changes = None;
+                self.read_changes(cx);
+            }
             Act::PickFolder(project) => {
                 if self.enter(&project, true, cx) {
                     self.read_changes(cx);
@@ -6877,6 +6885,11 @@ fn open_settings_file(cx: &mut App) -> Option<(&'static str, &'static str)> {
 }
 
 fn main() {
+    // Before anything is written under the state root (issue #5254).
+    if let Err(why) = spiral_store::state_root::check_env() {
+        eprintln!("spiral-gpui: {why}");
+        std::process::exit(1);
+    }
     spiral_store::crash::install(
         "spiral-gpui",
         option_env!("SPIRAL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
@@ -10511,6 +10524,28 @@ mod tests {
         settle(cx, |cx| {
             shell.read_with(cx, |shell, _| {
                 matches!(shell.changes, Some((_, Changes::Failed(_))))
+            })
+        });
+        cx.run_until_parked();
+        // Still no repository: Retry reads again and says why again.
+        click(cx, "retry-changes");
+        settle(cx, |cx| {
+            shell.read_with(cx, |shell, _| {
+                matches!(shell.changes, Some((_, Changes::Failed(_))))
+            })
+        });
+        // Once the folder reads, Retry is all it takes.
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["init", "-q"])
+            .status();
+        assert!(init.is_ok_and(|status| status.success()));
+        cx.run_until_parked();
+        click(cx, "retry-changes");
+        settle(cx, |cx| {
+            shell.read_with(cx, |shell, _| {
+                matches!(shell.changes, Some((_, Changes::Read { .. })))
             })
         });
         let _ = std::fs::remove_dir_all(dir);
