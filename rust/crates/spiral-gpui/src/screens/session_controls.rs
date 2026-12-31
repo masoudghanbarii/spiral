@@ -44,6 +44,7 @@ fn title(menu: Menu) -> &'static str {
         Menu::Folder => "Folder",
         Menu::Branch => "Branch",
         Menu::Agent => "Coding agent",
+        Menu::Thinking => "Thinking",
     }
 }
 

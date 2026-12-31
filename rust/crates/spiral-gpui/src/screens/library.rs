@@ -99,7 +99,11 @@ pub fn library(view: &View, scroll: &ScrollHandle, on: &OnAction) -> impl IntoEl
         )
         .children(problems)
         .when(empty, |page| {
-            page.child(caption(view.empty.clone(), TEXT_MUTED))
+            page.child(
+                div()
+                    .debug_selector(|| "library-empty".into())
+                    .child(caption(view.empty.clone(), TEXT_MUTED)),
+            )
         })
         .children(rows)
 }
