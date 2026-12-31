@@ -494,10 +494,18 @@ fn the_passes_verdict_ask_the_stamp_for_the_run_log_gate() {
     // the run's archived snapshot reads complete; before any pass, the
     // same question reads unavailable - no mirror, nothing consumed.
     let (home, daemon) = setup("", "", "");
-    daemon.write("logs/runs/2026-12-08-224000-run7-slug-i13.log", "whole\n");
+    daemon.write(
+        "logs/runs/2026-12-08-224000-run7-slug-i13.log",
+        "# run 7 repo o/slug issue #13\n",
+    );
     let store = home.store();
+    let item = ItemRef {
+        owner: "o".into(),
+        repo: "slug".into(),
+        issue: 13,
+    };
 
-    let before = snapshot_for_run(&home.path, 7, 13);
+    let before = snapshot_for_run(&home.path, 7, &item);
     assert_eq!(before, spiral_core::run_summary::Snapshot::absent());
     assert_eq!(
         spiral_core::run_summary::snapshot_status(true, before),
@@ -506,7 +514,7 @@ fn the_passes_verdict_ask_the_stamp_for_the_run_log_gate() {
     );
 
     pass(&store, &daemon.path);
-    let after = snapshot_for_run(&home.path, 7, 13);
+    let after = snapshot_for_run(&home.path, 7, &item);
     assert_eq!(
         after,
         spiral_core::run_summary::Snapshot::observed(true, true),

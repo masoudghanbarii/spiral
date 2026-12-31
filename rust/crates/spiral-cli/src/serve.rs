@@ -5655,7 +5655,7 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
             serde_json::json!({"error": "no_run", "message": format!("{item_text}: no run to serve a log for")}),
         );
     };
-    let Some(log) = run_logs::find_run_log(store.home(), run, item.issue) else {
+    let Some(log) = run_logs::find_run_log(store.home(), run, &item) else {
         return json(
             404,
             serde_json::json!({"error": "no_log",
@@ -5804,7 +5804,7 @@ fn run_transcript(
     .into_iter()
     .flatten()
     .collect();
-    let Some(log) = run_logs::newest_run_log(&dirs, run, item.issue) else {
+    let Some(log) = run_logs::newest_run_log(&dirs, run, item) else {
         return Ok(None);
     };
     let window = run_logs::anchored_tail(&log, None, READ_TAIL_BYTES)
@@ -6073,7 +6073,9 @@ fn api_item_failure_log(options: &Options, item_text: &str, query: &str) -> Vec<
     // named, resolved through the store's `logs/runs/` area only.
     let mut truncated = trace_truncated;
     let mut missing = Vec::new();
-    match run_logs::find_log_by_name(store.home(), &name) {
+    match run_logs::find_log_by_name(store.home(), &name)
+        .filter(|log| run_logs::log_belongs(log, &item))
+    {
         Some(log) => match run_logs::anchored_tail(&log, end, FAILURE_LOG_CAP_BYTES) {
             Ok(window) => {
                 let window_truncated = window.before || window.end < window.size;

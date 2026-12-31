@@ -2490,6 +2490,44 @@ impl GhCli {
         })
     }
 
+    /// The three review surfaces of one pull request (issue #4973): the
+    /// review bodies, the inline threads and the conversation. Any failed
+    /// read fails the whole call.
+    pub fn review_feedback(&self, repo: &str, pr: u64) -> Result<Value, GhError> {
+        let pages = |path: String| {
+            self.gh_json(&[
+                "api".to_string(),
+                format!("repos/{repo}/{path}?per_page=100"),
+                "--paginate".into(),
+                "--slurp".into(),
+            ])
+        };
+        // REST reviews carry no edit time, so they come from GraphQL.
+        let (owner, name) = repo.split_once('/').ok_or_else(|| GhError::Failed {
+            stderr: format!("not an owner/name repository: {repo}"),
+        })?;
+        let (reviews, head_at) = graphql_reviews(&self.gh_json(&[
+            "api".to_string(),
+            "graphql".into(),
+            "--paginate".into(),
+            "--slurp".into(),
+            "-f".into(),
+            format!("owner={owner}"),
+            "-f".into(),
+            format!("name={name}"),
+            "-F".into(),
+            format!("pr={pr}"),
+            "-f".into(),
+            format!("query={REVIEWS_QUERY}"),
+        ])?)?;
+        Ok(serde_json::json!({
+            "reviews": reviews,
+            "head_at": head_at,
+            "inline": pages(format!("pulls/{pr}/comments"))?,
+            "conversation": pages(format!("issues/{pr}/comments"))?,
+        }))
+    }
+
     /// Run a `gh` call whose success is its exit status and whose stdout
     /// this caller does not parse - the write calls, `api` (issue #26:
     /// the status response body needs no reading).
@@ -2501,6 +2539,64 @@ impl GhCli {
         Err(GhError::Failed {
             stderr: String::from_utf8_lossy(&stderr).trim().to_string(),
         })
+    }
+}
+
+const REVIEWS_QUERY: &str = "query($owner:String!,$name:String!,$pr:Int!,$endCursor:String){\
+repository(owner:$owner,name:$name){pullRequest(number:$pr){\
+commits(last:1){nodes{commit{committedDate}}}\
+reviews(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}\
+nodes{databaseId author{__typename login} body state submittedAt lastEditedAt}}}}}";
+
+/// The slurped pages of [`REVIEWS_QUERY`] as REST-shaped reviews (with
+/// `edited_at`) and the head commit's time.
+fn graphql_reviews(value: &Value) -> Result<(Vec<Value>, String), GhError> {
+    let odd = |what: &str| GhError::Json(format!("the review query answered without {what}"));
+    let mut reviews = Vec::new();
+    let mut head_at = None;
+    for page in value.as_array().ok_or_else(|| odd("pages"))? {
+        let pull = page
+            .pointer("/data/repository/pullRequest")
+            .ok_or_else(|| odd("the pull request"))?;
+        head_at = pull
+            .pointer("/commits/nodes/0/commit/committedDate")
+            .and_then(Value::as_str);
+        for node in pull
+            .pointer("/reviews/nodes")
+            .and_then(Value::as_array)
+            .ok_or_else(|| odd("reviews"))?
+        {
+            reviews.push(serde_json::json!({
+                "id": node["databaseId"],
+                "user": {"login": node["author"]["login"], "type": node["author"]["__typename"]},
+                "body": node["body"],
+                "state": node["state"],
+                "submitted_at": node["submittedAt"],
+                "edited_at": node["lastEditedAt"],
+            }));
+        }
+    }
+    let head_at = head_at.ok_or_else(|| odd("the head commit"))?.to_string();
+    Ok((reviews, head_at))
+}
+
+#[cfg(test)]
+mod graphql_review_tests {
+    use serde_json::json;
+
+    #[test]
+    fn reviews_keep_their_edit_time_and_a_short_answer_is_refused() -> Result<(), super::GhError> {
+        let pages = json!([{"data": {"repository": {"pullRequest": {
+            "commits": {"nodes": [{"commit": {"committedDate": "2026-01-01T00:00:00Z"}}]},
+            "reviews": {"nodes": [{"databaseId": 1, "author": {"__typename": "User", "login": "ann"},
+                "body": "b", "state": "COMMENTED", "submittedAt": "2026-01-02T00:00:00Z",
+                "lastEditedAt": "2026-01-03T00:00:00Z"}]}}}}}]);
+        let (reviews, head_at) = super::graphql_reviews(&pages)?;
+        assert_eq!(head_at, "2026-01-01T00:00:00Z");
+        assert_eq!(reviews[0]["edited_at"], "2026-01-03T00:00:00Z");
+        assert_eq!(reviews[0]["user"]["type"], "User");
+        assert!(super::graphql_reviews(&json!([{"data": {}}])).is_err());
+        Ok(())
     }
 }
 

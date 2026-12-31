@@ -43,7 +43,7 @@ use spiral_core::user_state::{self, RemoteEntry, Upsert, UpsertAnswer, WriteOutc
 use spiral_exec::github::{GhCli, GhError, GitHub};
 use spiral_store::factory_files::load_factory;
 use spiral_store::run_logs::{
-    anchored_tail, find_log_by_name, find_run_log, snapshot_for_run, tail_lines,
+    anchored_tail, find_log_by_name, find_run_log, log_belongs, snapshot_for_run, tail_lines,
 };
 use spiral_store::trace::TraceStore;
 
@@ -1660,9 +1660,9 @@ fn tail_run_log(home: &Path, item: &ItemRef, run: u64, offset: u64) -> RunTail {
         // The finished-run snapshot gate (issue #117): what the store
         // knows about this run's archived snapshot, read here where the
         // bytes live - the fold combines it with the trace truth.
-        snapshot: snapshot_for_run(home, run, item.issue),
+        snapshot: snapshot_for_run(home, run, item),
     };
-    let Some(log) = find_run_log(home, run, item.issue) else {
+    let Some(log) = find_run_log(home, run, item) else {
         return answer;
     };
     answer.found = true;
@@ -1880,7 +1880,7 @@ fn read_failure_slice(home: &Path, item: &ItemRef, name: &str, end: Option<u64>)
         size: 0,
         before: false,
     };
-    let Some(log) = find_log_by_name(home, name) else {
+    let Some(log) = find_log_by_name(home, name).filter(|log| log_belongs(log, item)) else {
         return slice;
     };
     slice.found = true;
@@ -2335,6 +2335,9 @@ mod tests {
         assert_eq!(url, SERVE_URL);
     }
 
+    /// The header line the daemon opens the fixtures' item's log with.
+    const HEADER: &str = "# run 7 repo octo/widget issue #304\n";
+
     /// Issue #304: the lines the Run tab renders are scrubbed - a run
     /// log line that carries a secret-shaped token reaches the UI as
     /// the placeholder, and its neighbours pass through.
@@ -2348,7 +2351,7 @@ mod tests {
         let fixture = std::fs::create_dir_all(&dir).is_ok()
             && std::fs::write(
                 dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
-                "stepping up\nauth refused for sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6\ndone\n",
+                "# run 7 repo octo/widget issue #304\nstepping up\nauth refused for sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6\ndone\n",
             )
             .is_ok();
         assert!(fixture, "the fixture log writes");
@@ -2358,13 +2361,13 @@ mod tests {
         };
         let tail = tail_run_log(&home, &item, 7, 0);
         assert!(tail.found, "the fixture log is found");
-        assert_eq!(tail.lines.len(), 3, "{:?}", tail.lines);
+        assert_eq!(tail.lines.len(), 4, "{:?}", tail.lines);
         assert_eq!(
-            tail.lines[1],
+            tail.lines[2],
             format!("auth refused for {REDACTED}"),
             "the secret line is scrubbed, not dropped"
         );
-        assert_eq!(tail.lines[0], "stepping up", "the clean neighbour passes");
+        assert_eq!(tail.lines[1], "stepping up", "the clean neighbour passes");
         assert!(!tail.lines.iter().any(|line| line.contains("Q1w2E3r4T5y6")));
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -2390,7 +2393,7 @@ mod tests {
         let fixture = std::fs::create_dir_all(&dir).is_ok()
             && std::fs::write(
                 dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
-                &huge,
+                format!("{HEADER}{huge}"),
             )
             .is_ok();
         assert!(fixture, "the fixture log writes");
@@ -2398,7 +2401,7 @@ mod tests {
             Ok(item) => item,
             Err(e) => panic!("the item parses: {e}"),
         };
-        let tail = tail_run_log(&home, &item, 7, 0);
+        let tail = tail_run_log(&home, &item, 7, HEADER.len() as u64);
         assert!(tail.found, "the fixture log is found");
         assert_eq!(tail.lines.len(), 1, "one chunk of the over-long line");
         assert!(
@@ -2415,7 +2418,8 @@ mod tests {
             "the chunk stays within the read budget"
         );
         assert_eq!(
-            tail.offset, TAIL_MAX_BYTES,
+            tail.offset,
+            HEADER.len() as u64 + TAIL_MAX_BYTES,
             "the offset advances past the chunk"
         );
         let _ = std::fs::remove_dir_all(&home);
@@ -2436,7 +2440,7 @@ mod tests {
         let fixture = std::fs::create_dir_all(&dir).is_ok()
             && std::fs::write(
                 dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
-                &log,
+                format!("{HEADER}{log}"),
             )
             .is_ok();
         assert!(fixture, "the fixture log writes");
@@ -2444,7 +2448,7 @@ mod tests {
             Ok(item) => item,
             Err(e) => panic!("the item parses: {e}"),
         };
-        let mut offset = 0u64;
+        let mut offset = HEADER.len() as u64;
         let mut chunks = 0;
         let mut seen = Vec::new();
         for _ in 0..4 {
