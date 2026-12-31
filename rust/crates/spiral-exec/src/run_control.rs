@@ -469,6 +469,74 @@ pub(crate) fn recover_unstopped(store: &TraceStore, now: &mut dyn FnMut() -> f64
     }
 }
 
+/// The repair pass for runs a dead runner left open (issue #5242): the
+/// item still reads in flight, its run never recorded an end, and the
+/// run's owner lock proves the runner is gone. Each is closed as
+/// `interrupted`, which the turn-start recovery then walks back. A live
+/// owner, an unanswered stop, a process that may still run and a paused
+/// run are all left alone.
+pub(crate) fn settle_abandoned(
+    store: &TraceStore,
+    config: &RunnerConfig,
+    now: &mut dyn FnMut() -> f64,
+) {
+    let items = match store.list_items() {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("spiral runner: repair could not list work items: {e}");
+            return;
+        }
+    };
+    let fleet = store.fleet_spans();
+    for item in &items {
+        let spans = trail(store, item, &fleet);
+        let view = fold(&spans);
+        if !matches!(view.state, Some(ItemState::Building | ItemState::Verifying))
+            || view.stop_pending
+        {
+            continue;
+        }
+        let Some(run) = spans
+            .iter()
+            .rev()
+            .find(|span| {
+                span.kind == "run_started" && span.source == spiral_core::runner::RUNNER_SOURCE
+            })
+            .and_then(|span| span.run)
+        else {
+            continue;
+        };
+        let finished = spans
+            .iter()
+            .any(|span| span.kind == "run_finished" && span.run == Some(run));
+        if finished || !owner_gone(store, item, run) {
+            continue;
+        }
+        let record = run_recheck::record_path(store, item, run);
+        if run_recheck::stop_recorded(&record) == Recovered::Alive {
+            continue;
+        }
+        let at = now();
+        let ts = iso(Some(ts_after(&spans, at))).unwrap_or_default();
+        let span = run_finished_for(
+            &[],
+            run,
+            "interrupted",
+            None,
+            None,
+            None,
+            None,
+            0.0,
+            &ts,
+            &config.factory_version,
+        );
+        match store.append(&span) {
+            Ok(_) => eprintln!("spiral runner: closed run {run} left open by a runner that ended"),
+            Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
+        }
+    }
+}
+
 /// The queue entry one accepted ticket becomes. `material` is the issue's
 /// webhook shape, read live like a retry's.
 pub(crate) fn continuation_job(

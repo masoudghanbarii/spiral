@@ -1,5 +1,8 @@
 # The factory definition (ADR-0001, D9). Parsed by spiral-core.
 # Machine-specific values (health URLs, checkout paths) go in $SPIRAL_HOME/local.toml, never here.
+# State roots: SPIRAL_MODE=dev keeps a developer's runs out of live state. Its root is
+# $SPIRAL_HOME, or the default root with a `-dev` suffix; it is refused when it names
+# the default live root or $SPIRAL_LIVE_HOME.
 schema = 1
 trusted_authors = ["masoudghanbarii"]
 

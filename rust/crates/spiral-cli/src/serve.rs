@@ -3232,15 +3232,23 @@ pub fn workitems_payload(home: &str) -> Value {
 /// directories; the batch read walks `traces/` and propagates a
 /// listing failure): 200 `ok` when both pass, 503 with the cause when
 /// either fails. Never crashes the server on bad data.
-fn api_health(options: &Options) -> Vec<u8> {
+fn api_health(options: &Options, credential: Option<&RequestCredential>) -> Vec<u8> {
     let home = resolve_home(options);
-    let payload = match std::panic::catch_unwind(|| health_payload(&home)) {
+    let mut payload = match std::panic::catch_unwind(|| health_payload(&home)) {
         Ok(p) => p,
         Err(_) => serde_json::json!({
             "status": "degraded",
             "error": "RuntimeError: health probe panicked",
         }),
     };
+    // Which state this dashboard reads and writes (issue #5254).
+    payload["state"] = spiral_store::state_root::describe(&home);
+    // The root names the user's home folder: provenance readers only.
+    if !credential.is_some_and(RequestCredential::reads_provenance) {
+        if let Some(state) = payload["state"].as_object_mut() {
+            state.remove("root");
+        }
+    }
     let (code, body) = if payload.get("status").and_then(Value::as_str) == Some("ok") {
         (200, payload)
     } else {
@@ -15762,7 +15770,7 @@ fn handle_conn(
         // The readiness probe (issue #362): the trace store's open and
         // the batch read in one answer - 200 when serving is possible,
         // 503 with the cause when it is not.
-        api_health(options)
+        api_health(options, credential.as_ref())
     } else if path == "/api/stage_history" {
         api_stage_history(options, &query)
     } else if path == "/api/hooks" {

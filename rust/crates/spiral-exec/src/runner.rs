@@ -6209,6 +6209,9 @@ pub fn serve(
     // Turns an earlier runner could not end are stopped before anything
     // is dequeued (issue #4679).
     run_control::recover_unstopped(store, now);
+    // A run its dead runner never ended is closed, so it cannot read as
+    // in flight for good (issue #5242).
+    run_control::settle_abandoned(store, config, now);
     // The reconcile's last look (issues #141, #174): bounded like the
     // empty-queue wait, so an idle loop never spins on the store.
     let mut last_reconcile = f64::NEG_INFINITY;

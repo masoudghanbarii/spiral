@@ -68,6 +68,11 @@ fn main() {
         eprintln!("spiral: {why}");
         std::process::exit(1);
     }
+    // Before any command opens or locks the state root (issue #5254).
+    if let Err(why) = spiral_store::state_root::check_env() {
+        eprintln!("spiral: {why}");
+        std::process::exit(1);
+    }
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
         Some("ci") => std::process::exit(ci::run(&argv[1..])),
