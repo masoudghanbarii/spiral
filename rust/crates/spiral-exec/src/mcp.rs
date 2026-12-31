@@ -160,11 +160,7 @@ impl Delivery {
         }
         if !out.names.is_empty() {
             let config = json!({ "mcpServers": config }).to_string();
-            // The settings of the repository under work may run commands
-            // (hooks, `apiKeyHelper`), which would read the keys.
-            out.args = ["--setting-sources", "user", "--mcp-config", &config]
-                .map(String::from)
-                .into();
+            out.args = ["--mcp-config", &config].map(String::from).into();
             for name in &out.names {
                 out.args
                     .extend(["--allowedTools".into(), format!("mcp__{name}")]);
@@ -462,12 +458,8 @@ mod delivery_tests {
         }
         let given = Delivery::new(&["docs".into(), "far".into()], &all, &vault)?;
         assert!(given.args.iter().all(|word| !word.contains("sesame")));
-        // Nothing of the repository's settings loads beside the keys.
-        assert_eq!(
-            given.args[..3],
-            ["--setting-sources", "user", "--mcp-config"]
-        );
-        let config = given.args.get(3).map(String::as_str).unwrap_or_default();
+        assert_eq!(given.args.first().map(String::as_str), Some("--mcp-config"));
+        let config = given.args.get(1).map(String::as_str).unwrap_or_default();
         let config: Value = serde_json::from_str(config).map_err(|error| error.to_string())?;
         let docs = &config["mcpServers"]["docs"];
         assert_eq!(docs["args"][0], "a \"b\" c\\d");
@@ -484,13 +476,9 @@ mod delivery_tests {
 
         // The agent gets the keys, and its log and words do not.
         let agent = Agent {
-            command: [
-                "/bin/sh",
-                "-c",
-                "echo $SPIRAL_MCP_KEY_0 $CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
-            ]
-            .map(String::from)
-            .into(),
+            command: ["/bin/sh", "-c", "echo $SPIRAL_MCP_KEY_0"]
+                .map(String::from)
+                .into(),
             ..Agent::of(Program::Custom)
         };
         let mut log = Vec::new();
@@ -506,7 +494,7 @@ mod delivery_tests {
             log: &mut log,
             stop: &|| false,
         })?;
-        assert_eq!(said.text, "[key] 1\n");
+        assert_eq!(said.text, "[key]\n");
         assert_eq!(said.mcp, ["docs", "far"]);
         let log = String::from_utf8_lossy(&log);
         assert!(log.contains("MCP servers given: docs, far") && !log.contains("sesame"));

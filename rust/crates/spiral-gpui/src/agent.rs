@@ -161,7 +161,8 @@ pub fn start_chosen(
         agent.model = model_set(dir);
     }
     let key = harness::key_of(vault, &name)?;
-    let command = harness::command(&agent, May::Talk, ask.session.as_deref(), key.as_deref())?;
+    let session = ask.session.as_deref();
+    let command = harness::command(&agent, May::Talk, session, dir, key.as_deref(), None)?;
     spawn(command, dir, Some(ask.prompt.clone()), key, true)
         .map_err(|e| format!("{name} could not start: {e}"))
 }
