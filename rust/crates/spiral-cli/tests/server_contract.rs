@@ -6702,3 +6702,36 @@ fn test_blocked_items_are_listed_with_their_reason() -> Result<(), Box<dyn std::
     let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }
+
+/// Issue #6057: the view says which journal it could not use.
+#[test]
+fn test_a_damaged_ledger_shows_in_the_payload() {
+    let base = tmp_path("damaged");
+    let state = format!("{base}/issue-agent/state");
+    std::fs::create_dir_all(&state).unwrap();
+    let ledger = format!("{state}/ledger.json");
+
+    let mut options = make_options(None, None);
+    options.daemon_dir = format!("{base}/issue-agent");
+    for (text, reason) in [
+        (&b"{\"runs\": [SECRET-CONTENT"[..], "invalid_json"),
+        (b"\"SECRET-CONTENT\"", "wrong_shape"),
+        (b"\xff\xfe", "not_utf8"),
+    ] {
+        std::fs::write(&ledger, text).unwrap();
+        let payload = server::collect_payload(&options);
+        assert_eq!(
+            payload["journal_errors"],
+            serde_json::json!([{"path": ledger, "reason": reason}])
+        );
+        assert_eq!(payload["ledger_sources"][0]["used"], false);
+        assert_eq!(payload["ledger_sources"][0]["unreadable"], reason);
+        assert!(!payload.to_string().contains("SECRET-CONTENT"));
+    }
+
+    std::fs::write(&ledger, "{}").unwrap();
+    let payload = server::collect_payload(&options);
+    assert!(payload.get("journal_errors").is_none());
+    assert_eq!(payload["ledger_sources"][0]["used"], true);
+    let _ = std::fs::remove_dir_all(&base);
+}

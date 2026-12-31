@@ -44,6 +44,7 @@
 //! spawning; the clock appears once, in [`new_sync_attempt_id`], the
 //! generation edge itself.
 
+use crate::journal_fault;
 use crate::trace::TraceStoreReader;
 use serde_json::{json, Map, Value};
 use spiral_core::ingest_daemon::{daemon_line_to_span, ledger_run_to_span};
@@ -290,7 +291,8 @@ pub fn plan_daemon_sync(
             // Unreadable (mid-rotation, permissions): count one error and
             // keep the old cursor - the next pass retries from where the
             // previous one stopped.
-            Err(_) => {
+            Err(e) => {
+                journal_fault::report(&path, journal_fault::io_reason(&e));
                 plan.parse_errors += 1;
                 keep(&mut offsets, &cursors, rel);
                 continue;
@@ -298,7 +300,8 @@ pub fn plan_daemon_sync(
         };
         let meta = match file.metadata() {
             Ok(meta) => meta,
-            Err(_) => {
+            Err(e) => {
+                journal_fault::report(&path, journal_fault::io_reason(&e));
                 plan.parse_errors += 1;
                 keep(&mut offsets, &cursors, rel);
                 continue;
@@ -333,7 +336,8 @@ pub fn plan_daemon_sync(
             // A seek or mid-read I/O failure: one counted error, the old
             // cursor stands, the next pass retries the same window whole
             // (the store's dedup makes the overlap safe).
-            Err(_) => {
+            Err(e) => {
+                journal_fault::report(&path, journal_fault::io_reason(&e));
                 plan.parse_errors += 1;
                 keep(&mut offsets, &cursors, rel);
                 continue;
@@ -396,10 +400,16 @@ pub fn plan_daemon_sync(
                 offsets.insert(seen_key, json!(fingerprint));
             }
             // No fingerprint kept: a broken ledger is tried again.
-            Err(_) => plan.parse_errors += 1,
+            Err(_) => {
+                journal_fault::report(&ledger_path, journal_fault::INVALID_JSON);
+                plan.parse_errors += 1;
+            }
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => plan.parse_errors += 1,
+        Err(e) => {
+            journal_fault::report(&ledger_path, journal_fault::io_reason(&e));
+            plan.parse_errors += 1;
+        }
     }
     offsets.insert(LEDGER.to_string(), json!(0));
     offsets.insert("schema".to_string(), json!(CURSOR_SCHEMA));

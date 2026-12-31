@@ -333,6 +333,8 @@ const bars=[];
 if(d.error)bars.push('<div class="warnbar" role="alert">⚠ lifecycle build failed: '+esc(d.error)+'</div>');
 if(d.parse_errors>0)bars.push('<div class="warnbar" role="alert">⚠ '+esc(d.parse_errors)+
 ' malformed daemon-log lines were skipped (parse_errors>0)</div>');
+(d.journal_errors||[]).forEach(f=>bars.push('<div class="warnbar" role="alert">⚠ unreadable journal <code>'+
+esc(f.path)+'</code> ('+esc(f.reason)+'): its records are missing from the queue and runs below</div>'));
 const s=d.stream||{};
 if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down - gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+relTime(s.last_error)+')':'')+'</div>');
@@ -383,7 +385,7 @@ const backoff=capped>0?' <span class="dim">(backoff ×'+esc(capped)+')</span>':'
 mn.innerHTML='<table><tr><th>last pass</th><th>took</th><th>compacted</th><th>spans dropped</th><th>bytes reclaimed</th><th>commits</th><th>next cadence</th></tr>'+
 (lp?'<tr><td>'+started+capPill+'</td><td>'+fmtS(lp.duration_ms/1000)+'</td><td>'+esc(lp.items_compacted)+'</td><td>'+esc(lp.spans_dropped)+'</td><td>'+esc(lp.bytes_reclaimed)+'</td><td>'+esc(lp.commits)+'</td><td>'+fmtS(inS)+backoff+'</td></tr>':'<tr><td colspan="7" class="dim">no pass recorded yet</td></tr>')+
 '</table>';}
-const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
+const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.unreadable?' <span class="pill bad">unreadable</span>':x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
 const lgs=(d.log_sources||[]).map((x,i)=>'file '+i+': '+esc(x.lines_parsed)+' lines, '+esc(x.parse_errors)+' malformed').join(' · ');
 document.getElementById('sources').innerHTML='ledger: '+(ls||'<span class="dim">none discovered</span>')+
 ' <span class="dim">| ledger runs recorded: '+esc((d.ledger_stats||{}).runs_recorded==null?'-':d.ledger_stats.runs_recorded)+'</span><br>'+

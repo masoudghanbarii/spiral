@@ -79,6 +79,7 @@ use spiral_store::audit::{self, RemovalError};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
 use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
+use spiral_store::journal_fault;
 use spiral_store::pipeline_store;
 use spiral_store::run_logs;
 use spiral_store::session_cache::SessionCache;
@@ -619,13 +620,16 @@ pub fn discover_sources(options: &Options) -> (Vec<String>, Vec<Value>) {
 /// when a seek happened (Python: seek + readline() + read(max_bytes)).
 /// Missing/unreadable -> "" (never panics).
 pub fn read_text_tail(path: &str, max_bytes: u64) -> String {
+    try_read_text_tail(path, max_bytes).unwrap_or_default()
+}
+
+/// [`read_text_tail`] that says why a file could not be read; a path that
+/// names no file is still "".
+fn try_read_text_tail(path: &str, max_bytes: u64) -> std::io::Result<String> {
     if path.is_empty() || !is_file(path) {
-        return String::new();
+        return Ok(String::new());
     }
-    let size = match std::fs::metadata(path) {
-        Ok(m) => m.len(),
-        Err(_) => return String::new(),
-    };
+    let size = std::fs::metadata(path)?.len();
     let mut data = Vec::new();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut f = std::fs::File::open(path)?;
@@ -639,7 +643,7 @@ pub fn read_text_tail(path: &str, max_bytes: u64) -> String {
             let mut have = 0usize; // bytes filled into `data` from the buffer
             loop {
                 let mut chunk = [0u8; 1024];
-                let n = f.read(&mut chunk).unwrap_or(0);
+                let n = f.read(&mut chunk)?;
                 if n == 0 {
                     break; // EOF inside the partial line
                 }
@@ -661,8 +665,30 @@ pub fn read_text_tail(path: &str, max_bytes: u64) -> String {
         }
     }));
     match res {
-        Ok(Ok(_)) => String::from_utf8_lossy(&data).to_string(),
-        _ => String::new(),
+        Ok(Ok(_)) => Ok(String::from_utf8_lossy(&data).to_string()),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(std::io::ErrorKind::Other.into()),
+    }
+}
+
+/// The ledger's document, or why it cannot be used. A missing ledger is an
+/// empty one. An array (the legacy shape the ingest takes) reads as empty
+/// here, as before.
+fn load_ledger(path: Option<&str>) -> Result<Value, &'static str> {
+    let empty = serde_json::json!({});
+    let Some(path) = path.filter(|p| !p.is_empty()) else {
+        return Ok(empty);
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty),
+        Err(e) => return Err(journal_fault::io_reason(&e)),
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(doc) if doc.is_object() => Ok(doc),
+        Ok(Value::Array(_)) => Ok(empty),
+        Ok(_) => Err(journal_fault::WRONG_SHAPE),
+        Err(_) => Err(journal_fault::INVALID_JSON),
     }
 }
 
@@ -841,12 +867,35 @@ fn enrich_run_snapshots(payload: &mut Value, stats: &std::collections::HashMap<S
 /// all I/O happens here; the pure core only sees data).
 pub fn collect_payload(options: &Options) -> Value {
     let now = system_now_f64();
-    let (log_paths, ledger_sources) = discover_sources(options);
+    let (log_paths, mut ledger_sources) = discover_sources(options);
+    // A journal that cannot be read gives nothing to the view, which says
+    // so (issue #6057).
+    let mut faults: Vec<Value> = Vec::new();
+    let mut fault = |path: &str, reason: &'static str| {
+        journal_fault::report(Path::new(path), reason);
+        faults.push(json!({"path": path, "reason": reason}));
+    };
     let texts: Vec<String> = log_paths
         .iter()
-        .map(|p| read_text_tail(p, READ_TAIL_BYTES))
+        .map(|p| {
+            try_read_text_tail(p, READ_TAIL_BYTES).unwrap_or_else(|e| {
+                fault(p, journal_fault::io_reason(&e));
+                String::new()
+            })
+        })
         .collect();
-    let ledger_data = load_json_file(ledger_path_from(&ledger_sources));
+    let ledger_path = ledger_path_from(&ledger_sources);
+    let ledger_data = load_ledger(ledger_path.as_deref()).unwrap_or_else(|reason| {
+        let path = ledger_path.as_deref().unwrap_or_default();
+        fault(path, reason);
+        for source in &mut ledger_sources {
+            if source["path"] == path {
+                source["used"] = json!(false);
+                source["unreadable"] = json!(reason);
+            }
+        }
+        json!({})
+    });
     let mut payload = lifecycle::build_lifecycle(
         &texts,
         if ledger_data.is_object() {
@@ -863,6 +912,9 @@ pub fn collect_payload(options: &Options) -> Value {
             "log_paths".into(),
             Value::Array(log_paths.iter().map(|p| serde_json::json!(p)).collect()),
         );
+        if !faults.is_empty() {
+            o.insert("journal_errors".into(), Value::Array(faults));
+        }
     }
     let stats = daemon_run_stats(options);
     enrich_run_log_stats(&mut payload, &stats);
