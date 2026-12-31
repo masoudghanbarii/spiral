@@ -57,6 +57,7 @@ pub mod scanner;
 pub mod score;
 pub mod serve;
 pub mod signin;
+pub mod skill_usage;
 pub mod stage;
 pub mod stage_index;
 pub mod sync;
