@@ -328,6 +328,7 @@ fn state_name(state: ItemState) -> &'static str {
         ItemState::Stopped => "stopped",
         ItemState::Resuming => "resuming",
         ItemState::Continued => "continued",
+        ItemState::Blocked => "blocked",
     }
 }
 

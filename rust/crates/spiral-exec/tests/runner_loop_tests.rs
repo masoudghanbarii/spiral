@@ -6813,7 +6813,7 @@ fn a_quota_exhaustion_pauses_the_walk_on_a_durable_record() {
             .into_iter()
             .filter(|span| span.kind == "run_finished" && span.run == Some(run)),
     );
-    assert_eq!(fold(&trail).state, Some(ItemState::AwaitingInput));
+    assert_eq!(fold(&trail).state, Some(ItemState::Blocked));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7148,6 +7148,10 @@ fn a_zero_hint_or_spent_budget_fails_the_walk_clean() {
             .is_some_and(|records| records.is_empty()),
         "no record on a refused window"
     );
+    // Operationally stopped, not failed work (issue #5188).
+    let view = fold(&horizon_store.read_item(&item()).spans);
+    assert_eq!(view.state, Some(ItemState::Blocked));
+    assert_eq!(view.blocked_reason.as_deref(), Some("quota_exhausted"));
     let _ = std::fs::remove_dir_all(&dir);
 
     // The budget: the same live signal, the cap at zero - the first
@@ -7194,6 +7198,10 @@ fn a_zero_hint_or_spent_budget_fails_the_walk_clean() {
             .is_some_and(|records| records.is_empty()),
         "no record over the budget"
     );
+    // Operationally stopped, not failed work (issue #5188).
+    let view = fold(&budget_store.read_item(&item()).spans);
+    assert_eq!(view.state, Some(ItemState::Blocked));
+    assert_eq!(view.blocked_reason.as_deref(), Some("quota_exhausted"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -7441,7 +7449,7 @@ fn the_serve_loop_parks_a_quota_wait_and_requeues_the_run_for_its_window() {
         &json!(open_record.token),
         "the second pause mints its own token"
     );
-    assert_eq!(fold(&spans).state, Some(ItemState::AwaitingInput));
+    assert_eq!(fold(&spans).state, Some(ItemState::Blocked));
 
     // The fleet records both walks' checkpoint faces.
     let finishes: Vec<_> = store
@@ -9007,4 +9015,36 @@ fn a_cli_park_is_retried_into_a_new_run() {
         .any(|span| span.kind == "run_started" && span.run == Some(run)));
     assert_eq!(agent.build_calls(), 1);
     assert_eq!(spiral_core::cli_version::card(&spans), None);
+}
+
+/// A provider that rejects the credential stops the run without failing
+/// the work (issue #5188).
+#[test]
+fn a_rejected_credential_blocks_the_item_instead_of_failing_it() {
+    let store = store("refused-credential");
+    let cfg = config(&["alpha"]);
+    let dir = temp_dir("refused-credential-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript("alpha", "API Error: 401 authentication_error")
+        .with_runs_dir(&dir);
+    run_one(
+        &FakeGitHub::new(),
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(1.0),
+        3,
+        None,
+        &mut clock(&[]),
+    );
+    let view = fold(&store.read_item(&item()).spans);
+    assert_eq!(view.state, Some(ItemState::Blocked));
+    assert_eq!(view.blocked_reason.as_deref(), Some("provider_refusal"));
+    // The supervisor's exit: a retry is open on it.
+    assert!(spiral_core::retry::status(&store.read_item(&item()).spans).allowed);
+    let _ = std::fs::remove_dir_all(&dir);
 }

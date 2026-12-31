@@ -104,9 +104,12 @@ fn stage_of(state: Option<ItemState>) -> StageFilter {
         Some(ItemState::Queued | ItemState::Resuming | ItemState::Continued) => StageFilter::Queued,
         Some(ItemState::Planning | ItemState::Building) => StageFilter::Building,
         Some(ItemState::Verifying) => StageFilter::Verifying,
-        Some(ItemState::ReviewPending | ItemState::Partial | ItemState::AwaitingInput) => {
-            StageFilter::Review
-        }
+        Some(
+            ItemState::ReviewPending
+            | ItemState::Partial
+            | ItemState::AwaitingInput
+            | ItemState::Blocked,
+        ) => StageFilter::Review,
         Some(
             ItemState::Failed
             | ItemState::Parked
@@ -400,7 +403,7 @@ fn state_with(state: &AppState, queue: &QueueIndex, view: &ItemView) -> Option<I
 /// otherwise than a question waiting for the operator (issue #5279). A
 /// pause that needs the operator's confirmation is such a question.
 pub fn usage_limited(state: Option<ItemState>, view: &ItemView) -> bool {
-    state == Some(ItemState::AwaitingInput)
+    state == Some(ItemState::Blocked)
         && view
             .quota_pause
             .as_ref()
@@ -429,6 +432,7 @@ fn tier_of(state: ItemState) -> ActivityTier {
         | ItemState::Queued
         | ItemState::Resuming
         | ItemState::Continued
+        | ItemState::Blocked
         | ItemState::Partial
         | ItemState::Failed
         | ItemState::Parked
@@ -457,7 +461,7 @@ pub fn activity_tier(state: Option<ItemState>, view: &ItemView) -> ActivityTier 
 /// when it moves next, in UTC, and the limit's marker. `None` for every
 /// other item.
 pub fn wait_line(state: Option<ItemState>, view: &ItemView) -> Option<String> {
-    if state != Some(ItemState::AwaitingInput) {
+    if !matches!(state, Some(ItemState::AwaitingInput | ItemState::Blocked)) {
         return None;
     }
     let pause = view.quota_pause.as_ref()?;
@@ -1252,7 +1256,7 @@ mod tests {
                 deadline: "2026-12-25T12:00:00Z".into(),
                 held: 0,
             }),
-            ..view(issue, ItemState::AwaitingInput, "2026-12-24T11:00:00Z")
+            ..view(issue, ItemState::Blocked, "2026-12-24T11:00:00Z")
         }
     }
 

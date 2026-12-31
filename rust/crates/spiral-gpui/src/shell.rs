@@ -989,7 +989,8 @@ pub(crate) fn state_parts(
         | ItemState::Partial
         | ItemState::AwaitingInput
         | ItemState::Resuming
-        | ItemState::Continued => TEXT_MUTED,
+        | ItemState::Continued
+        | ItemState::Blocked => TEXT_MUTED,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live

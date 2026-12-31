@@ -83,6 +83,7 @@ pub fn state_rank(state: ItemState) -> u8 {
         ItemState::Stopped => 18,
         ItemState::Resuming => 19,
         ItemState::Continued => 20,
+        ItemState::Blocked => 21,
     }
 }
 
@@ -146,6 +147,7 @@ pub fn state_name(state: ItemState) -> &'static str {
         ItemState::Stopped => "stopped",
         ItemState::Resuming => "resuming",
         ItemState::Continued => "continued",
+        ItemState::Blocked => "blocked",
     }
 }
 

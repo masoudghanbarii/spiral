@@ -136,6 +136,19 @@ pub fn quota_marker_in(text: &str) -> Option<&'static str> {
         .find(|marker| lowered.contains(marker))
 }
 
+/// Whether the closing words of a failed agent attempt name a rejected
+/// credential (issue #5188). Only the last bytes are read: the harness
+/// prints the refusal as it exits, and anything earlier may be the work
+/// under review talking.
+pub fn credential_rejected_in(text: &str) -> bool {
+    let mut start = text.len().saturating_sub(HTML_SNIFF_PREFIX * 2);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let closing = text[start..].to_ascii_lowercase();
+    TOKEN_REJECTIONS.iter().any(|code| closing.contains(code))
+}
+
 /// How much of the body the provider detail preserves (issue #256): a
 /// bounded prefix keeps the original provider error readable for
 /// root-cause work without ever storing the whole response.
@@ -805,5 +818,19 @@ mod tests {
         let late_html = format!("{} <html>", "x".repeat(400));
         assert!(!is_html_body(late_html.as_bytes()));
         assert!(!is_html_body(br#"{"error":"just json"}"#));
+    }
+}
+
+#[cfg(test)]
+mod credential_tail_tests {
+    use super::credential_rejected_in;
+
+    #[test]
+    fn only_the_closing_words_name_a_rejected_credential() {
+        assert!(credential_rejected_in(
+            "API Error: 401 authentication_error"
+        ));
+        let earlier = format!("authentication_error{}", "é".repeat(600));
+        assert!(!credential_rejected_in(&earlier));
     }
 }

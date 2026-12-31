@@ -25,6 +25,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
+/// The `run_finished` attribute naming an operational stop (issue #5188).
+pub const BLOCKED_ATTR: &str = "blocked";
+/// Blocked on a provider's usage limit.
+pub const BLOCKED_QUOTA: &str = "quota_exhausted";
+/// Blocked because the provider rejected the run's credential.
+pub const BLOCKED_REFUSAL: &str = "provider_refusal";
+
 /// The lifecycle state of a work item (ADR-0001 D5), serialised in
 /// snake_case. `Answered` is the side exit for a successful run that needs
 /// no implementation; `Failed`, `Parked` and `RolledBack` are the other
@@ -81,6 +88,12 @@ pub enum ItemState {
     /// A fresh attempt carrying the interrupted run's context was
     /// accepted and has not started yet (issue #4678).
     Continued,
+    /// A run stopped for an operational reason (issue #5188): a usage
+    /// limit being waited out, or one that refused the run. Nobody has a
+    /// decision to make, and the work itself did not fail. The view's
+    /// `blocked_reason` names the cause. A limit's wait ends by the timed
+    /// resume or a cancel; a refusal ends by a retry.
+    Blocked,
     /// The operator's archive (issue #189): the work item is put away -
     /// out of the active boards - until an explicit `restored` span
     /// brings it back. The restore returns the item to the state it
@@ -117,6 +130,7 @@ impl ItemState {
             ItemState::Stopped => "stopped",
             ItemState::Resuming => "resuming",
             ItemState::Continued => "continued",
+            ItemState::Blocked => "blocked",
             ItemState::Archived => "archived",
         }
     }
@@ -142,6 +156,7 @@ impl ItemState {
             "interrupted" => ItemState::Interrupted,
             "partial" => ItemState::Partial,
             "awaiting_input" => ItemState::AwaitingInput,
+            "blocked" => ItemState::Blocked,
             "archived" => ItemState::Archived,
             _ => return None,
         };
@@ -176,6 +191,7 @@ impl ItemState {
             ItemState::Stopped => "stopped",
             ItemState::Resuming => "resuming",
             ItemState::Continued => "continued",
+            ItemState::Blocked => "blocked",
             ItemState::Archived => "archived",
         }
     }
@@ -204,6 +220,7 @@ impl ItemState {
             "stopped" => Some(ItemState::Stopped),
             "resuming" => Some(ItemState::Resuming),
             "continued" => Some(ItemState::Continued),
+            "blocked" => Some(ItemState::Blocked),
             "archived" => Some(ItemState::Archived),
             _ => None,
         }
@@ -554,6 +571,11 @@ pub struct ItemView {
     /// serialises with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_reason: Option<String>,
+    /// Why the item is [`ItemState::Blocked`] (issue #5188):
+    /// [`BLOCKED_QUOTA`] or [`BLOCKED_REFUSAL`]. `None` in every other
+    /// state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
     /// Which step of the failed run failed (issue #212), read off the
     /// run's own spans (`failed_step::failed_step`): the finish's own
     /// `failed_step` attribute, the newest failed action's step, or the
@@ -819,6 +841,9 @@ pub fn fold(spans: &[Span]) -> ItemView {
 pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> ItemView {
     let mut view = ItemView::default();
     let mut state: Option<ItemState> = None;
+    // The open usage-limit wait and the stop's named cause (issue #5188).
+    let mut quota_waiting = false;
+    let mut blocked_reason: Option<&str> = None;
 
     // A `pr_merged` has been folded, and whether a `release_published`
     // came after the latest such merge (the "unreleased" bookkeeping).
@@ -1039,7 +1064,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     Some(ItemState::Building)
                         | Some(ItemState::Verifying)
                         | Some(ItemState::AwaitingInput)
-                ) {
+                ) && !(quota_waiting && state == Some(ItemState::Blocked))
+                {
                     state = Some(ItemState::Queued);
                 }
                 // The queued event's labels (issue #242): the newest
@@ -1376,7 +1402,17 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     // whatever the mark said.
                     state = Some(ItemState::AwaitingInput);
                 } else if !status_success && state == Some(ItemState::Building) {
-                    state = Some(ItemState::Failed);
+                    // An operational stop the runner named (issue #5188)
+                    // is not a failure of the work.
+                    let named = span.attrs.get(BLOCKED_ATTR).and_then(Value::as_str);
+                    match named {
+                        Some(reason @ (BLOCKED_QUOTA | BLOCKED_REFUSAL)) => {
+                            state = Some(ItemState::Blocked);
+                            blocked_reason = Some(reason);
+                            quota_waiting = false;
+                        }
+                        _ => state = Some(ItemState::Failed),
+                    }
                 }
                 // A success with a pull request so far leaves the state
                 // (verifying, …) unchanged; any other status off
@@ -1447,23 +1483,27 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // from the state they name), so a replayed or stale record
             // never drags a delivered or mid-flight item.
             "quota_wait" => {
-                if state == Some(ItemState::Building) {
-                    state = Some(ItemState::AwaitingInput);
+                // The pausing run's own `checkpoint` finish may sort
+                // either side of this span.
+                if matches!(
+                    state,
+                    Some(ItemState::Building) | Some(ItemState::AwaitingInput)
+                ) {
+                    state = Some(ItemState::Blocked);
+                    blocked_reason = Some(BLOCKED_QUOTA);
+                    quota_waiting = true;
                 }
             }
             "quota_resumed" => {
-                if state == Some(ItemState::AwaitingInput) {
+                if quota_waiting && state == Some(ItemState::Blocked) {
                     state = Some(ItemState::Building);
+                    quota_waiting = false;
                 }
             }
-            "quota_cancelled" => {
-                if state == Some(ItemState::AwaitingInput) {
+            "quota_cancelled" | "quota_expired" => {
+                if quota_waiting && state == Some(ItemState::Blocked) {
                     state = Some(ItemState::Failed);
-                }
-            }
-            "quota_expired" => {
-                if state == Some(ItemState::AwaitingInput) {
-                    state = Some(ItemState::Failed);
+                    quota_waiting = false;
                 }
             }
             // The empty-run gate (issue #177): a run that produced no
@@ -1662,7 +1702,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 // run stays readable in place (the store is append-only).
                 // An item parked for an agent CLI update (issue #5060)
                 // moves too: the retry is how it resumes.
-                if state == Some(ItemState::Failed)
+                if matches!(state, Some(ItemState::Failed) | Some(ItemState::Blocked))
                     || cli_parked && state == Some(ItemState::Parked)
                 {
                     state = Some(ItemState::Queued);
@@ -2001,6 +2041,21 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     if state == Some(ItemState::Parked) {
         view.park_note = park_note;
     }
+    // The usage-limit pause and the results it holds (issue #4686).
+    view.held_children = crate::quota_hold::held_children(spans);
+    view.quota_pause = crate::quota_hold::pause_of(spans, &view.held_children);
+    // A wait the operator has to confirm is their decision after all.
+    if state == Some(ItemState::Blocked)
+        && view
+            .quota_pause
+            .as_ref()
+            .is_some_and(|pause| pause.state == crate::quota_hold::PauseState::AwaitingConfirmation)
+    {
+        state = Some(ItemState::AwaitingInput);
+    }
+    if state == Some(ItemState::Blocked) {
+        view.blocked_reason = blocked_reason.map(str::to_string);
+    }
     // The failure log's name (issue #193), read after the span loop in
     // the same one place: the attention states carry the canonical log
     // name their surfaces resolve, everything else - a mid-build item
@@ -2008,6 +2063,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     if matches!(
         state,
         Some(ItemState::Failed)
+            | Some(ItemState::Blocked)
             | Some(ItemState::Interrupted)
             | Some(ItemState::Partial)
             | Some(ItemState::Parked)
@@ -2043,9 +2099,6 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // The subagent lifecycle (issue #4682): the children's folded
     // states, in identity order.
     view.subagents = subagents.into_values().collect();
-    // The usage-limit pause and the results it holds (issue #4686).
-    view.held_children = crate::quota_hold::held_children(spans);
-    view.quota_pause = crate::quota_hold::pause_of(spans, &view.held_children);
     view.preview = newest.map(crate::app::preview_line).unwrap_or_default();
     view
 }
