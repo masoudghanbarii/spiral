@@ -122,7 +122,9 @@ pub fn read_sidecar(item_file: &Path) -> Option<KindIndex> {
 /// Writes (overwrites) the sidecar atomically.
 pub fn write_sidecar(item_file: &Path, index: &KindIndex) -> std::io::Result<()> {
     let path = sidecar_path(item_file);
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, to_jsonl(index))?;
-    std::fs::rename(&tmp, &path)
+    let tmp = crate::staged::beside(&path);
+    crate::staged::or_remove(&tmp, || {
+        std::fs::write(&tmp, to_jsonl(index))?;
+        std::fs::rename(&tmp, &path)
+    })
 }

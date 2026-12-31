@@ -70,6 +70,7 @@ pub mod shortcuts;
 pub mod stage_actions;
 pub mod stage_history;
 pub mod stage_index;
+pub mod staged;
 pub mod startup_recovery;
 pub mod state_root;
 pub mod switch_store;
