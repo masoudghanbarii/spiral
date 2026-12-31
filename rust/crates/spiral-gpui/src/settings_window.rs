@@ -2314,6 +2314,16 @@ mod tests {
         cx.dispatch_action(MenuCommand(Command::SettingsFile));
         cx.run_until_parked();
         assert_eq!(sent.borrow().as_slice(), [Command::SettingsFile]);
+        // A settings file that does not read is left, and the press says so.
+        assert!(std::fs::write(home.join("settings.json"), "{").is_ok());
+        open_tab(&view, SettingsTab::SpiralAgent, cx);
+        cx.simulate_keystrokes("tab enter");
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("Not saved")
+            );
+        });
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -2617,6 +2627,11 @@ mod tests {
         cx.run_until_parked();
         // Tab asks for the token; Enter connects.
         cx.simulate_keystrokes("tab");
+        hovers(
+            cx,
+            "connect-sheet-tip-2",
+            "Write or paste it; Enter connects",
+        );
         cx.simulate_input("good");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

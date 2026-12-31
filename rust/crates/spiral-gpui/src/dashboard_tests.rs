@@ -268,6 +268,14 @@ fn each_panel_is_said_and_the_page_answers_the_keys(cx: &mut TestAppContext) {
     for (panel, tip) in [
         ("panel-attention", "Human minutes per merged pull request"),
         (
+            "panel-learning",
+            "From an improvement's first record to its being kept by its trial",
+        ),
+        (
+            "panel-blocked",
+            "Proposals of spiral analyze that asked to change a frozen path",
+        ),
+        (
             "panel-bottlenecks",
             "Where runs spent time, the longest total first",
         ),
