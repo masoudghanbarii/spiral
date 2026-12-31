@@ -1062,6 +1062,6 @@ pollOutbox();setInterval(pollOutbox,5000);
 initUsage();
 setInterval(tickTimes,5000);
 initBuildCheck();
-getJson('/api/health').then(h=>{if(h&&h.state)document.getElementById('state-root').textContent=h.state.mode+' state: '+h.state.root;}).catch(()=>{});
+getJson('/api/health').then(h=>{if(h&&h.state)document.getElementById('state-root').textContent=h.state.mode+' state'+(h.state.root?': '+h.state.root:'');}).catch(()=>{});
 </script></body></html>
 "#;

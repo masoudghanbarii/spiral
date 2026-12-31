@@ -30,3 +30,22 @@ fn dev_on_the_live_root_is_refused_with_the_lock_free_or_held() -> std::io::Resu
     run(true)?;
     fs::remove_dir_all(&base)
 }
+
+#[test]
+fn a_live_run_starts_from_a_deleted_directory() -> std::io::Result<()> {
+    let gone = std::env::temp_dir().join(format!("spiral-state-gone-{}", std::process::id()));
+    fs::create_dir_all(&gone)?;
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            "cd \"$1\" && rmdir \"$1\" && exec \"$2\" --version",
+            "sh",
+        ])
+        .arg(&gone)
+        .arg(env!("CARGO_BIN_EXE_spiral"))
+        .env_remove("SPIRAL_MODE")
+        .output()?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    Ok(())
+}

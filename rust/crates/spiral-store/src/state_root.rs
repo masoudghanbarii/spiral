@@ -134,6 +134,10 @@ pub fn check(
 /// As [`check`], or a working directory that cannot be read.
 pub fn check_env() -> Result<(), String> {
     let var = |key| env::var(key).ok();
+    // A live process needs no working directory, so never read one for it.
+    if mode_of(var(MODE_ENV).as_deref())? == Mode::Live {
+        return Ok(());
+    }
     let cwd = env::current_dir().map_err(|e| format!("could not read the directory: {e}"))?;
     check(
         var(MODE_ENV).as_deref(),
