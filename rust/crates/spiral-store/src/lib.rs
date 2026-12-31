@@ -25,6 +25,7 @@ pub mod hooks;
 pub mod ingest;
 pub mod intake_admissions;
 pub mod intake_claims;
+pub mod line_proposals;
 pub mod line_runs;
 pub mod line_templates;
 pub mod liveness;

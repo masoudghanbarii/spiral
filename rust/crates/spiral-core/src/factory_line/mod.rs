@@ -35,6 +35,7 @@ pub mod evidence;
 pub mod json_schema;
 pub mod outputs;
 pub mod proof;
+pub mod proposal;
 mod runs;
 pub mod trigger_modes;
 pub mod triggers;

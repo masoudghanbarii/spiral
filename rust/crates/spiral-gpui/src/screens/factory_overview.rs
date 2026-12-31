@@ -13,6 +13,7 @@ use crate::kit::press::Feel;
 use crate::kit::Tip;
 use crate::look::px;
 use crate::screens::factory::Act;
+use crate::screens::factory_proposals::{proposals, Proposals};
 use crate::screens::templates::Template;
 use crate::shell::{acts, framed_screen, inert, OnAction, ShellAction};
 use crate::theme::{
@@ -31,6 +32,10 @@ pub struct View {
     pub read: Option<Result<Overview, String>>,
     /// Seconds since 1970.
     pub now: u64,
+    /// `None` until the proposals have been read once.
+    pub proposals: Option<Result<Proposals, String>>,
+    /// The proposal shown in full.
+    pub chosen: Option<String>,
 }
 
 /// How long ago `at` was, in one unit.
@@ -44,14 +49,14 @@ pub fn ago(now: u64, at: u64) -> String {
     }
 }
 
-fn words(color: u32) -> Div {
+pub(crate) fn words(color: u32) -> Div {
     div()
         .text_size(px(LABEL_SIZE))
         .line_height(px(LABEL_LINE))
         .text_color(rgb(color))
 }
 
-fn panel() -> Div {
+pub(crate) fn panel() -> Div {
     div()
         .flex()
         .flex_col()
@@ -65,7 +70,7 @@ fn panel() -> Div {
 }
 
 /// A press with what it does said under the pointer.
-fn button(
+pub(crate) fn button(
     id: impl Into<SharedString>,
     words: impl Into<SharedString>,
     tip: &'static str,
@@ -260,6 +265,12 @@ fn history(view: &View, read: &Overview, on: &OnAction) -> impl IntoElement {
 
 pub fn factory_overview(view: &View, scroll: &ScrollHandle, on: &OnAction) -> impl IntoElement {
     let read = view.read.as_ref().and_then(|read| read.as_ref().ok());
+    let waiting = matches!(&view.proposals, Some(Ok(all)) if !all.open.is_empty());
+    let asked = || {
+        view.proposals
+            .as_ref()
+            .map(|read| proposals(read, view.chosen.as_deref(), view.now, on))
+    };
     let start = panel()
         .border_dashed()
         .border_color(rgb(BORDER_STRONG))
@@ -275,7 +286,8 @@ pub fn factory_overview(view: &View, scroll: &ScrollHandle, on: &OnAction) -> im
             "The shared templates and your own (T)",
             on,
             ShellAction::OpenTemplates,
-            true,
+            // A proposal that waits is the one gold press.
+            !waiting,
         ));
     div()
         .id("factory-overview")
@@ -326,12 +338,14 @@ pub fn factory_overview(view: &View, scroll: &ScrollHandle, on: &OnAction) -> im
                             false,
                         )),
                 )
+                .children(waiting.then(asked).flatten())
                 .children(view.line.as_ref().map(|line| card(view, line, on)))
                 .when(view.line.is_none(), |page| {
                     page.child(words(TEXT_MUTED).child("This project has no factory line yet."))
                 })
                 .child(start)
-                .children(read.map(|read| history(view, read, on))),
+                .children(read.map(|read| history(view, read, on)))
+                .children((!waiting).then(asked).flatten()),
         )
 }
 
@@ -361,6 +375,8 @@ impl gpui::Render for Preview {
                 ..Overview::default()
             })),
             now: 7_200,
+            proposals: None,
+            chosen: None,
         };
         framed_screen(
             None,

@@ -29,23 +29,8 @@ pub fn committed(dir: &Path) -> Option<String> {
     String::from_utf8(text).ok()
 }
 
-/// Put `text` in the file, whole or not at all: an agent may read it at any
-/// moment. A link goes on pointing where it did.
-pub fn write(dir: &Path, text: &str) -> io::Result<()> {
-    let named = dir.join(FILE_NAME);
-    let file = fs::canonicalize(&named).unwrap_or(named);
-    let part = file.with_extension(format!("yaml.{}.part", std::process::id()));
-    let put = || {
-        fs::write(&part, text)?;
-        if let Ok(old) = fs::metadata(&file) {
-            fs::set_permissions(&part, old.permissions())?;
-        }
-        fs::rename(&part, &file)
-    };
-    put().inspect_err(|_| {
-        let _ = fs::remove_file(&part);
-    })
-}
+/// Put `text` in the file, whole or not at all.
+pub use spiral_store::line_proposals::write_line as write;
 
 #[cfg(test)]
 mod tests {

@@ -21,8 +21,8 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
 | B. Menu items | 107 | 37 removed, 70 unverified |
 | C. Settings items | 291 | 8 blocked, 159 removed, 124 unverified |
-| D. Main window controls | 100 | 2 blocked, 2 missing, 2 removed, 91 unverified, 3 works |
-| **Total** | **558** | 10 blocked, 2 missing, 215 removed, 328 unverified, 3 works |
+| D. Main window controls | 100 | 2 blocked, 2 removed, 93 unverified, 3 works |
+| **Total** | **558** | 10 blocked, 215 removed, 330 unverified, 3 works |
 
 Click-through of 12-30 (commit 4d990d38, fresh `SPIRAL_HOME`, background control): hover and typing could not be exercised reliably, so no tooltip was proven. W13, W14 and W20 rest on the TKEE and test already recorded on the row plus this click-through.
 
@@ -68,7 +68,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | K13 | Loop 3: Event loop `2e47228f` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
 | K14 | Loop 4: Hill climbing loop `43308797` | Matches the frame at the frame size | none | none | ---- | removed | S1: explanatory diagram of one loop stage with sample data, not an app screen; the factory canvas (K9) draws whatever the project's file says |
 | K15 | Spiral hierarchy `2d7e39b4` | Matches the frame at the frame size | none | none | ---- | removed | S4: explanatory diagram of how Factory, Spirals and the project nest, not an app screen; K16 is the screen |
-| K16 | Factory overview `f3132956` | Matches the frame at the frame size | screens/factory_overview.rs | spiral-exec, spiral-gpui | TKEE | unverified | S4: one card, since a project has one line; no search, proposal chip or New Spiral; no click-through |
+| K16 | Factory overview `f3132956` | Matches the frame at the frame size | screens/factory_overview.rs | spiral-exec, spiral-gpui | TKEE | unverified | S4: one card, since a project has one line; no search, proposal chip or New Spiral (proposals are listed below, W91); no click-through |
 | K17 | Dashboard analytics `173368d7` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: real figures only; bars instead of the line and scatter charts, repository chips, no eval score, no click-through |
 | K18 | Dashboard: date filter open `0fe79851` | Matches the frame at the frame size | screens/dashboard.rs | spiral-gpui | TKEE | unverified | S4: presets, month, marked days, Apply; no click-through |
 | K19 | Ship Spiral: merged hill climb sample `f11b3003` | Matches the frame at the frame size | none | none | ---- | removed | S1: a marked sample of a merged line, not an app screen; the factory canvas (K9) draws the project's own line |
@@ -621,9 +621,9 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W88 | Hill climb > trace collector | Collects run traces | trace store | spiral-store trace.rs an_appended_span_stores_redacted | ---- | unverified | S4; backend, no control of its own; proven by the store's tests |
 | W89 | Hill climb > analysis agent | Proposes changes from traces | spiral analyze | spiral-cli analyze.rs a_dry_run_performs_no_effect_and_appends_no_span | ---- | unverified | S4; backend, no control of its own |
 | W90 | Hill climb > eval gate | Blocks a worse change | trial verdicts in run.rs | spiral-cli run.rs a_worse_trial_reverts_and_opens_the_issue_once | ---- | unverified | S4; backend, no control of its own |
-| W91 | Hill climb > human approval, proposal reasoning shown at approval | Approve or reject with the analysis visible | approvals | none | ---- | missing | S4 |
+| W91 | Hill climb > human approval, proposal reasoning shown at approval | Approve or reject with the analysis visible | `proposals/<id>.json` in the store home | spiral-core, spiral-store, spiral-gpui | TKEE | unverified | S4: Factory overview shows a line proposal with its reasoning, diff and checks; A approves, R rejects, N the next; no click-through |
 | W92 | Hill climb > boundary policy: may change, never change | Enforced, editable | governance.rs | none | ---- | unverified | S4; not changed here: enforcement is in governance.rs; editing it has no control in the app |
-| W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | versions | none | ---- | missing | S4 |
+| W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | a commit of spiral.factory.yaml, and the proposal's record | spiral-exec, spiral-gpui | TKEE | unverified | S4: Apply refuses a changed file or a weaker line, writes it and commits that one file; no click-through |
 | W94 | Hill climb > rollback | Returns to the earlier version | commits of spiral.factory.yaml | spiral-exec, spiral-gpui | TKEE | unverified | S4: Factory overview, Restore puts that version on the canvas; Save blueprint writes it |
 | W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through; click-through 12-30: fresh home: "No work items yet", no store error |
 | W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966; click-through 12-30: fresh home: no stream status in the title bar or Terminal |

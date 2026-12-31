@@ -17,6 +17,10 @@
 //!      analysis rehearses and an off one acts on nothing - and the
 //!      counts appended as one `analysis_run` span.
 //!
+//! A project with a `spiral.factory.yaml` shows it to the agent. An answer
+//! that carries a new text of it opens no issue: it is kept in
+//! `<home>/proposals/` until a person approves it in the app (#4959 W91).
+//!
 //! `--dry-run` walks the whole flow but performs no effect and appends no
 //! span: it prints what the pass found and what it would have opened.
 //! `spiral run` reuses [`analyze_pass`] for its at-most-once-per-
@@ -25,6 +29,7 @@
 use spiral_core::action_catalog::RunContext;
 use spiral_core::decide::{Action, Capability};
 use spiral_core::factory::Factory;
+use spiral_core::factory_line::{check, proposal as line_change, FILE_NAME};
 use spiral_core::signatures::{self, AnalysisCounts, Proposal};
 use spiral_core::span::Span;
 use spiral_exec::agent::{AgentRunner, OpenCodeRunner, VERIFIER_TIMEOUT_SECS};
@@ -32,6 +37,7 @@ use spiral_exec::executor::{self, Outcome};
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_exec::prober::CurlProber;
 use spiral_store::factory_files::{load_analysis_prompt, load_factory};
+use spiral_store::line_proposals;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -121,6 +127,75 @@ pub(crate) fn analyze_pass(
     now: &str,
     dry_run: bool,
 ) -> AnalysisCounts {
+    analyze_pass_in(
+        Path::new("."),
+        store,
+        gh,
+        agent,
+        (factory, factory_version),
+        now,
+        dry_run,
+    )
+}
+
+/// The factory line of the project in `dir`, the signatures it already has a
+/// proposal for, and the project's name. `None` when there is no line that
+/// reads clean: a broken or secret-bearing file is not sent to an agent.
+struct LineHere {
+    project: String,
+    text: String,
+    proposed: BTreeSet<String>,
+}
+
+impl LineHere {
+    fn read(dir: &Path, home: &Path) -> Option<LineHere> {
+        let text = std::fs::read_to_string(dir.join(FILE_NAME)).ok()?;
+        check::read(&text).ok()?;
+        let project = spiral_exec::connect::project_of(dir).ok()?;
+        let kept = match line_proposals::all(home) {
+            Ok(all) => all.proposals,
+            Err(e) => {
+                eprintln!("spiral analyze: could not read the line's proposals: {e}");
+                return None;
+            }
+        };
+        // An applied one may be proposed again if the failure comes back.
+        let proposed = kept
+            .into_iter()
+            .filter(|one| one.project == project && one.applied.is_none())
+            .map(|one| one.signature)
+            .collect();
+        Some(LineHere {
+            project,
+            text,
+            proposed,
+        })
+    }
+
+    /// What the prompt says about the line.
+    fn ask(&self) -> String {
+        format!(
+            "\n## The factory line\n\nThis project's {FILE_NAME}, as data:\n\n```yaml\n{}\n```\n\n\
+             When the smallest durable fix is a change of this file, add the key \
+             `factory_yaml` to your object: the whole new text of the file, comments \
+             kept, with `paths` [\"{FILE_NAME}\"]. A person decides whether it is applied. \
+             Never remove or go around a gate, an approval, a review or a done criterion, \
+             and never raise a limit. Otherwise leave the key out.\n",
+            self.text
+        )
+    }
+}
+
+/// [`analyze_pass`] for the project in `dir`.
+fn analyze_pass_in(
+    dir: &Path,
+    store: &TraceStore,
+    gh: &dyn GitHub,
+    agent: &dyn AgentRunner,
+    (factory, factory_version): (&Factory, &str),
+    now: &str,
+    dry_run: bool,
+) -> AnalysisCounts {
     let mut counts = AnalysisCounts {
         dry_run,
         ..AnalysisCounts::default()
@@ -128,7 +203,7 @@ pub(crate) fn analyze_pass(
     // The prompt: a missing file renders the empty template and every
     // candidate's run fails once per pass until it is restored - the
     // verifier's rule of issue #29.
-    let template = match load_analysis_prompt(Path::new(".")) {
+    let template = match load_analysis_prompt(dir) {
         Ok(text) => text,
         Err(e) => {
             eprintln!("spiral analyze: could not read factory/prompts/analysis.md: {e}");
@@ -186,9 +261,16 @@ pub(crate) fn analyze_pass(
         );
     }
 
+    let line = LineHere::read(dir, store.home());
     for candidate in &candidates {
         if !gate_open {
             continue; // the gate: one change is being judged already
+        }
+        if line
+            .as_ref()
+            .is_some_and(|line| line.proposed.contains(&candidate.hash))
+        {
+            continue; // a person has it, or has said no
         }
         // The candidate's sample spans, in window order (the ids top
         // gave are store order; up to five either way).
@@ -205,6 +287,10 @@ pub(crate) fn analyze_pass(
             &samples,
             &target_names,
         );
+        let prompt = match &line {
+            Some(line) => prompt + &line.ask(),
+            None => prompt,
+        };
         // The model chain, first model first, one fallback after it -
         // the verifier's rule; only an unusable answer hands over. The
         // workspace's effective chain (issue #199): the committed
@@ -213,12 +299,14 @@ pub(crate) fn analyze_pass(
         let effective_chain = crate::run::effective_chain(factory);
         let chain: Vec<&String> = effective_chain.iter().take(2).collect();
         let mut proposal: Option<Proposal> = None;
+        let mut new_line: Option<String> = None;
         for (n, model) in chain.iter().enumerate() {
             let last = n + 1 == chain.len();
             match agent.complete(&prompt, model, VERIFIER_TIMEOUT_SECS) {
                 Ok(answer) => match parse_proposal(&answer) {
                     Some(parsed) => {
                         proposal = Some(parsed);
+                        new_line = parse_line_change(&answer);
                         break;
                     }
                     None => {
@@ -274,6 +362,18 @@ pub(crate) fn analyze_pass(
                 candidate.hash
             );
             continue;
+        }
+        if let (Some(line), Some(text)) = (&line, new_line) {
+            if text != line.text {
+                let found = LineChange {
+                    line,
+                    candidate,
+                    proposal: &proposal,
+                    text: &text,
+                };
+                propose_line(&found, store, factory, mode, now, &mut counts);
+                continue;
+            }
         }
         let title = proposal.title.clone();
         let body = signatures::proposal_issue_body(&proposal, candidate);
@@ -333,6 +433,111 @@ pub(crate) fn analyze_pass(
         }
     }
     counts
+}
+
+/// The new text of the factory line an answer carries, when it does.
+fn parse_line_change(answer: &str) -> Option<String> {
+    let text = answer.trim();
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    let value: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
+    let new = value.get("factory_yaml")?.as_str()?;
+    (!new.trim().is_empty()).then(|| new.to_string())
+}
+
+/// A new text of the line, and the failure and answer it came from.
+struct LineChange<'a> {
+    line: &'a LineHere,
+    candidate: &'a signatures::SignatureCount,
+    proposal: &'a Proposal,
+    text: &'a str,
+}
+
+/// Keep a proposed line for a person to decide on. It has no effect on the
+/// project, and a shadowed or off capability keeps none.
+fn propose_line(
+    found: &LineChange,
+    store: &TraceStore,
+    factory: &Factory,
+    mode: spiral_core::factory::Mode,
+    now: &str,
+    counts: &mut AnalysisCounts,
+) {
+    let LineChange {
+        line,
+        candidate,
+        proposal,
+        text,
+    } = *found;
+    use spiral_core::factory::Mode;
+    let file = Proposal {
+        paths: vec![FILE_NAME.into()],
+        ..proposal.clone()
+    };
+    let refused = signatures::validate_proposal(&file, factory)
+        .err()
+        .or_else(|| {
+            check::read(text)
+                .err()
+                .map(|all| all.first().map(ToString::to_string).unwrap_or_default())
+        });
+    if let Some(why) = refused {
+        counts.rejected += 1;
+        eprintln!(
+            "spiral analyze: rejected line proposal for {}: {why}",
+            candidate.hash
+        );
+        return;
+    }
+    if counts.dry_run {
+        println!(
+            "{}",
+            serde_json::json!({
+                "would_propose": true,
+                "hash": candidate.hash,
+                "title": proposal.title,
+                "mode": mode.to_string(),
+            })
+        );
+        return;
+    }
+    match mode {
+        Mode::Off => return,
+        Mode::Shadow => {
+            counts.shadow += 1;
+            return;
+        }
+        Mode::On => {}
+    }
+    let created = spiral_exec::connect::now();
+    let redact = spiral_core::redact::redact;
+    let one = line_change::Proposal {
+        id: format!(
+            "p-{}-{}",
+            candidate.hash,
+            &spiral_core::automation::sha256_hex(format!("{}{now}{text}", line.project).as_bytes())
+                [..8]
+        ),
+        project: line.project.clone(),
+        signature: candidate.hash.clone(),
+        title: redact(&proposal.title),
+        reasoning: redact(&format!(
+            "{}\n\n{}\n\nSeen {} time(s): {}",
+            proposal.hypothesis, proposal.proposed_change, candidate.count, candidate.signature
+        )),
+        base: line.text.clone(),
+        text: text.to_string(),
+        created,
+        decision: None,
+        applied: None,
+    };
+    match line_proposals::add(store.home(), &one) {
+        Ok(()) => counts.opened += 1,
+        Err(e) => {
+            counts.failed += 1;
+            eprintln!("spiral analyze: could not keep the line proposal: {e}");
+        }
+    }
 }
 
 /// The proposal of one agent answer (issue #37): the answer's one JSON
@@ -799,6 +1004,52 @@ mod tests {
                 .cloned()
                 .unwrap_or_default(),
         )
+    }
+
+    #[test]
+    fn an_answer_with_a_new_line_waits_for_a_person() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = temp_home("line-project");
+        std::fs::create_dir_all(&dir)?;
+        let base = spiral_core::factory_line::draft::TEMPLATES[0].1;
+        std::fs::write(dir.join(FILE_NAME), base)?;
+        let text = base.replace("# Canvas and file", "# The canvas and the file");
+        let mut answer: serde_json::Value = serde_json::from_str(ANSWER)?;
+        answer["factory_yaml"] = text.clone().into();
+        let agent = FakeAgentRunner::new().with_answer("m1", &answer.to_string());
+        let store = fresh_store("line");
+        seed_failures(&store);
+        let gh = FakeGitHub::new();
+        let pass = |mode: Mode, dry: bool| {
+            analyze_pass_in(
+                &dir,
+                &store,
+                &gh,
+                &agent,
+                (&factory(mode), "fac0"),
+                "2026-12-10T12:00:00Z",
+                dry,
+            )
+        };
+        let kept = || line_proposals::all(store.home()).map(|all| all.proposals);
+        pass(Mode::On, true);
+        pass(Mode::Shadow, false);
+        assert!(kept()?.is_empty(), "a rehearsal keeps nothing");
+        assert_eq!(pass(Mode::On, false).opened, 1);
+        assert!(gh.issues_created().is_empty(), "no issue for it");
+        let one = kept()?;
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            (one[0].base.as_str(), one[0].text.as_str()),
+            (base, text.as_str())
+        );
+        assert!(one[0].decision.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).ok().as_deref(),
+            Some(base)
+        );
+        assert_eq!(pass(Mode::On, false).opened, 0, "not proposed twice");
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]

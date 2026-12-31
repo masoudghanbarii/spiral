@@ -2175,7 +2175,10 @@ impl Shell {
             | Act::Overview
             | Act::CloseOverview
             | Act::RefreshOverview
-            | Act::Restore(_)) => {
+            | Act::Restore(_)
+            | Act::Decide(..)
+            | Act::ApplyProposal(_)
+            | Act::ShowProposal(_)) => {
                 self.act_on_factory_more(act, cx);
                 return;
             }

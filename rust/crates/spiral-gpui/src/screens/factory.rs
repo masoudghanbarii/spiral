@@ -121,6 +121,10 @@ pub enum Act {
     RefreshOverview,
     /// Put the file as this commit has it on the canvas.
     Restore(String),
+    /// Approve or reject a proposed line.
+    Decide(String, bool),
+    ApplyProposal(String),
+    ShowProposal(String),
     /// Make the YAML panel this wide, or as wide as drawn.
     PanelWidth(u32),
     ResetPanel,
