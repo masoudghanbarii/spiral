@@ -2011,7 +2011,7 @@ fn the_named_remote_is_the_base_and_origin_is_not() -> Try {
 }
 
 #[test]
-fn the_local_repository_is_no_remote_and_nothing_is_guessed() -> Try {
+fn the_only_remote_is_used_and_two_are_never_chosen_between() -> Try {
     let at = tempfile::tempdir().map_err(words)?;
     let dir = project(at.path())?;
     git(&dir, &["remote", "remove", "origin"])?;
@@ -2023,12 +2023,19 @@ fn the_local_repository_is_no_remote_and_nothing_is_guessed() -> Try {
     assert!(tree::remote(&dir).is_err(), "`.` is never chosen");
     git(&dir, &["config", "--unset", "spiral.remote"])?;
 
-    second_remote(at.path(), &dir, "upstream")?;
+    // One server under any name is the one meant.
+    let theirs = second_remote(at.path(), &dir, "upstream")?;
+    assert_eq!(tree::remote(&dir)?.as_deref(), Some("upstream"));
+    let one = at.path().join("one");
+    std::fs::create_dir_all(&one).map_err(words)?;
+    assert_eq!(made(&one, &dir).0?, theirs);
+
+    second_remote(at.path(), &dir, "fork")?;
     let why = tree::remote(&dir).err().ok_or("a remote was guessed")?;
     assert!(why.contains("spiral.remote"), "{why}");
     let (made, _) = made(at.path(), &dir);
     assert!(made.err().is_some_and(|why| why.contains("spiral.remote")));
-    assert!(git(&dir, &["worktree", "list"])?.lines().count() == 1);
+    assert_eq!(git(&dir, &["worktree", "list"])?.lines().count(), 2);
     assert_eq!(tree::home(&dir, at.path()), Default::default());
     Ok(())
 }

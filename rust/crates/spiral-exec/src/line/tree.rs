@@ -26,8 +26,9 @@ pub const LEFT: Duration = Duration::from_secs(1);
 const CHOSEN: &str = "spiral.remote";
 
 /// The remote a run fetches from and whose address it pushes to (issue
-/// #4989): the one `spiral.remote` names, else `origin`. `None` where the
-/// project has no remote. It never guesses another one.
+/// #4989): the one `spiral.remote` names, else `origin`, else the only one
+/// there is. `None` where the project has no remote. It never chooses between
+/// two.
 pub fn remote(project: &Path) -> Result<Option<String>, String> {
     let listed = git(project, &["remote"]).unwrap_or_default();
     // `.` means this repository itself, not a server.
@@ -44,8 +45,13 @@ pub fn remote(project: &Path) -> Result<Option<String>, String> {
     if usable.contains(&wanted) {
         return Ok(Some(wanted.to_string()));
     }
-    if chosen.is_empty() && listed.lines().all(|name| name == ".") {
-        return Ok(None);
+    if chosen.is_empty() {
+        if let [only] = usable[..] {
+            return Ok(Some(only.to_string()));
+        }
+        if listed.lines().all(|name| name == ".") {
+            return Ok(None);
+        }
     }
     Err(format!(
         "The project has no usable remote `{wanted}`. Name one with `git config {CHOSEN} <name>`."
