@@ -10868,7 +10868,7 @@ mod tests {
             // `work`, the branch not checked out, is refused.
             assert!(picker.is_some_and(|picker| picker.rows[1].act.is_err()));
         });
-        cx.simulate_keystrokes("up enter");
+        cx.simulate_keystrokes("down enter");
         assert_eq!(current_branch(&dir).as_deref(), Some("other"));
         let _ = std::fs::remove_dir_all(dir);
     }
