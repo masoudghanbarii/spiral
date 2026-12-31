@@ -7359,11 +7359,11 @@ const QUESTION_ARCHIVE: usize = 100;
 /// The longest answer one request may record.
 const ANSWER_CHARS: usize = 8000;
 
-/// Refuses a question request a web page elsewhere could have made: the
-/// dashboard credential needs no key, so the request itself must show it
-/// is local (issue #4982). A write must also be JSON, which a foreign
-/// page cannot send without a preflight this server never grants.
-fn refuse_foreign_page(request: &Request) -> Option<Vec<u8>> {
+/// Refuses a request a web page elsewhere could have made: without a
+/// token the dashboard credential needs no key, so the request itself
+/// must show it is local. A browser names a foreign page in `Origin`, and
+/// a rebound domain name in `Host`; other clients send neither or ours.
+fn refuse_foreign_origin(request: &Request) -> Option<Vec<u8>> {
     let loopback = |host: &str| {
         let name = match host.strip_prefix('[') {
             Some(rest) => rest.split(']').next().unwrap_or_default(),
@@ -7374,20 +7374,38 @@ fn refuse_foreign_page(request: &Request) -> Option<Vec<u8>> {
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback())
     };
+    let refuse = |error: &str| Some(inbox_json(403, serde_json::json!({"error": error})));
     let hosts = request.header_all("host");
-    let [host] = hosts.as_slice() else {
-        return Some(inbox_json(403, serde_json::json!({"error": "bad_host"})));
-    };
-    if !loopback(host) {
-        return Some(inbox_json(403, serde_json::json!({"error": "bad_host"})));
+    if hosts.len() > 1 || hosts.iter().any(|host| !loopback(host)) {
+        return refuse("bad_host");
     }
-    let own = [format!("http://{host}"), format!("https://{host}")];
-    if request
+    let own = |origin: &str| {
+        hosts.iter().any(|host| {
+            origin
+                .strip_prefix("http://")
+                .or_else(|| origin.strip_prefix("https://"))
+                == Some(*host)
+        })
+    };
+    if !request
         .header_all("origin")
         .iter()
-        .any(|origin| !own.iter().any(|o| o == origin))
+        .all(|origin| own(origin))
     {
-        return Some(inbox_json(403, serde_json::json!({"error": "bad_origin"})));
+        return refuse("bad_origin");
+    }
+    None
+}
+
+/// The stricter rule of the question routes (issue #4982): the request
+/// names its host, and a write is JSON, which a foreign page cannot send
+/// without a preflight this server never grants.
+fn refuse_foreign_page(request: &Request) -> Option<Vec<u8>> {
+    if request.header("host").is_none() {
+        return Some(inbox_json(403, serde_json::json!({"error": "bad_host"})));
+    }
+    if let Some(refusal) = refuse_foreign_origin(request) {
+        return Some(refusal);
     }
     let json = request.header("content-type").is_some_and(|value| {
         let media = value.split(';').next().unwrap_or_default();
@@ -15926,6 +15944,15 @@ fn handle_conn(
     // credential before any dispatch - the same checker for the JSON
     // endpoints, the file download, the log retrieval and the stream
     // upgrade. A refusal answers JSON and never reaches the handler.
+    // A token is a header no foreign page can send; without one, every
+    // request must prove it is not from such a page.
+    if !sessions.enabled() {
+        if let Some(resp) = refuse_foreign_origin(&request) {
+            let _ = stream.write_all(&resp);
+            let _ = stream.flush();
+            return;
+        }
+    }
     let mut credential: Option<RequestCredential> = None;
     if let Some(permission) = route_permission(&request.method, &path, &query) {
         // The bearer gate (issue #296): with the dashboard's auth
