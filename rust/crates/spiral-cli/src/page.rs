@@ -544,6 +544,12 @@ let activityFetch=0;
 function activityRow(c){const missing=c.context_missing?' · no '+c.context_missing.join(', '):'';
  return '<div><b>'+esc(c.tool)+'</b> <span class="dim">'+esc(c.status+' · '+c.title+' · '+c.message_id+missing)+
   '</span><pre style="margin:2px 0;white-space:pre-wrap">'+esc(c.arguments)+'</pre></div>';}
+function callSummary(s){if(!s)return '';
+ if(s.unavailable)return '<div class="dim">tool call counts unavailable: '+esc(s.unavailable)+'</div>';
+ return '<div class="dim">tool calls: '+esc(s.succeeded+' succeeded · '+s.failed+' failed · '+s.interrupted+
+  ' interrupted · '+s.running+' running (liveness unknown)'+(s.unknown?' · '+s.unknown+' unknown':'')+
+  ' · '+s.total+' counted in '+s.messages_read+' messages of the newest session'+
+  (s.complete?'':', older ones not read')+'; child sessions not counted')+'</div>';}
 async function loadActivity(){const item=timelineItem;if(!item)return;const mine=++activityFetch;
  const box=document.getElementById('timelineCalls');let ended=false;
  try{const res=await fetch('/api/runs/'+encodeURIComponent(item)+'/activity',{cache:'no-store'});
@@ -551,7 +557,7 @@ async function loadActivity(){const item=timelineItem;if(!item)return;const mine
   if(res.status===404){box.textContent='';}
   else{const data=await res.json();if(mine!==activityFetch)return;
    if(!res.ok)throw new Error(data.message||('HTTP '+res.status));
-   ended=data.ended;box.innerHTML=data.calls.map(activityRow).join('');}}
+   ended=data.ended;box.innerHTML=callSummary(data.summary)+data.calls.map(activityRow).join('');}}
  catch(e){if(mine!==activityFetch)return;box.textContent='activity fetch failed: '+e.message;}
  if(!ended)activityTimer=setTimeout(loadActivity,2000);}
 function stopActivity(){activityFetch++;clearTimeout(activityTimer);

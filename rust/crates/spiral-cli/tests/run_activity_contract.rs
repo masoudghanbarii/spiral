@@ -164,11 +164,23 @@ fn a_mid_run_join_gets_the_unfinished_call_and_a_rejoin_gets_it_once() {
             "message_id": "msg_1", "title": "agent octo/widget #5310"}])
     );
     assert_eq!(activity(port), joined, "a rejoin replays, never appends");
+    let counts = |of: &serde_json::Value| {
+        ["succeeded", "failed", "interrupted", "running", "total"]
+            .map(|key| of["summary"][key].as_u64())
+    };
+    assert_eq!(counts(&joined), [1, 0, 0, 1, 2].map(Some));
+    assert!(!joined["summary"].to_string().contains("cargo"));
 
     span(&store, "run_finished", "2026-12-30T10:05:00Z");
     let after = activity(port);
     assert_eq!(after["ended"], true);
     assert_eq!(after["calls"], serde_json::json!([]));
+    assert_eq!(counts(&after), [1, 0, 1, 0, 2].map(Some));
+    assert!(std::fs::remove_file(home.join("session.json")).is_ok());
+    assert_eq!(
+        activity(port)["summary"],
+        serde_json::json!({"unavailable": "the transcript cannot be read"})
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 
