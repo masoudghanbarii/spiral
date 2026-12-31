@@ -710,7 +710,10 @@ fn status_slot(status: TitleBarStatus, on: &OnAction) -> gpui::AnyElement {
             } else {
                 ("● stream offline", ERROR)
             };
-            slot.text_color(rgb(color)).child(label).into_any_element()
+            let tip = "Whether the agent's stream is arriving";
+            slot.text_color(rgb(color))
+                .child(tipped("stream-state", tip, div().child(label)))
+                .into_any_element()
         }
     }
 }
@@ -1358,10 +1361,14 @@ pub fn pane_panel(
     };
     let back = compact_button("‹ Work items".into(), ButtonKind::Secondary, 12.0, 4.0);
     let back = match on_close {
-        Some(on_close) => press(
-            div().id("close-pane").flex_shrink_0().child(back),
-            Feel::Fitted(RADIUS_MD),
-            move |event, window, cx| on_close(event, window, cx),
+        Some(on_close) => tipped(
+            "tip-close-pane",
+            "Back to the work items (esc)",
+            press(
+                div().id("close-pane").flex_shrink_0().child(back),
+                Feel::Fitted(RADIUS_MD),
+                move |event, window, cx| on_close(event, window, cx),
+            ),
         )
         .into_any_element(),
         None => back.into_any_element(),
@@ -1406,10 +1413,14 @@ pub fn pane_panel(
                 )
                 .children(on_retry.map(|on_retry| {
                     let button = compact_button("Retry".into(), ButtonKind::Secondary, 12.0, 4.0);
-                    press(
-                        div().id("retry-read").flex_shrink_0().child(button),
-                        Feel::Fitted(RADIUS_MD),
-                        move |event, window, cx| on_retry(event, window, cx),
+                    tipped(
+                        "tip-retry-read",
+                        "Read the change again (R)",
+                        press(
+                            div().id("retry-read").flex_shrink_0().child(button),
+                            Feel::Fitted(RADIUS_MD),
+                            move |event, window, cx| on_retry(event, window, cx),
+                        ),
                     )
                 }))
                 .children(on_follow.map(|on_follow| {
@@ -1418,19 +1429,27 @@ pub fn pane_panel(
                         None => ("Follow latest", ButtonKind::Secondary),
                     };
                     let button = compact_button(words.into(), kind, 12.0, 4.0);
-                    press(
-                        div().id("follow-latest").flex_shrink_0().child(button),
-                        Feel::Fitted(RADIUS_MD),
-                        move |event, window, cx| on_follow(event, window, cx),
+                    tipped(
+                        "tip-follow-latest",
+                        "Open the file the run wrote last (L)",
+                        press(
+                            div().id("follow-latest").flex_shrink_0().child(button),
+                            Feel::Fitted(RADIUS_MD),
+                            move |event, window, cx| on_follow(event, window, cx),
+                        ),
                     )
                 }))
                 .children(on_open_github.map(|on_open| {
                     let button =
                         compact_button("Open on GitHub ↗".into(), ButtonKind::Secondary, 12.0, 4.0);
-                    press(
-                        div().id("open-github").flex_shrink_0().child(button),
-                        Feel::Fitted(RADIUS_MD),
-                        move |event, window, cx| on_open(event, window, cx),
+                    tipped(
+                        "tip-open-github",
+                        "The pull request, or the issue, on GitHub (O)",
+                        press(
+                            div().id("open-github").flex_shrink_0().child(button),
+                            Feel::Fitted(RADIUS_MD),
+                            move |event, window, cx| on_open(event, window, cx),
+                        ),
                     )
                 })),
         )
@@ -1613,38 +1632,54 @@ pub fn work_items_panel(
                         .items_center()
                         .gap(px(SPACE_S2))
                         .children(view.agent.map(|agent| {
-                            acts(
-                                "agent-filter",
-                                on,
-                                ShellAction::ToggleAgent(agent.to_string()),
-                                Feel::Fitted(RADIUS_CONTROL),
-                                mono_chip(format!("{agent} ✕").into()),
+                            tipped(
+                                "tip-agent-filter",
+                                "Show every agent's items again (F)",
+                                acts(
+                                    "agent-filter",
+                                    on,
+                                    ShellAction::ToggleAgent(agent.to_string()),
+                                    Feel::Fitted(RADIUS_CONTROL),
+                                    mono_chip(format!("{agent} ✕").into()),
+                                ),
                             )
                         }))
                         .children(view.archived.map(|words| {
-                            acts(
-                                "archived",
-                                on,
-                                ShellAction::ToggleArchived,
-                                Feel::Fitted(RADIUS_CONTROL),
-                                div()
-                                    .debug_selector(|| "archived".into())
-                                    .child(mono_chip(words)),
+                            tipped(
+                                "tip-archived",
+                                "Show or hide the archived items (H)",
+                                acts(
+                                    "archived",
+                                    on,
+                                    ShellAction::ToggleArchived,
+                                    Feel::Fitted(RADIUS_CONTROL),
+                                    div()
+                                        .debug_selector(|| "archived".into())
+                                        .child(mono_chip(words)),
+                                ),
                             )
                         }))
-                        .child(acts(
-                            "stage",
-                            on,
-                            ShellAction::CycleStage,
-                            Feel::Fitted(RADIUS_CONTROL),
-                            mono_chip(format!("{} ⌄", view.stage).into()),
+                        .child(tipped(
+                            "tip-stage",
+                            "Step through the stages to show (T)",
+                            acts(
+                                "stage",
+                                on,
+                                ShellAction::CycleStage,
+                                Feel::Fitted(RADIUS_CONTROL),
+                                mono_chip(format!("{} ⌄", view.stage).into()),
+                            ),
                         ))
-                        .child(acts(
-                            "sort",
-                            on,
-                            ShellAction::CycleSort,
-                            Feel::Fitted(RADIUS_CONTROL),
-                            mono_chip(format!("Sort: {} ⌄", view.sort).into()),
+                        .child(tipped(
+                            "tip-sort",
+                            "Change the order of the items (S)",
+                            acts(
+                                "sort",
+                                on,
+                                ShellAction::CycleSort,
+                                Feel::Fitted(RADIUS_CONTROL),
+                                mono_chip(format!("Sort: {} ⌄", view.sort).into()),
+                            ),
                         ))
                         .child(assign_button(assign_label, view.assigning, on_assign)),
                 ),
@@ -2052,15 +2087,19 @@ pub fn inspector(
                         .line_height(px(19.0))
                         .child("Inspector"),
                 )
-                .child(acts(
-                    "close-inspector",
-                    on,
-                    ShellAction::CloseInspector,
-                    Feel::Words,
-                    div()
-                        .line_height(px(19.0))
-                        .text_color(rgb(TEXT_MUTED))
-                        .child("✕"),
+                .child(tipped(
+                    "tip-close-inspector",
+                    "Close the Inspector (X)",
+                    acts(
+                        "close-inspector",
+                        on,
+                        ShellAction::CloseInspector,
+                        Feel::Words,
+                        div()
+                            .line_height(px(19.0))
+                            .text_color(rgb(TEXT_MUTED))
+                            .child("✕"),
+                    ),
                 )),
         )
         .child(
@@ -2172,9 +2211,13 @@ pub fn inspector(
                             .text_color(rgb(ON_GOLD))
                             .child(label)
                             .id("desk-conversation");
-                        press(base, Feel::Gold(RADIUS_MD), move |event, window, cx| {
-                            on_open(event, window, cx)
-                        })
+                        tipped(
+                            "tip-desk-conversation",
+                            "The log of this item's run (C)",
+                            press(base, Feel::Gold(RADIUS_MD), move |event, window, cx| {
+                                on_open(event, window, cx)
+                            }),
+                        )
                         .into_any_element()
                     }
                     None => {
@@ -2197,9 +2240,13 @@ pub fn inspector(
                             .text_color(rgb(TEXT))
                             .child(label)
                             .id("desk-diff");
-                        press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
-                            on_open(event, window, cx)
-                        })
+                        tipped(
+                            "tip-desk-diff",
+                            "What this item changed (D)",
+                            press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
+                                on_open(event, window, cx)
+                            }),
+                        )
                         .into_any_element()
                     }
                     None => compact_button("View diff".into(), ButtonKind::Secondary, 14.0, 7.0)
@@ -2219,9 +2266,13 @@ pub fn inspector(
                         .text_color(rgb(TEXT))
                         .child(label)
                         .id("desk-stop");
-                    press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
-                        on_stop(event, window, cx)
-                    })
+                    tipped(
+                        "tip-desk-stop",
+                        "End the live run; a second press confirms (⌘⏎)",
+                        press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
+                            on_stop(event, window, cx)
+                        }),
+                    )
                 }))
                 .children(archive.map(|(label, on_archive)| {
                     let base = div()
@@ -2238,9 +2289,13 @@ pub fn inspector(
                         .child(label)
                         .id("desk-archive")
                         .debug_selector(|| "desk-archive".into());
-                    press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
-                        on_archive(event, window, cx)
-                    })
+                    tipped(
+                        "tip-desk-archive",
+                        "Put the item away, or bring it back (A)",
+                        press(base, Feel::Fitted(RADIUS_MD), move |event, window, cx| {
+                            on_archive(event, window, cx)
+                        }),
+                    )
                 })),
         )
 }

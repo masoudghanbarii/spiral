@@ -182,7 +182,12 @@ pub(super) fn connectors(view: &View, cursor: &Cursor, on: &OnAction) -> impl In
                 ("", _) => "Nothing needs attention.",
                 _ => "No connector matches.",
             };
-            page.child(line(TEXT_MUTED).mt(px(SPACE_S2)).child(words))
+            page.child(
+                line(TEXT_MUTED)
+                    .debug_selector(|| "connectors-none".into())
+                    .mt(px(SPACE_S2))
+                    .child(words),
+            )
         })
         .children({
             let searching = view.filter != Filter::All || !view.search.text.trim().is_empty();

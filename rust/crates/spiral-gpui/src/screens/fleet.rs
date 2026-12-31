@@ -7,13 +7,13 @@ use gpui::{div, rgb, SharedString};
 use spiral_core::desk::{Overview, OverviewRow};
 
 use crate::kit::press::Feel;
-use crate::kit::{colored, line_of, loader, mono_chip, stat_card};
+use crate::kit::{colored, line_of, loader, mono_chip, stat_card, Tip};
 use crate::look::px;
 use crate::shell::{acts, framed_screen, inert, state_parts, Blank, OnAction, ShellAction};
 use crate::theme::{
     BORDER, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, INFO, LABEL_SIZE,
-    LABEL_WEIGHT, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S2, SPACE_S6, SUCCESS, TEXT,
-    TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
+    LABEL_WEIGHT, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S2, SPACE_S6, SUCCESS, SURFACE1,
+    TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_LINE, TITLE_SIZE, TITLE_WEIGHT, WARNING,
 };
 
 /// One agent's row, ready to paint.
@@ -46,17 +46,48 @@ fn row_of(row: &OverviewRow) -> Row {
     }
 }
 
-/// `blank` stands in place of the agents while there are none.
-pub fn fleet(overview: &Overview, blank: Blank, on: &OnAction) -> impl IntoElement {
+/// `blank` stands in place of the agents while there are none; `at` is the
+/// row the arrows stand on.
+pub fn fleet(
+    overview: &Overview,
+    at: Option<usize>,
+    blank: Blank,
+    on: &OnAction,
+) -> impl IntoElement {
     content(
         overview,
         overview.rows.iter().map(row_of).collect(),
+        at,
         blank,
         on,
     )
 }
 
-fn content(overview: &Overview, rows: Vec<Row>, blank: Blank, on: &OnAction) -> impl IntoElement {
+/// A counter that says what it counts.
+fn counter(at: usize, count: usize, label: &'static str, color: u32) -> impl IntoElement {
+    let tip = [
+        "Runs being built now",
+        "Runs being checked now",
+        "Items waiting for a slot",
+        "Pull requests merged today",
+        "Runs that stopped and wait for a decision",
+    ][at];
+    div()
+        .id(("fleet-counter", at))
+        .debug_selector(move || format!("fleet-counter-{at}"))
+        .flex()
+        .flex_1()
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .child(stat_card(count.to_string().into(), label.into(), color))
+}
+
+fn content(
+    overview: &Overview,
+    rows: Vec<Row>,
+    at: Option<usize>,
+    blank: Blank,
+    on: &OnAction,
+) -> impl IntoElement {
     let counts = [
         (overview.building, "building"),
         (overview.verifying, "verifying"),
@@ -108,11 +139,14 @@ fn content(overview: &Overview, rows: Vec<Row>, blank: Blank, on: &OnAction) -> 
                 .text_color(rgb(TEXT_SOFT))
                 .child(summary),
         )
-        .child(div().flex().flex_row().gap(px(14.0)).mt(px(38.0)).children(
-            cards.into_iter().map(|(count, label, color)| {
-                stat_card(count.to_string().into(), label.into(), color)
-            }),
-        ))
+        .child(
+            div().flex().flex_row().gap(px(14.0)).mt(px(38.0)).children(
+                cards
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, (count, label, color))| counter(at, count, label, color)),
+            ),
+        )
         .child(
             div()
                 .mt(px(26.0))
@@ -138,14 +172,23 @@ fn content(overview: &Overview, rows: Vec<Row>, blank: Blank, on: &OnAction) -> 
                     .child(blank.words()),
             )
         })
-        .children(rows.into_iter().enumerate().map(|(at, row)| {
-            acts(
-                ("fleet-agent", at),
-                on,
-                ShellAction::OpenAgent(row.name.to_string()),
-                Feel::Words,
-                agent_row(row),
-            )
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            let tip = format!("Show {}'s work items (↑ ↓, then ⏎)", row.name);
+            div()
+                .id(("fleet-agent-tip", index))
+                .debug_selector(move || format!("fleet-agent-{index}"))
+                .when(at == Some(index), |line| {
+                    line.bg(rgb(SURFACE1))
+                        .debug_selector(move || format!("fleet-agent-picked-{index}"))
+                })
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+                .child(acts(
+                    ("fleet-agent", index),
+                    on,
+                    ShellAction::OpenAgent(row.name.to_string()),
+                    Feel::Words,
+                    agent_row(row),
+                ))
         }))
 }
 
@@ -247,6 +290,9 @@ impl Render for Preview {
             parked: 1,
             rows: Vec::new(),
         };
-        framed_screen(None, content(&overview, rows, Blank::default(), &inert()))
+        framed_screen(
+            None,
+            content(&overview, rows, None, Blank::default(), &inert()),
+        )
     }
 }

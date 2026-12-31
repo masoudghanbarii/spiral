@@ -2648,4 +2648,61 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(home);
     }
+
+    /// Matrix SI1, SI6, SI143, SI144 and SI224: what is said when a search
+    /// finds nothing, a file does not open or a key cannot be taken away.
+    #[gpui::test]
+    fn nothing_found_and_nothing_done_are_said(cx: &mut TestAppContext) {
+        use spiral_core::connectors::page::Filter;
+        use spiral_exec::connect::vault::Vault;
+        let vault = Arc::new(Memory::default());
+        let (view, _, cx) = window_of(cx, Arc::new(Anyone), vault.clone());
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        open_tab(&view, SettingsTab::Account, cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("zzzz");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-none").is_some());
+        cx.simulate_keystrokes("escape");
+        open_tab(&view, SettingsTab::Connectors, cx);
+        view.update_in(cx, |view, window, cx| {
+            let show = Act::Show(Filter::Connected);
+            view.act(ShellAction::Connectors(show), window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connectors-none").is_some());
+        view.update_in(cx, |view, window, cx| {
+            connect(view, "GitHub", window, cx);
+            view.act_on_sheet(Does::UseToken, cx);
+            view.written[Field::Key.at()].text = "t".into();
+            view.act_on_sheet(Does::SaveToken, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            let home = view.outside.connector.home().to_path_buf();
+            view.outside.connector = Connector::new(home, Arc::new(Locked), Arc::new(Silent));
+            view.act_on_sheet(Does::Disconnect, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("Still connected")
+            );
+            assert!(matches!(step(view), Some(sheet::Step::Connected(_))));
+        });
+        assert_eq!(vault.get("github").map(|key| key.is_some()), Ok(true));
+        // A folder where the file should be: nothing opens, and it is said.
+        assert!(std::fs::create_dir_all(home.join("agents.toml")).is_ok());
+        open_tab(&view, SettingsTab::Profiles, cx);
+        view.update_in(cx, |view, window, cx| {
+            let open = listed::Act::Open(listed::File::Profiles);
+            view.act(ShellAction::Listed(open), window, cx);
+            assert_eq!(
+                view.toast.as_ref().map(|toast| toast.0.as_ref()),
+                Some("The file did not open")
+            );
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
 }

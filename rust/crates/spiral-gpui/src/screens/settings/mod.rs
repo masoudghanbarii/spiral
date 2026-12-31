@@ -374,6 +374,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                 .when(entries.is_empty(), |list| {
                     list.child(
                         div()
+                            .debug_selector(|| "settings-none".into())
                             .px(px(10.0))
                             .text_size(px(LABEL_SIZE))
                             .text_color(rgb(TEXT_MUTED))

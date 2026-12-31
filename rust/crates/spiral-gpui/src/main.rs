@@ -99,6 +99,7 @@ const LISTEN_EVERY: Duration = Duration::from_millis(100);
 
 mod dashboard_acts;
 mod factory_acts;
+mod fleet_keys;
 
 /// How often the factory file is read again while its canvas shows.
 const FACTORY_EVERY: Duration = Duration::from_secs(2);
@@ -402,6 +403,8 @@ struct Shell {
     overlay: Option<Panel>,
     /// The logo's menu is open.
     logo_menu: bool,
+    /// The agent row of the Fleet screen the arrows stand on.
+    fleet_at: Option<usize>,
     /// Where the person's shell looks for commands, once it has said.
     on_path: Option<Vec<PathBuf>>,
     /// The shell `on_path` is of; none until the window has started.
@@ -1445,6 +1448,7 @@ impl Shell {
             left_panel: true,
             overlay: None,
             logo_menu: false,
+            fleet_at: None,
             on_path: None,
             path_shell: None,
             post_notice: |_| {},
@@ -6165,7 +6169,7 @@ impl Render for Shell {
                             )
                             .into_any_element(),
                             Screen::Overview => {
-                                fleet(&core_desk::overview(&self.state), blank, &on)
+                                fleet(&core_desk::overview(&self.state), self.fleet_at, blank, &on)
                                     .into_any_element()
                             }
                             Screen::Factory => match (self.overview_screen(&on), &line) {
@@ -6459,6 +6463,9 @@ impl Render for Shell {
                         this.reveal(Panel::Inspector, window);
                         this.start_rename(window, cx);
                         true
+                    }
+                    (_, Screen::Overview | Screen::Fleet) if this.field.is_none() => {
+                        this.fleet_key(event, window, cx)
                     }
                     (_, Screen::Overview | Screen::Templates | Screen::Fleet) => false,
                 };
