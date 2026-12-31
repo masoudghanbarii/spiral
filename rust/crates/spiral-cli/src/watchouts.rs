@@ -54,6 +54,10 @@ pub fn forecast_payload(
 pub fn alerts_payload(home: &Path, root: &Path, now: i64) -> Result<Value, String> {
     let (factory, _) = definition(root)?;
     let store = TraceStore::open(home).map_err(|e| format!("trace store: {e}"))?;
-    let alerts = spiral_core::stream_alerts::judge(&factory.alert, &store.fleet_spans(), now);
+    // A day that cannot be read would read as a healthy stream.
+    let spans = store
+        .fleet_spans_strict()
+        .map_err(|e| format!("trace store fleet read: {e}"))?;
+    let alerts = spiral_core::stream_alerts::judge(&factory.alert, &spans, now);
     Ok(json!({"alerts": alerts, "built_at": now}))
 }

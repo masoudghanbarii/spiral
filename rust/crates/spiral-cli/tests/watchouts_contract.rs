@@ -47,6 +47,9 @@ fn both_read_the_definition_afresh_and_refuse_bad_input() -> Result<(), Box<dyn 
     assert_eq!(alerts["alerts"][0]["state"], "ok");
     assert_eq!(alerts["alerts"][0]["window_minutes"], 30);
     assert!(forecast_payload(&home, &root, Some("1"), 1_000).is_err());
+    // A fleet day that cannot be read is an error, never a quiet rule.
+    std::fs::create_dir_all(home.join("traces/_fleet/2026-12-30.jsonl"))?;
+    assert!(alerts_payload(&home, &root, 1_000).is_err());
     define(
         &root,
         "[[alert]]\nname = \"r\"\nfire_percent = 10\nclear_percent = 10\n",
