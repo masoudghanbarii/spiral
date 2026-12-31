@@ -158,6 +158,7 @@ fn test_factory() -> Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     Factory {
+        instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         providers: Vec::new(),

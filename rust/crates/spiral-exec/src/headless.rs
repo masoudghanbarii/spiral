@@ -42,6 +42,56 @@ echo "spiral: blocked '$name': this run is unattended and opens no window. Read 
 exit 1
 "#;
 
+/// The browser names the mock-keychain rule stands in front of.
+const BROWSERS: [&str; 5] = [
+    "chrome",
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+];
+
+/// Judges one launch, then hands it to the next program of that name.
+const BROWSER_SCRIPT: &str = r#"#!/bin/sh
+name=${0##*/}
+real=
+old_ifs=$IFS
+IFS=:
+set -f
+# Not only this stand-in: another run's would hand the launch straight back.
+for dir in $PATH; do
+  case ${dir%/} in */headless-browsers) continue ;; esac
+  if [ -x "$dir/$name" ]; then real=$dir/$name; break; fi
+done
+set +f
+IFS=$old_ifs
+headless=
+mock=
+for word in "$@"; do
+  case $word in
+    --headless|--headless=*) headless=1 ;;
+    --use-mock-keychain) mock=1 ;;
+  esac
+done
+temporary=
+case $HOME/ in
+  /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) temporary=1 ;;
+esac
+if [ -n "$TMPDIR" ]; then
+  case $HOME/ in "${TMPDIR%/}"/*) temporary=1 ;; esac
+fi
+if [ -n "$headless" ] && [ -n "$temporary" ] && [ -z "$mock" ]; then
+  if [ -n "$SPIRAL_WINDOW_LOG" ]; then
+    said=$(printf '%s' "$*" | tr '\n\t' '  ' | cut -c1-300)
+    printf '%s\t%s\n' "$name" "$said" >> "$SPIRAL_WINDOW_LOG"
+  fi
+  echo "spiral: blocked '$name': a headless browser under a temporary HOME needs --use-mock-keychain." >&2
+  exit 1
+fi
+[ -n "$real" ] || { echo "$name: command not found" >&2; exit 127; }
+exec "$real" "$@"
+"#;
+
 /// One refused attempt to open a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
@@ -58,20 +108,24 @@ pub fn record_beside(log: &Path) -> PathBuf {
 
 /// Write the stand-ins into `dir`.
 #[cfg(unix)]
-fn install(dir: &Path) -> std::io::Result<()> {
+fn install<'a>(
+    dir: &Path,
+    names: impl IntoIterator<Item = &'a str>,
+    script: &str,
+) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     // Tells apart the files that two threads write aside at once.
     static ASIDE: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(dir)?;
-    for (name, _) in STAND_INS {
+    for name in names {
         let path = dir.join(name);
-        if std::fs::read_to_string(&path).is_ok_and(|held| held == SCRIPT) {
+        if std::fs::read_to_string(&path).is_ok_and(|held| held == script) {
             continue;
         }
         // Written aside and renamed: another run may be executing it.
         let turn = ASIDE.fetch_add(1, Ordering::Relaxed);
         let aside = dir.join(format!(".{name}.{}.{turn}", std::process::id()));
-        std::fs::write(&aside, SCRIPT)?;
+        std::fs::write(&aside, script)?;
         std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o755))?;
         std::fs::rename(&aside, &path)?;
     }
@@ -79,7 +133,11 @@ fn install(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn install(_dir: &Path) -> std::io::Result<()> {
+fn install<'a>(
+    _dir: &Path,
+    _names: impl IntoIterator<Item = &'a str>,
+    _script: &str,
+) -> std::io::Result<()> {
     Err(std::io::Error::other("no stand-ins on this system"))
 }
 
@@ -104,8 +162,9 @@ pub fn apply(command: &mut Command, home: &Path, record: Option<&Path>) {
         .env("GH_BROWSER", "true")
         .env_remove(LOG_VAR);
     // Absolute: the agent runs in another directory than this process.
-    let installed =
-        std::path::absolute(home.join("headless")).and_then(|dir| install(&dir).map(|()| dir));
+    let installed = std::path::absolute(home.join("headless")).and_then(|dir| {
+        install(&dir, STAND_INS.iter().map(|(name, _)| *name), SCRIPT).map(|()| dir)
+    });
     let dir = match installed {
         Ok(dir) => dir,
         Err(error) => {
@@ -113,6 +172,17 @@ pub fn apply(command: &mut Command, home: &Path, record: Option<&Path>) {
             return;
         }
     };
+    prepend(command, dir);
+    // The bare name: `gh` splits these as a shell would, and the default
+    // home has a space in it.
+    command.env("BROWSER", BROWSER).env("GH_BROWSER", BROWSER);
+    if let Some(record) = record {
+        command.env(LOG_VAR, record);
+    }
+}
+
+/// Put `dir` ahead of the `PATH` the command would run with.
+fn prepend(command: &mut Command, dir: PathBuf) {
     let held = command
         .get_envs()
         .find(|(name, _)| *name == "PATH")
@@ -124,15 +194,17 @@ pub fn apply(command: &mut Command, home: &Path, record: Option<&Path>) {
         path.push(":");
         path.push(held);
     }
-    // The bare name: `gh` splits these as a shell would, and the default
-    // home has a space in it.
-    command
-        .env("PATH", path)
-        .env("BROWSER", BROWSER)
-        .env("GH_BROWSER", BROWSER);
-    if let Some(record) = record {
-        command.env(LOG_VAR, record);
-    }
+    command.env("PATH", path);
+}
+
+/// Put the browser rule in front of `command` (issue #5239). Only a launch
+/// by name is judged: one by full path is not seen. An error means the
+/// rule is not in place, so the run must not start.
+pub fn require_mock_keychain(command: &mut Command, home: &Path) -> std::io::Result<()> {
+    let dir = std::path::absolute(home.join("headless-browsers"))?;
+    install(&dir, BROWSERS, BROWSER_SCRIPT)?;
+    prepend(command, dir);
+    Ok(())
 }
 
 /// Read the record and remove it. The agent can write this file, so it
@@ -159,7 +231,11 @@ pub fn take(record: &Path) -> Vec<Attempt> {
 
 fn attempt(line: &str) -> Option<Attempt> {
     let (name, said) = line.split_once('\t')?;
-    let (name, reason) = STAND_INS.iter().find(|(known, _)| *known == name)?;
+    let browsers = BROWSERS.map(|name| (name, "browser without --use-mock-keychain"));
+    let (name, reason) = STAND_INS
+        .iter()
+        .chain(&browsers)
+        .find(|(known, _)| *known == name)?;
     // A link's query and login are where its secrets ride.
     let said: Vec<String> = said.split_whitespace().take(40).map(bare).collect();
     let command = format!("{name} {}", said.join(" "));
@@ -190,6 +266,74 @@ mod tests {
             std::env::temp_dir().join(format!("spiral headless {name} {}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
+    }
+
+    #[test]
+    fn a_headless_browser_is_judged_launch_by_launch() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = home("keychain")?;
+        let real = home.join("real");
+        std::fs::create_dir_all(&real)?;
+        std::fs::write(real.join("chromium"), "#!/bin/sh\necho \"ran $*\"\n")?;
+        std::fs::set_permissions(
+            real.join("chromium"),
+            std::fs::Permissions::from_mode(0o755),
+        )?;
+        let record = home.join("run.log.windows");
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "chromium --headless=new --use-mock-keychain a; chromium --headless b; \
+             chromium c; HOME=/Users/someone chromium --headless d",
+        ]);
+        command
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", real.display()));
+        apply(&mut command, &home, Some(&record));
+        require_mock_keychain(&mut command, &home)?;
+        let out = command.output()?;
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "ran --headless=new --use-mock-keychain a\nran c\nran --headless d\n"
+        );
+        let seen: Vec<(String, &str)> = take(&record)
+            .into_iter()
+            .map(|a| (a.command, a.reason))
+            .collect();
+        assert_eq!(
+            seen,
+            [(
+                "chromium --headless b".into(),
+                "browser without --use-mock-keychain"
+            )]
+        );
+        std::fs::remove_dir_all(home)
+    }
+
+    #[test]
+    fn another_runs_stand_in_is_passed_over() -> std::io::Result<()> {
+        let home = home("nested")?;
+        let mut command = Command::new("/bin/sh");
+        // `exec`, so that a loop is one process the deadline can end.
+        command.args(["-c", "exec chromium --version"]);
+        command.env("PATH", "/usr/bin:/bin");
+        require_mock_keychain(&mut command, &home.join("outer"))?;
+        require_mock_keychain(&mut command, &home.join("inner"))?;
+        let mut child = command.stderr(std::process::Stdio::null()).spawn()?;
+        let began = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            if began.elapsed() > std::time::Duration::from_secs(10) {
+                child.kill()?;
+                child.wait()?;
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(status.and_then(|status| status.code()), Some(127));
+        std::fs::remove_dir_all(home)
     }
 
     #[test]
@@ -263,7 +407,11 @@ mod tests {
         let home = home("threads")?;
         let dir = home.join("headless");
         std::thread::scope(|scope| {
-            let all: Vec<_> = (0..8).map(|_| scope.spawn(|| install(&dir))).collect();
+            let all: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| install(&dir, STAND_INS.iter().map(|(name, _)| *name), SCRIPT))
+                })
+                .collect();
             all.into_iter()
                 .try_for_each(|one| one.join().map_err(|_| std::io::Error::other("panic"))?)
         })?;

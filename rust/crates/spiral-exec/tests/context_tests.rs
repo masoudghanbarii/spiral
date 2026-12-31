@@ -111,6 +111,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         quota_retries: 3,
         hold_resume: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),

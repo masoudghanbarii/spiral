@@ -1734,6 +1734,13 @@ pub struct Factory {
     /// context override. Absent is the full default envelope.
     #[serde(default, skip_serializing_if = "Builder::is_absent")]
     pub builder: Builder,
+    /// The `[instructions]` table (issue #5239): the guidance every
+    /// builder prompt carries. Absent is none.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::instructions::Instructions::is_absent"
+    )]
+    pub instructions: crate::instructions::Instructions,
     /// The `[loop_guard]` table (issue #139): the webhook anti-loop
     /// identities and the per-item run-count ceiling. Absent is the
     /// conservative default - `Bot`-typed senders rejected, three
@@ -2294,7 +2301,7 @@ pub struct RunnerFleet {
 /// target, and the frozen paths of `invariants.toml` being covered by
 /// `factory.toml`. `Ok(())` when nothing is wrong.
 pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<String>> {
-    let mut errors = Vec::new();
+    let mut errors = factory.instructions.problems();
 
     if !(1..=SCHEMA_VERSION).contains(&factory.schema) {
         errors.push(format!(

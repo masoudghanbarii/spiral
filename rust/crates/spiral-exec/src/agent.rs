@@ -161,6 +161,8 @@ pub struct BuilderContext {
     /// agent reads it through `SPIRAL_COMMAND_TIMEOUT_SECONDS` so its
     /// own `timeout` wraps agree with the guard's contract.
     pub command_deadline_seconds: u64,
+    /// `[instructions] temp_home_browser_mock_keychain` (issue #5239).
+    pub mock_keychain_rule: bool,
     /// The operator's stop (issue #4678): polled while the child runs,
     /// and once before it spawns. `None` runs unstoppable.
     pub stop: Option<StopSignal>,
@@ -234,6 +236,7 @@ impl Default for BuilderContext {
             attribution: None,
             identity_committer: None,
             command_deadline_seconds: spiral_core::cmd_safety::DEFAULT_COMMAND_DEADLINE_SECS,
+            mock_keychain_rule: false,
             stop: None,
             resume_session: None,
             process_record: None,
@@ -767,6 +770,10 @@ impl AgentRunner for OpenCodeRunner {
         // Unattended: no window, no prompt (issue #5197).
         let windows = crate::headless::record_beside(&log_path);
         crate::headless::apply(&mut cmd, &home, Some(&windows));
+        if context.mock_keychain_rule {
+            crate::headless::require_mock_keychain(&mut cmd, &home)
+                .map_err(|e| AgentError::Spawn(format!("browser rule: {e}")))?;
+        }
         // Issue #102: the builder's child never inherits the parent's
         // credential-shaped variables (OAuth tokens, key vars, master
         // keys) - the runner sanitizes before spawning.
@@ -2461,6 +2468,7 @@ mod tests {
     /// The context the env assertions share.
     fn context(url: Option<String>, labels: &[&str]) -> BuilderContext {
         BuilderContext {
+            mock_keychain_rule: false,
             run: 42,
             repo: "octo/spiral".into(),
             issue: 17,

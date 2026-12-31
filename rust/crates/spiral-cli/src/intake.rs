@@ -708,6 +708,7 @@ fn build_runner_wiring<'a>(
         // Held child results' resume policy (issue #4686).
         hold_resume: factory.holds.resume,
         template,
+        instructions: factory.instructions.clone(),
         factory_version: version.to_string(),
         proxy: None,
         // The fleet scheduler's configuration (issue #242): the

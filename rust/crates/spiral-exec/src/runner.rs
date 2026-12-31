@@ -111,6 +111,9 @@ pub struct RunnerConfig {
     pub command_deadline_seconds: u64,
     /// `factory/prompts/builder.md`, read by the CLI before the jobs.
     pub template: String,
+    /// `factory.instructions` (issue #5239): composed after the command
+    /// contract, never cut, and stamped on `run_started`.
+    pub instructions: spiral_core::instructions::Instructions,
     /// The factory version the spans stamp.
     pub factory_version: String,
     /// The credential proxy (issue #102), off by default: when set,
@@ -2358,6 +2361,9 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    if let Some(stamp) = config.instructions.stamp() {
+        started.attrs.insert("instruction_set".into(), json!(stamp));
+    }
     if let Some(cli) = cli.as_ref() {
         started.attrs.insert("cli_path".into(), json!(cli.path));
         started
@@ -2681,6 +2687,10 @@ pub fn run_one(
         crate::harness::host_note(),
         spiral_core::cmd_safety::contract_block(deadline)
     );
+    let guard = match config.instructions.block() {
+        Some(block) => format!("{guard}\n\n{block}"),
+        None => guard,
+    };
     let guard_chars = guard.chars().count();
     let control_section = release
         .map(|block| {
@@ -3459,6 +3469,7 @@ pub fn run_one(
             // ceiling above - the env number the agent sees is one it
             // can always trust.
             command_deadline_seconds: deadline,
+            mock_keychain_rule: config.instructions.temp_home_browser_mock_keychain,
         });
         // The sandbox heartbeat (issue #122): between the attempts the
         // lease is re-checked - a sandbox running out of life mid-run

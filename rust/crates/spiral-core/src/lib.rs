@@ -88,6 +88,7 @@ pub mod identity;
 pub mod image_variant;
 pub mod inbox;
 pub mod ingest_daemon;
+pub mod instructions;
 pub mod intake;
 pub mod intake_registry;
 pub mod intake_source;
