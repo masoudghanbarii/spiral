@@ -38,6 +38,9 @@ pub const RESUME_ACKNOWLEDGED_KIND: &str = "resume_acknowledged";
 /// A fresh attempt carrying the interrupted run's recorded context.
 pub const CONTINUED_KIND: &str = "continued";
 
+/// A continuation could not read the transcript of the run it continues.
+pub const RECOVERY_LOSS_WARNING_KIND: &str = "recovery_loss_warning";
+
 /// Set on a `run_started` whose runner holds the run's owner lock, so
 /// another runner can tell whether that owner is gone.
 pub const OWNER_LOCK_ATTR: &str = "owner_lock";
