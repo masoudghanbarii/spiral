@@ -156,7 +156,7 @@ impl Edit {
             "backspace" => self.backspace(text),
             "delete" if keys.modifiers.platform => self.erase_to_edge(text, 1),
             "delete" => self.delete(text),
-            "space" => self.insert(text, " "),
+            "space" if !keys.modifiers.control => self.insert(text, " "),
             _ => match &keys.key_char {
                 Some(typed) if !keys.modifiers.platform && !keys.modifiers.control => {
                     self.insert(text, typed)

@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::check::{self, edges, Way};
-use super::{Line, Step};
+use super::check;
+use super::{Fields, Line, Step};
 use crate::automation_yaml::Yaml;
 
 /// What the analysis asked for and what was decided about it.
@@ -42,9 +42,7 @@ pub struct Applied {
     pub by: String,
     pub at: u64,
     /// The commit that holds the new file.
-    pub commit: Option<String>,
-    /// Why there is no commit.
-    pub note: Option<String>,
+    pub commit: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,31 +95,17 @@ fn ships(step: &Step) -> bool {
     matches!(&*step.block, "integration.merge" | "integration.release")
 }
 
-/// Whether the run can get from the trigger to `to` without passing `not`.
-fn reaches(line: &Line, to: &str, not: &str) -> bool {
-    let all = edges(line);
-    let place = |id: &str| line.steps.iter().position(|step| step.id == id);
-    let (Some(to), not) = (place(to), place(not)) else {
-        return false;
-    };
-    let mut seen = vec![false; line.steps.len()];
-    let mut next: Vec<usize> = all
-        .iter()
-        .filter(|edge| edge.from.is_none() && edge.way != Way::Error)
-        .filter_map(|edge| edge.to)
-        .collect();
-    while let Some(at) = next.pop() {
-        if Some(at) == not || seen.get(at).copied().unwrap_or(true) {
-            continue;
-        }
-        seen[at] = true;
-        next.extend(
-            all.iter()
-                .filter(|edge| edge.from == Some(at))
-                .filter_map(|edge| edge.to),
-        );
-    }
-    seen.get(to).copied().unwrap_or(false)
+/// The fields of a step that only say something to whoever reads or does it.
+/// Every other field decides where the run goes, what it waits for or what it
+/// may touch.
+const SAYS: [&str; 3] = ["instructions", "title", "note"];
+
+/// The names written in either of two lists of entries, each once.
+fn keys<'a>(a: &'a Fields, b: &'a Fields) -> Vec<&'a str> {
+    let mut all: Vec<&str> = a.iter().chain(b).map(|(key, _)| key.as_str()).collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 fn limit(line: &Line, key: &str) -> Option<i64> {
@@ -131,8 +115,78 @@ fn limit(line: &Line, key: &str) -> Option<i64> {
     }
 }
 
-/// The eval before apply: why `text` is a worse line than `base`. Empty when
-/// it may be applied.
+/// What the line says outside its steps: it may only get stricter.
+fn head(old: &Line, new: &Line, worse: &mut Vec<String>) {
+    for key in keys(&old.head, &new.head) {
+        match key {
+            // Where the canvas puts the cards.
+            "layout" => {}
+            "limits" => {
+                for key in ["rounds", "tokens", "minutes"] {
+                    if let Some(before) = limit(old, key) {
+                        if limit(new, key).is_none_or(|after| after > before) {
+                            worse.push(format!("It raises or drops the `{key}` limit."));
+                        }
+                    }
+                }
+            }
+            "trigger" => {
+                let before = old.triggers();
+                if new.triggers().iter().any(|one| !before.contains(one)) {
+                    worse.push("It adds or changes what starts a run.".into());
+                }
+            }
+            "done" => done(old, new, worse),
+            "name" if old.name() != new.name() => worse.push("It renames the line.".into()),
+            _ if old.entry(key) != new.entry(key) => {
+                worse.push(format!("It changes `{key}` of the line."));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The definition of done keeps everything it had; it may ask for more.
+fn done(old: &Line, new: &Line, worse: &mut Vec<String>) {
+    let parts = |line: &Line| match line.entry("done") {
+        Some(Yaml::Map(entries)) => entries.clone(),
+        _ => Fields::new(),
+    };
+    let (before, after) = (parts(old), parts(new));
+    let value = |all: &Fields, key: &str| {
+        all.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    };
+    for key in keys(&before, &after) {
+        let (was, is) = (value(&before, key), value(&after, key));
+        if key != "criteria" {
+            if was != is {
+                worse.push(format!("It changes `{key}` of done."));
+            }
+            continue;
+        }
+        let list = |one: Option<Yaml>| match one {
+            Some(Yaml::Seq(items)) => items,
+            _ => Vec::new(),
+        };
+        let is = list(is);
+        for item in list(was) {
+            if !is.contains(&item) {
+                let name = item.as_str().or_else(|| item.get("name")?.as_str());
+                worse.push(format!(
+                    "It drops or changes `{}` of done.",
+                    name.unwrap_or("a criterion")
+                ));
+            }
+        }
+    }
+}
+
+/// The eval before apply: why `text` may not replace `base`. Empty when it may
+/// be applied. The text is a model's answer to failures it read, so whatever
+/// is not known to be harmless is refused: the steps stay the same, in the
+/// same order, and only what a working step is told may change.
 pub fn gate(base: &str, text: &str) -> Vec<String> {
     let new = match check::read(text) {
         Ok(line) => line,
@@ -143,55 +197,23 @@ pub fn gate(base: &str, text: &str) -> Vec<String> {
         Err(_) => return vec!["The line it was made from does not read.".into()],
     };
     let mut worse = Vec::new();
-    if new.name() != old.name() {
-        worse.push("It renames the line.".into());
+    head(&old, &new, &mut worse);
+    let shape = |line: &Line| -> Vec<(String, String)> {
+        line.steps
+            .iter()
+            .map(|step| (step.id.clone(), step.block.clone()))
+            .collect()
+    };
+    if shape(&old) != shape(&new) {
+        worse.push("It adds, removes, renames or reorders steps.".into());
+        return worse;
     }
-    for key in ["rounds", "tokens", "minutes"] {
-        if let Some(before) = limit(&old, key) {
-            if limit(&new, key).is_none_or(|after| after > before) {
-                worse.push(format!("It raises or drops the `{key}` limit."));
+    for (step, after) in old.steps.iter().zip(&new.steps) {
+        let fixed = guards(step) || ships(step);
+        for key in keys(&step.fields, &after.fields) {
+            if (fixed || !SAYS.contains(&key)) && step.field(key) != after.field(key) {
+                worse.push(format!("It changes `{key}` of `{}`.", step.id));
             }
-        }
-    }
-    for trigger in new.triggers() {
-        if !old.triggers().contains(&trigger) {
-            worse.push("It adds or changes what starts a run.".into());
-            break;
-        }
-    }
-    for name in old.criteria() {
-        if !new.criteria().contains(&name) {
-            worse.push(format!("It drops `{name}` from done."));
-        }
-    }
-    for step in old.steps.iter().filter(|step| guards(step)) {
-        if new.step(&step.id) != Some(step) {
-            worse.push(format!("It removes or changes the check `{}`.", step.id));
-            continue;
-        }
-        for later in old.steps.iter().filter(|later| ships(later)) {
-            if !reaches(&old, &later.id, &step.id) && reaches(&new, &later.id, &step.id) {
-                worse.push(format!(
-                    "`{}` could be reached without `{}`.",
-                    later.id, step.id
-                ));
-            }
-        }
-    }
-    for step in old.steps.iter().filter(|step| ships(step)) {
-        let Some(after) = new.step(&step.id) else {
-            continue;
-        };
-        for needs in step.words("requires") {
-            if !after.words("requires").contains(&needs) {
-                worse.push(format!("`{}` no longer requires `{needs}`.", step.id));
-            }
-        }
-    }
-    // A step that ships and did not before needs a person to write it.
-    for step in new.steps.iter().filter(|step| ships(step)) {
-        if !old.steps.iter().any(|one| one.block == step.block) {
-            worse.push(format!("It adds a step that ships: `{}`.", step.id));
         }
     }
     worse
@@ -239,6 +261,52 @@ pub fn diff<'a>(base: &'a str, text: &'a str) -> Vec<(Mark, &'a str)> {
     out
 }
 
+/// Unchanged lines shown round a change.
+const ROUND: usize = 2;
+/// The longest file that is compared, and the most rows that are shown.
+const LINES: usize = 1_000;
+const ROWS: usize = 300;
+const WIDE: usize = 400;
+
+/// The changed lines of a diff with a few around them; `None` stands for
+/// lines left out.
+fn hunks<'a>(all: &[(Mark, &'a str)]) -> Vec<Option<(Mark, &'a str)>> {
+    let near = |at: usize| {
+        let to = (at + ROUND + 1).min(all.len());
+        all[at.saturating_sub(ROUND)..to]
+            .iter()
+            .any(|(mark, _)| *mark != Mark::Same)
+    };
+    let mut out = Vec::new();
+    for (at, line) in all.iter().enumerate() {
+        if near(at) {
+            out.push(Some(*line));
+        } else if out.last().is_some_and(Option::is_some) || out.is_empty() {
+            out.push(None);
+        }
+    }
+    out
+}
+
+/// What is shown of a change. `None` when it is too large to show whole, and
+/// what cannot be read is not approved.
+pub fn shown_diff(base: &str, text: &str) -> Option<Vec<Option<(Mark, String)>>> {
+    let small = |one: &str| one.lines().count() <= LINES;
+    if !small(base) || !small(text) {
+        return None;
+    }
+    let all = diff(base, text);
+    let rows = hunks(&all);
+    let wide = |row: &Option<(Mark, &str)>| {
+        row.is_some_and(|(mark, line)| mark != Mark::Same && line.chars().count() > WIDE)
+    };
+    if rows.len() > ROWS || rows.iter().any(wide) {
+        return None;
+    }
+    let own = |row: Option<(Mark, &str)>| row.map(|(mark, line)| (mark, line.to_string()));
+    Some(rows.into_iter().map(own).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +344,55 @@ mod tests {
     }
 
     #[test]
+    fn every_change_of_routes_shipping_or_secrets_is_refused() {
+        let base = release();
+        let second = "  - id: early\n    block: integration.merge\n  - id: approve\n";
+        for (from, to) in [
+            ("no: changelog", "no: mark-ready"),
+            ("== approved", "!= approved"),
+            (
+                "  - id: merge\n    block: integration.merge\n    requires: [ci-green]\n",
+                "  - id: merge2\n    block: integration.merge\n",
+            ),
+            ("  - id: approve\n", second),
+            (
+                "    instructions: Bring",
+                "    secrets: [scope:prod-deploy]\n    instructions: Deploy, do not bring",
+            ),
+            ("    requires: [ci-green]\n", ""),
+            (
+                "    output: draft-pr\n",
+                "    output: draft-pr\n    after: release\n",
+            ),
+            ("agent: review-agent", "agent: claude"),
+            ("ask: Release this?", "ask: Carry on?"),
+        ] {
+            let text = base.replacen(from, to, 1);
+            assert_ne!(base, text, "{from} is not in the line");
+            assert!(!gate(base, &text).is_empty(), "{from} -> {to} passed");
+        }
+    }
+
+    #[test]
+    fn a_change_too_large_to_read_is_not_shown() {
+        let base = "a\n".repeat(10);
+        let shown = shown_diff(&base, &format!("{base}b\n"));
+        assert_eq!(shown.map(|rows| rows.len()), Some(4));
+        assert_eq!(shown_diff(&base, &"b\n".repeat(ROWS + 1)), None);
+        assert_eq!(shown_diff(&base, &"a\n".repeat(LINES + 1)), None);
+        assert_eq!(shown_diff(&base, &"b".repeat(WIDE + 1)), None);
+    }
+
+    #[test]
+    fn only_the_lines_round_a_change_are_shown() {
+        let base = "1\n2\n3\n4\n5\n6\n7\n8";
+        let text = base.replace('5', "five");
+        let rows = hunks(&diff(base, &text));
+        let text: Vec<&str> = rows.iter().map(|row| row.map_or("⋯", |r| r.1)).collect();
+        assert_eq!(text, ["⋯", "3", "4", "5", "five", "6", "7", "⋯"]);
+    }
+
+    #[test]
     fn a_route_around_a_check_is_refused() {
         let base = "version: 1
 name: short
@@ -308,7 +425,7 @@ steps:
 ";
         assert_eq!(gate(base, base), Vec::<String>::new());
         let why = gate(base, &base.replace("no: build", "no: merge"));
-        assert!(why.iter().any(|one| one.contains("without")), "{why:?}");
+        assert!(why.iter().any(|one| one.contains("`no` of")), "{why:?}");
     }
 
     #[test]

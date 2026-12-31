@@ -545,7 +545,7 @@ static SECTIONS: [Section; 7] = [
                 &["ctrl-space"],
                 MAIN,
                 "New agent pane",
-                "Start a new agent conversation from the menu bar.",
+                "Start a new agent conversation from the menu bar. Not in the Terminal.",
             ),
             fixed(
                 &["alt-cmd-o"],

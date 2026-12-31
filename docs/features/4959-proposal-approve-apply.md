@@ -9,5 +9,5 @@ date: 2026-12-31
 
 `spiral analyze` saves a proposed `spiral.factory.yaml` with its reasoning under `~/.spiral/proposals/`.
 The Factory overview shows the diff, reasoning and checks: approve or apply, reject, next.
-Apply refuses a changed file or a weaker line, else writes and commits only that file.
+Only step instructions, titles, notes, stricter limits or done may change; apply commits only that file.
 Rows W91 and W93; not yet clicked through.

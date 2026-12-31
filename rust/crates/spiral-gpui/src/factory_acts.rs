@@ -2,13 +2,12 @@
 //! outputs and YAML panel width (#4959 W68, W51, W75, W55). The rules are
 //! `spiral_core::factory_line`'s; this turns input into calls of them.
 
-use std::path::Path;
 use std::time::Duration;
 
 use gpui::{prelude::*, AnyElement, Task};
 use spiral_core::factory_line::canvas::{self, Mode, Place};
 use spiral_core::factory_line::outputs::{self, OutputAct};
-use spiral_core::factory_line::proposal::{gate, Status};
+use spiral_core::factory_line::proposal::Status;
 use spiral_core::factory_line::trigger_modes;
 use spiral_exec::connect::now;
 use spiral_exec::line::overview::{overview, version_text, Overview};
@@ -16,7 +15,7 @@ use spiral_exec::line::proposals;
 use spiral_gpui::factory_panel;
 use spiral_gpui::screens::factory::Act;
 use spiral_gpui::screens::factory_overview::{factory_overview, View};
-use spiral_gpui::screens::factory_proposals::{Proposals, Proposed};
+use spiral_gpui::screens::factory_proposals::Proposals;
 use spiral_gpui::screens::factory_start;
 use spiral_gpui::screens::templates::Template;
 use spiral_gpui::shell::OnAction;
@@ -39,30 +38,6 @@ pub(crate) struct Over {
 
 /// How often a shown overview reads again.
 const EVERY: Duration = Duration::from_secs(5);
-
-/// The project's proposals as the view shows them.
-fn read_proposals(home: &Path, dir: &Path) -> Result<Proposals, String> {
-    let (all, unreadable) = proposals::of(home, dir)?;
-    let disk = spiral_gpui::factory_file::read(dir).map_err(|error| error.to_string())?;
-    let mut out = Proposals {
-        unreadable,
-        ..Proposals::default()
-    };
-    for one in all {
-        if !one.open() {
-            out.past.push(one);
-            continue;
-        }
-        let mut blocked = gate(&one.base, &one.text);
-        // The new text already there is an apply that was cut off.
-        let cut = one.status() == Status::Approved && disk.as_ref() == Some(&one.text);
-        if !cut && disk.as_ref() != Some(&one.base) {
-            blocked.push("The file changed since this was proposed.".into());
-        }
-        out.open.push(Proposed { one, blocked });
-    }
-    Ok(out)
-}
 
 /// The canvas's chips by their keys.
 const MODE_KEYS: [(&str, Mode); 3] = [
@@ -129,7 +104,7 @@ impl Shell {
             let (from, at, name) = (home.clone(), dir.clone(), name.clone());
             let (read, asked) = cx
                 .background_executor()
-                .spawn(async move { (overview(&from, &at, &name), read_proposals(&from, &at)) })
+                .spawn(async move { (overview(&from, &at, &name), proposals::listing(&from, &at)) })
                 .await;
             let shown = this.update(cx, |this, cx| {
                 let screen = this.screen;
@@ -138,6 +113,12 @@ impl Shell {
                     return false;
                 };
                 over.read = Some(read);
+                // Pin the one that shows. A later one never takes its
+                // place under the keys.
+                if over.chosen.is_none() {
+                    let first = asked.as_ref().ok().and_then(|all| all.open.first());
+                    over.chosen = first.map(|open| open.one.id.clone());
+                }
                 over.proposals = Some(asked);
                 cx.notify();
                 screen == Screen::Factory
@@ -212,16 +193,9 @@ impl Shell {
                     }
                 }
                 this.toast = Some(match done {
-                    Ok(applied) if applied.commit.is_some() => (
+                    Ok(_) => (
                         "Applied as a new version".into(),
                         "spiral.factory.yaml is committed. Restore returns to an earlier one.",
-                    ),
-                    Ok(applied) => (
-                        format!(
-                            "Written, not committed: {}",
-                            applied.note.unwrap_or_default()
-                        ),
-                        "Commit spiral.factory.yaml yourself to keep the version.",
                     ),
                     Err(why) => (why, "The proposal is not applied."),
                 });
@@ -246,7 +220,11 @@ impl Shell {
         let all = over.proposals.as_ref()?.as_ref().ok()?;
         let shown = all.shown(over.chosen.as_deref())?;
         let id = shown.one.id.clone();
+        // A and R act only on the one that was pinned, never on one that has
+        // taken its place since.
+        let pinned = over.chosen.as_deref() == Some(id.as_str());
         match key {
+            "a" | "r" if !pinned => None,
             "a" if !shown.blocked.is_empty() => None,
             "a" if shown.one.status() == Status::Approved => Some(Act::ApplyProposal(id)),
             "a" => Some(Act::Decide(id, true)),
@@ -331,6 +309,11 @@ impl Shell {
             return false;
         }
         let key = event.keystroke.key.as_str();
+        // A key held down must not approve and then apply, or reject one
+        // after the other.
+        if event.is_held && matches!(key, "a" | "r" | "n") {
+            return true;
+        }
         if let Some(act) = self.proposal_act(key) {
             self.act_on_factory(act, cx);
             return true;
@@ -826,7 +809,14 @@ steps:
         assert!(window.debug_bounds("proposal-reasoning").is_some());
         assert!(window.debug_bounds("proposal-diff").is_some());
         assert!(window.debug_bounds("proposal-apply").is_none());
+        // A held key does nothing.
+        hold(window, "a");
+        hold(window, "r");
+        window.run_until_parked();
+        assert_eq!(status(&dir), Some(Status::Pending));
         window.simulate_keystrokes("a");
+        window.run_until_parked();
+        hold(window, "a");
         window.run_until_parked();
         assert_eq!(file(&dir).as_deref(), Some(base), "approval writes nothing");
         assert!(window.debug_bounds("proposal-apply").is_some());
@@ -837,6 +827,81 @@ steps:
         let kept = line_proposals::all(&dir.join("home")).map(|all| all.proposals);
         let kept = kept.unwrap_or_default();
         assert_eq!(kept.first().map(Proposal::status), Some(Status::Applied));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn hold(window: &mut VisualTestContext, key: &'static str) {
+        let keystroke = gpui::Keystroke::parse(key).unwrap_or_default();
+        window.simulate_event(gpui::KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        });
+    }
+
+    fn status(dir: &Path) -> Option<spiral_core::factory_line::proposal::Status> {
+        let all = spiral_store::line_proposals::all(&dir.join("home")).ok()?;
+        all.proposals.first().map(|one| one.status())
+    }
+
+    #[gpui::test]
+    fn a_proposal_that_takes_the_place_of_another_needs_n_first(cx: &mut TestAppContext) {
+        use spiral_core::factory_line::proposal::{Proposal, Status};
+        use spiral_store::line_proposals;
+
+        let base = spiral_core::factory_line::draft::TEMPLATES[0].1;
+        let dir = folder("pinned", Some(base));
+        let work = dir.join("work");
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "Tess"],
+            &["config", "user.email", "t@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["add", "."],
+            &["commit", "-qm", "first"],
+        ] {
+            git(&work, args);
+        }
+        let add = |id: &str, created: u64| {
+            let one = Proposal {
+                id: id.into(),
+                project: spiral_exec::connect::project_of(&work).unwrap_or_default(),
+                signature: id.into(),
+                title: "Say more".into(),
+                reasoning: "It keeps failing.".into(),
+                base: base.into(),
+                text: base.replace("# Canvas and file", "# The canvas and the file"),
+                created,
+                decision: None,
+                applied: None,
+            };
+            assert!(line_proposals::add(&dir.join("home"), &one).is_ok());
+        };
+        let of = |id: &str| {
+            let all = line_proposals::all(&dir.join("home")).ok()?;
+            let one = all.proposals.into_iter().find(|one| one.id == id)?;
+            Some(one.status())
+        };
+        add("p-one", 1);
+        let (_shell, window) = start(&dir, cx);
+        window.simulate_keystrokes("o");
+        window.run_until_parked();
+        // A newer one arrives: the pinned one stays under the keys.
+        add("p-two", 2);
+        window.simulate_keystrokes("f");
+        window.run_until_parked();
+        assert!(window.debug_bounds("proposal-keys-off").is_none());
+        window.simulate_keystrokes("r");
+        window.run_until_parked();
+        assert_eq!(of("p-one"), Some(Status::Rejected));
+        // The other shows now, and was never chosen.
+        assert!(window.debug_bounds("proposal-keys-off").is_some());
+        window.simulate_keystrokes("r a");
+        window.run_until_parked();
+        assert_eq!(of("p-two"), Some(Status::Pending));
+        window.simulate_keystrokes("n r");
+        window.run_until_parked();
+        assert_eq!(of("p-two"), Some(Status::Rejected));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

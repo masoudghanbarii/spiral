@@ -4,7 +4,8 @@
 
 use gpui::prelude::*;
 use gpui::{div, rgb, Div, FontWeight, SharedString};
-use spiral_core::factory_line::proposal::{diff, Mark, Proposal, Status};
+use spiral_core::factory_line::proposal::{Mark, Proposal, Status};
+pub use spiral_exec::line::proposals::{Proposals, Proposed};
 
 use crate::look::px;
 use crate::screens::factory::Act;
@@ -17,55 +18,9 @@ use crate::theme::{
 
 /// How many decided ones are listed.
 const PAST: usize = 5;
-/// Unchanged lines shown round a change.
-const ROUND: usize = 2;
 
-/// One proposal that waits, and why it may not be applied.
-#[derive(Debug, Clone)]
-pub struct Proposed {
-    pub one: Proposal,
-    pub blocked: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Proposals {
-    pub open: Vec<Proposed>,
-    pub past: Vec<Proposal>,
-    pub unreadable: usize,
-}
-
-impl Proposals {
-    /// The one that is shown in full: the chosen one, else the newest.
-    pub fn shown(&self, chosen: Option<&str>) -> Option<&Proposed> {
-        self.open
-            .iter()
-            .find(|open| Some(open.one.id.as_str()) == chosen)
-            .or_else(|| self.open.first())
-    }
-}
-
-/// The changed lines of a diff with a few around them; `None` stands for
-/// lines left out.
-pub fn hunks<'a>(all: &[(Mark, &'a str)]) -> Vec<Option<(Mark, &'a str)>> {
-    let near = |at: usize| {
-        let to = (at + ROUND + 1).min(all.len());
-        all[at.saturating_sub(ROUND)..to]
-            .iter()
-            .any(|(mark, _)| *mark != Mark::Same)
-    };
-    let mut out = Vec::new();
-    for (at, line) in all.iter().enumerate() {
-        if near(at) {
-            out.push(Some(*line));
-        } else if out.last().is_some_and(Option::is_some) || out.is_empty() {
-            out.push(None);
-        }
-    }
-    out
-}
-
-fn changes(one: &Proposal) -> Div {
-    let rows = hunks(&diff(&one.base, &one.text)).into_iter().map(|row| {
+fn changes(rows: &[Option<(Mark, String)>]) -> Div {
+    let rows = rows.iter().map(|row| {
         let (color, text) = match row {
             None => (TEXT_MUTED, "⋯".to_string()),
             Some((Mark::Same, line)) => (TEXT_MUTED, format!("  {line}")),
@@ -87,7 +42,7 @@ fn changes(one: &Proposal) -> Div {
         .children(rows)
 }
 
-fn full(open: &Proposed, now: u64, on: &OnAction) -> Div {
+fn full(open: &Proposed, keys: bool, now: u64, on: &OnAction) -> Div {
     let one = &open.one;
     let status = match (&one.decision, one.status()) {
         (Some(by), Status::Approved) => format!("● Approved by {}, not applied", by.by),
@@ -154,8 +109,13 @@ fn full(open: &Proposed, now: u64, on: &OnAction) -> Div {
                         .map(|line| words(TEXT_SOFT).child(SharedString::from(line.to_string()))),
                 ),
         )
-        .child(changes(one))
+        .child(changes(&open.rows))
         .child(checks)
+        .children((!keys).then(|| {
+            words(TEXT_MUTED)
+                .debug_selector(|| "proposal-keys-off".into())
+                .child("This one came up by itself: press N before A or R act on it.")
+        }))
         .child(
             div()
                 .flex()
@@ -177,13 +137,8 @@ fn full(open: &Proposed, now: u64, on: &OnAction) -> Div {
 fn past(one: &Proposal, now: u64) -> Div {
     let said = match (&one.applied, &one.decision) {
         (Some(applied), _) => {
-            let version = match (&applied.commit, &applied.note) {
-                (Some(hash), _) => format!("commit {}", hash.get(..7).unwrap_or(hash)),
-                (None, note) => format!(
-                    "written, not committed: {}",
-                    note.as_deref().unwrap_or("no reason")
-                ),
-            };
+            let hash = &applied.commit;
+            let version = format!("commit {}", hash.get(..7).unwrap_or(hash));
             let approved = one.decision.as_ref().map_or("", |d| d.by.as_str());
             format!(
                 "✓ Applied · approved by {approved} · {version} · {} · {}",
@@ -255,7 +210,10 @@ pub fn proposals(
         (all.unreadable > 0)
             .then(|| words(WARNING).child(format!("⚠ {} proposals do not read.", all.unreadable))),
     )
-    .children(shown.map(|open| full(open, now, on)))
+    .children(shown.map(|open| {
+        let keys = chosen == Some(open.one.id.as_str());
+        full(open, keys, now, on)
+    }))
     .children(shown.is_none().then(|| {
         words(TEXT_MUTED).child(
             "No proposal waits. spiral analyze writes one when a failure keeps coming back and \
@@ -264,18 +222,4 @@ pub fn proposals(
     }))
     .children(others)
     .children(all.past.iter().take(PAST).map(|one| past(one, now)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_lines_round_a_change_are_shown() {
-        let base = "1\n2\n3\n4\n5\n6\n7\n8";
-        let text = base.replace('5', "five");
-        let rows = hunks(&diff(base, &text));
-        let text: Vec<&str> = rows.iter().map(|row| row.map_or("⋯", |r| r.1)).collect();
-        assert_eq!(text, ["⋯", "3", "4", "5", "five", "6", "7", "⋯"]);
-    }
 }

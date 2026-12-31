@@ -92,6 +92,13 @@ fn the_keys_the_frames_print_answer(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-l");
     assert!(screen(cx) == Screen::Terminal);
     cx.simulate_keystrokes("ctrl-space");
+    assert!(screen(cx) == Screen::Terminal, "NUL is the Terminal's");
+    shell.update(cx, |shell, cx| {
+        shell.screen = Screen::Fleet;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-space");
     assert!(screen(cx) == Screen::NewConversation);
     cx.simulate_keystrokes("alt-cmd-o");
     assert_eq!(cx.opened_url().as_deref(), Some(CHANGELOG_URL));

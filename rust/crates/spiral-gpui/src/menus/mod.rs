@@ -254,7 +254,8 @@ pub fn keys() -> Vec<gpui::KeyBinding> {
         terminal("cmd-b", Command::BookmarkBlock),
         terminal("cmd-f", Command::FindInTerminal),
         bound("cmd-l", Command::FocusTerminal, false),
-        bound("ctrl-space", Command::NewConversation, false),
+        // Not the Terminal's: there ⌃Space is NUL.
+        on("ctrl-space", Command::NewConversation, Some("!Terminal")),
         bound("alt-cmd-o", Command::Changelog, false),
         terminal("shift-cmd-c", Command::CopyCommand),
         terminal("alt-shift-cmd-c", Command::CopyOutput),

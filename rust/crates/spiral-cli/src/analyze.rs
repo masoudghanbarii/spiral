@@ -179,8 +179,9 @@ impl LineHere {
              When the smallest durable fix is a change of this file, add the key \
              `factory_yaml` to your object: the whole new text of the file, comments \
              kept, with `paths` [\"{FILE_NAME}\"]. A person decides whether it is applied. \
-             Never remove or go around a gate, an approval, a review or a done criterion, \
-             and never raise a limit. Otherwise leave the key out.\n",
+             Only the `instructions`, `title` or `note` of a step that is no gate, review, \
+             approval, merge or release may change; steps, routes, conditions and secrets \
+             stay as they are, and a limit may only get lower. Otherwise leave the key out.\n",
             self.text
         )
     }
