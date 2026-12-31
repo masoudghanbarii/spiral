@@ -3444,10 +3444,13 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
     } else {
         PathBuf::from(home)
     };
-    let on_error = |message: String| {
+    // The cause (a path, an OS error) goes to the log, never the payload
+    // (issue #5015).
+    let on_error = |cause: String| {
+        eprintln!("scorecards read failed: {cause}");
         serde_json::json!({
             "scorecards": [],
-            "error": message.chars().take(200).collect::<String>(),
+            "error": "the trace store could not be read",
         })
     };
     let store = match TraceStore::open(&home) {
@@ -3461,6 +3464,15 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
         Ok(batch) => batch,
         Err(e) => return on_error(format!("trace store listing: {e}")),
     };
+    // Named as `/api/workitems` names them: their runs are unknown here.
+    let unreadable: Vec<String> = batch
+        .unreadable()
+        .into_iter()
+        .map(|(item, fault)| {
+            eprintln!("scorecards: unreadable trace for {item}: {fault}");
+            item.to_string()
+        })
+        .collect();
     let (spans_by_item, _) = batch.into_spans();
     /// Chronological sort key of a span timestamp (an alias for
     /// bookkeeping here).
@@ -3515,6 +3527,9 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
     // Absent while nothing stopped: the empty shape stays as it was.
     if !reason_classes.is_empty() {
         payload["reason_classes"] = serde_json::json!(reason_classes);
+    }
+    if !unreadable.is_empty() {
+        payload["unreadable_items"] = serde_json::json!(unreadable);
     }
     payload
 }

@@ -1613,6 +1613,13 @@ pub struct MergePolicy {
     /// through).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_capability_modes: Vec<String>,
+    /// The preferred merge method (issue #5027). Absent is the squash
+    /// merge, with no branch rules read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<crate::merge_method::MergeMethod>,
+    /// What to send, in order, when the target branch forbids `method`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<crate::merge_method::MergeMethod>,
 }
 
 impl Default for MergePolicy {
@@ -1621,6 +1628,8 @@ impl Default for MergePolicy {
             enabled: false,
             require_pinned_commit: true,
             allowed_capability_modes: Vec::new(),
+            method: None,
+            fallback: Vec::new(),
         }
     }
 }
@@ -3128,6 +3137,9 @@ pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<St
     // reviewer covered - and must name the capability modes it rides;
     // the names themselves come from the capability vocabulary, never
     // free text.
+    if factory.merge_policy.method.is_none() && !factory.merge_policy.fallback.is_empty() {
+        errors.push("factory.toml: merge_policy.fallback needs merge_policy.method".into());
+    }
     if factory.merge_policy.enabled {
         if !factory.merge_policy.require_pinned_commit {
             errors.push(

@@ -98,6 +98,7 @@ pub mod live_runs;
 pub mod loop_guard;
 pub mod memory;
 pub mod merge_gate;
+pub mod merge_method;
 pub mod merge_permissions;
 pub mod metrics;
 pub mod migrate;

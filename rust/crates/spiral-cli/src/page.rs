@@ -279,10 +279,22 @@ async function latest(list,read,show,failed){const mine=++asked;
 try{const d=await read();if(mine<(shown[list]||0))return;shown[list]=mine;show(d);}
 catch(e){if(mine>=(shown[list]||0))failed(e);}}
 async function getJson(url){const res=await fetch(url,{cache:'no-store'});
-if(!res.ok)throw new Error('HTTP '+res.status);return res.json();}
-function panelFailed(id,what){return function(e){document.getElementById(id).innerHTML=
-'<span class="dim">'+what+' fetch failed: '+esc(String(e))+'</span>';};}
-function pollRunning(){return latest('running',()=>getJson('/api/running_agents'),renderRunning,
+if(!res.ok){const err=new Error('HTTP '+res.status);err.auth=res.status===401||res.status===403;throw err;}
+return res.json();}
+// Issue #5015: an answer that names an `error` is a failed read, never an
+// empty one.
+async function readRows(url){const d=await getJson(url);if(d.error)throw new Error(d.error);return d;}
+// A failed refresh keeps the last good table and says it is stale; the next
+// good answer repaints over the note. A `filtered` panel drops its rows: they
+// answer the previous selection.
+function panelFailed(id,what,filtered){return function(e){const el=document.getElementById(id);
+const kept=!filtered&&!!el.querySelector('table');
+const note='<div class="warnbar" role="alert" data-read-failed>'+what+' fetch failed: '+esc(String(e))+
+(e.auth?' - sign in again':'')+(kept?' - showing the last good data, now stale':'')+'</div>';
+if(!kept){el.innerHTML=note;return;}
+const old=el.querySelector('[data-read-failed]');if(old)old.remove();
+el.insertAdjacentHTML('afterbegin',note);};}
+function pollRunning(){return latest('running',()=>readRows('/api/running_agents'),renderRunning,
 e=>{document.getElementById('refreshed').textContent='running-agents fetch failed: '+e;});}
 function renderRunning(d){const n=d.count==null?0:d.count;
 const pillEl=document.getElementById('agents');
@@ -910,7 +922,7 @@ async function markInboxRead(ids){try{const res=await fetch('/api/inbox/read',{m
  catch(e){panelFailed('inbox','mark read')(e);}}
 function cliUpdateNote(it){const c=it&&it.cli_update;if(!c)return '';
  return '<div class="warnbar">agent CLI update: needs '+esc(c.required)+', resolved '+esc(c.resolved||'unknown')+' ('+(c.ownership==='app'?'app-managed':'your own install')+')<ol>'+c.steps.map(function(s){return '<li>'+esc(s)+'</li>';}).join('')+'</ol></div>';}
-function pollItems(){return latest('workitems',()=>getJson('/api/workitems'),renderItems,panelFailed('workitems','work items'));}
+function pollItems(){return latest('workitems',()=>readRows('/api/workitems'),renderItems,panelFailed('workitems','work items'));}
 // The outcome pill (issue #217): the class comes from the card's own
 // `classification` when the API spells one - `failure` bad, `success`
 // ok, `non_failure_stop` and `in_progress` warn - falling back to the
@@ -930,15 +942,16 @@ return '<td>'+compactCount(t.input+t.cached_input)+' / '+compactCount(t.output+t
 (t.tokens_per_second==null?'-':Math.round(t.tokens_per_second))+'</td>';}
 function renderScorecards(d){const el=document.getElementById('scorecards');
 const cards=d.scorecards||[];
-if(!cards.length){el.innerHTML='<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
+const lost=(d.unreadable_items||[]).length?'<div class="warnbar" role="alert">⚠ history could not be read for '+esc(d.unreadable_items.join(', '))+': their runs are missing here</div>':'';
+if(!cards.length){el.innerHTML=lost||'<span class="dim">no finished runs in the trace store yet (run `spiral score`)</span>';return;}
 rows='';cards.forEach(c=>{rows+='<tr><td><code>'+esc(c.item)+'</code></td><td>'+esc(c.run)+'</td>'+
 '<td>'+cardOutcomePill(c)+(c.reason_class?' <span class="dim" title="'+esc(c.last_reply||'')+'">'+esc(String(c.reason_class).replace(/_/g,' '))+'</span>':'')+'</td><td>'+esc(c.ci_red||0)+'</td><td>'+esc(c.fallbacks||0)+'</td>'+
 '<td>'+fmtS(c.duration_s)+'</td>'+tokCells(c.throughput)+'<td>'+esc(c.ci_runs||0)+'</td><td>'+compactCount(c.final_context_fill)+' / '+compactCount(c.peak_context_fill)+'</td><td>'+esc(c.compaction_count||0)+'</td>'+
 '<td>'+esc(c.sandbox_allocation||'-')+'</td>'+
 '<td>'+esc(c.runner||'-')+'</td><td>'+relTime(c.finished_ts)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>run</th><th>outcome</th><th>ci red</th><th>fallbacks</th><th>duration</th><th>tokens in / out (incl. thinking)</th><th>tok/s (incl. thinking)</th><th>ci runs</th><th>final / peak ctx</th><th>compactions</th><th>sandbox</th><th>runner</th><th>finished</th></tr>'+rows+'</table>'+
-'<div class="dim" style="padding:6px 8px 0">'+compactCount(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>';}
-function pollScorecards(){return latest('scorecards',()=>getJson('/api/scorecards'),renderScorecards,panelFailed('scorecards','scorecards'));}
+'<div class="dim" style="padding:6px 8px 0">'+compactCount(cards.length)+' finished runs, newest first · in-flight runs score without a span until they finish · ctx = context fill in tokens (issue #295: condenser readings filtered, most recently active bucket)</div>'+lost;}
+function pollScorecards(){return latest('scorecards',()=>readRows('/api/scorecards'),renderScorecards,panelFailed('scorecards','scorecards'));}
 function pct(v){return v==null?'-':(100*v).toFixed(1)+'%';}
 function metricsRow(f){const lead=(f.factory!=null)?('<code>'+esc(f.factory)+'</code>'):'<span class="dim">(fleet)</span>';
 return '<tr><td>'+lead+'</td><td>'+esc(f.runs==null?'-':f.runs)+'</td><td>'+esc(f.items==null?'-':f.items)+
@@ -956,7 +969,7 @@ el.innerHTML='<table><tr><th>version</th><th>runs</th><th>items</th><th>shipped<
 '<th>runs / shipped</th><th>median duration</th><th>pool hit</th><th>cold start</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">over the finished runs of the trace store · '+
 esc((d.by_factory||[]).length)+' factory version(s) · pool hit / cold start over the runs that recorded a sandbox allocation (issue #328)</div>';}
-function pollMetrics(){return latest('metrics',()=>getJson('/api/metrics'),renderMetrics,panelFailed('metrics','metrics'));}
+function pollMetrics(){return latest('metrics',()=>readRows('/api/metrics'),renderMetrics,panelFailed('metrics','metrics'));}
 // The pipelines section (issue #206): the stored definitions read from
 // the list endpoint, each definition's live loop fold from its status
 // read - the `now` pin keeps the elapsed times honest across the two
@@ -986,7 +999,6 @@ async function pollPipelines(){return latest('pipelines',readPipelines,d=>render
 // answers. Every state is honest: an absent store, an empty list and
 // a failed read say what they are, never a blank panel.
 function renderAutomations(d){const el=document.getElementById('automations');
-if(d.error){el.innerHTML='<span class="dim">automations read failed - '+esc(d.error)+'</span>';return;}
 if(d.present===false){el.innerHTML='<span class="dim">no automation/ store yet - run `spiral automation apply` to create it</span>';return;}
 const rows=d.automations||[];
 if(!rows.length){el.innerHTML='<span class="dim">no automations declared yet</span>';return;}
@@ -996,7 +1008,7 @@ rows.map(function(a){
  const enabled=a.enabled?pill('ok','on'):pill('dim','off');
  return '<tr><td><code>'+esc(a.name||'?')+'</code></td><td>'+esc(a.kind||'-')+'</td><td>'+enabled+'</td><td>'+esc(a.owner||'-')+'</td><td>'+esc(a.model_source||'-')+'</td><td>'+bindings+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' automation(s) · revision '+esc(d.revision)+' · the desktop Fleet panel edits these (spiral automation apply)</div>';}
-function pollAutomations(){return latest('automations',()=>getJson('/api/automations'),renderAutomations,panelFailed('automations','automations'));}
+function pollAutomations(){return latest('automations',()=>readRows('/api/automations'),renderAutomations,panelFailed('automations','automations'));}
 // The provider-status view (issue #352): every configured model
 // provider's live state - reachability, model count and last probe
 // time - read from the providers endpoint, which probes each provider
@@ -1005,7 +1017,6 @@ function pollAutomations(){return latest('automations',()=>getJson('/api/automat
 // error words name why. Polling rides the same cadence as the other
 // panels; the server probes on read, so the page's poll is the probe.
 function renderProviders(d){const el=document.getElementById('providers');
-if(d.error){el.innerHTML='<span class="dim">provider discovery failed - '+esc(d.error)+'</span>';return;}
 const rows=d.providers||[];
 if(!rows.length){el.innerHTML='<span class="dim">no providers configured - add [[providers]] to factory/factory.toml</span>';return;}
 el.innerHTML='<table><tr><th>provider</th><th>url</th><th>kind</th><th>reachable</th><th>models</th><th>last probe</th></tr>'+
@@ -1015,7 +1026,7 @@ rows.map(function(p){
  const probe=p.probed_at==null?'-':relTime(new Date(p.probed_at*1000).toISOString());
  return '<tr><td><code>'+esc(p.name||'?')+'</code></td><td class="dim"><code>'+esc(p.url||'-')+'</code></td><td>'+esc(p.kind||'-')+'</td><td>'+reach+'</td><td>'+models+'</td><td>'+probe+(p.error?' <span class="bad">'+esc(p.error)+'</span>':'')+'</td></tr>';}).join('')+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">'+esc(rows.length)+' provider(s) · reachability and model count are live probes (GET /api/providers) · the fallback chain reads the same listings</div>';}
-function pollProviders(){return latest('providers',()=>getJson('/api/providers'),renderProviders,panelFailed('providers','providers'));}
+function pollProviders(){return latest('providers',()=>readRows('/api/providers'),renderProviders,panelFailed('providers','providers'));}
 function renderUsage(d){const el=document.getElementById('usage');
 if(d.error){el.innerHTML='<span class="bad">'+esc(d.error)+'</span>';return;}
 const rows=d.agents.concat(d.unattributed);
@@ -1023,7 +1034,7 @@ el.innerHTML='<table><tr><th>agent</th><th>input</th><th>cache read</th><th>cach
 rows.map(r=>'<tr><td>'+esc(r.agent==null?'unattributed':r.agent)+'</td>'+[r.input_tokens,r.cache_read_tokens,r.cache_write_tokens,r.output_tokens,r.reasoning_tokens].map(n=>'<td>'+compactCount(n)+'</td>').join('')+
 '<td>'+r.cost.toFixed(2)+'</td><td>'+compactCount(r.unpriced_tokens)+'</td></tr>').join('')+'</table>';}
 function pollUsage(){const q=new URLSearchParams({from:document.getElementById('usageFrom').value,to:document.getElementById('usageTo').value});
-return latest('usage',()=>getJson('/api/usage?'+q),renderUsage,panelFailed('usage','usage'));}
+return latest('usage',()=>getJson('/api/usage?'+q),renderUsage,panelFailed('usage','usage',true));}
 function initUsage(){const day=ago=>new Date(Date.now()-ago*86400000).toISOString().slice(0,10);
 for(const [id,ago] of [['usageFrom',6],['usageTo',0]]){const el=document.getElementById(id);el.value=day(ago);el.addEventListener('change',pollUsage);}
 pollUsage();setInterval(pollUsage,30000);}
@@ -1037,7 +1048,7 @@ d.skills.map(s=>'<tr><td>'+esc(s.skill)+'</td><td>'+esc(s.invocations)+'</td><td
 const SKILL_FILTERS={project:'skillProject',provider:'skillProvider',model:'skillModel',from:'skillFrom',to:'skillTo'};
 function pollSkills(){const q=new URLSearchParams();
 for(const [k,id] of Object.entries(SKILL_FILTERS))q.set(k,document.getElementById(id).value);
-return latest('skills',()=>getJson('/api/skills?'+q),renderSkills,panelFailed('skills','skills'));}
+return latest('skills',()=>getJson('/api/skills?'+q),renderSkills,panelFailed('skills','skills',true));}
 function initSkills(){for(const id of Object.values(SKILL_FILTERS))document.getElementById(id).addEventListener('change',pollSkills);
 pollSkills();setInterval(pollSkills,30000);}
 function renderOutbox(d){const el=document.getElementById('outbox');

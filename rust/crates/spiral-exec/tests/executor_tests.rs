@@ -2275,6 +2275,7 @@ fn merge_action() -> Action {
         repo: REPO.into(),
         pr: 5,
         sha: SHA.into(),
+        methods: Vec::new(),
     }
 }
 
@@ -2318,12 +2319,22 @@ fn the_standing_merge_merges_the_pinned_head_once() {
             repo: REPO.into(),
             pr: 5,
             sha: SHA.into(),
+            method: MergeMethod::Squash,
         }],
         "the merge rode one pinned commit"
     );
     // The attempt settles the key (`action_done`), so a second pass
     // never merges again.
-    let spans = spans_of(&store, &action);
+    let (records, spans): (Vec<Span>, Vec<Span>) = spans_of(&store, &action)
+        .into_iter()
+        .partition(|span| span.kind == "merge_method_resolved");
+    let recorded = records
+        .first()
+        .map(|span| (&span.attrs["method"], &span.attrs["reason"]));
+    assert_eq!(
+        recorded,
+        Some((&"squash".into(), &"no preference configured".into()))
+    );
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].kind, "action_done");
     assert_eq!(
@@ -2450,8 +2461,42 @@ fn the_standing_merge_rehearses_in_shadow_mode() {
     );
 }
 
+#[test]
+fn a_method_the_branch_forbids_is_never_sent() {
+    let gh = FakeGitHub::new().with_pr(
+        REPO,
+        "agent/issue-29",
+        spiral_exec::github::PullRequest::open(5, SHA, NOW),
+    );
+    gh.set_branch_rules(vec![serde_json::json!({
+        "type": "pull_request",
+        "parameters": {"allowed_merge_methods": ["rebase"]},
+    })]);
+    let mut action = merge_action();
+    if let Action::MergePR { methods, .. } = &mut action {
+        *methods = vec![MergeMethod::Squash];
+    }
+    let refused = store("merge-forbidden");
+    assert_eq!(
+        exec_merge(&refused, &gh, &action, Mode::On),
+        Outcome::Failed
+    );
+    assert!(gh.merges().is_empty(), "nothing permitted, nothing sent");
+
+    if let Action::MergePR { methods, .. } = &mut action {
+        methods.push(MergeMethod::Rebase);
+    }
+    let fallen = store("merge-fallback");
+    assert_eq!(exec_merge(&fallen, &gh, &action, Mode::On), Outcome::Done);
+    assert_eq!(
+        gh.merges().first().map(|call| call.method),
+        Some(MergeMethod::Rebase)
+    );
+}
+
 // ------------------------------------- the review snapshots (issue #204)
 
+use spiral_core::merge_method::MergeMethod;
 use spiral_core::review::{span_review_decision, Decision};
 use spiral_core::review_history::{fold_from_span, ReviewSubmission};
 use spiral_exec::review_refresh::refresh_task_reviewer_state;

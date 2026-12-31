@@ -27,6 +27,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use spiral_core::merge_method::{self, MergeDecision, MergeMethod};
 use spiral_core::merge_permissions::TokenPermissions;
 use spiral_test_timing::{TestClock, WallClock};
 
@@ -498,7 +499,18 @@ pub trait GitHub {
     /// the divergence), so a push after the review can never ride the
     /// standing policy through. Only ever merged when `state` reads
     /// `open`; a merged or closed pull request is refused.
-    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError>;
+    ///
+    /// `methods` is the configured preference and fallback order (issue
+    /// #5027), resolved here against the target branch's rules as they
+    /// stand now, so a retarget is never merged on an earlier answer.
+    /// Empty is the plain squash with no rules read.
+    fn merge_pr(
+        &self,
+        repo: &str,
+        pr: u64,
+        expected_sha: &str,
+        methods: &[MergeMethod],
+    ) -> Result<MergeDecision, GhError>;
 }
 
 /// Pull request builders, shared by [`FakeGitHub`] and tests.
@@ -889,6 +901,8 @@ pub struct MergeCall {
     pub pr: u64,
     /// The pinned head the call expected and accepted.
     pub sha: String,
+    /// The method the merge was sent with.
+    pub method: MergeMethod,
 }
 
 /// One `edit_pull_request` call, recorded by [`FakeGitHub`]
@@ -1083,6 +1097,8 @@ pub struct FakeGitHub {
     /// merge authorization's effects, so a test asserts exactly what
     /// the daemon asked GitHub to merge and at which pinned commit.
     merges: std::cell::RefCell<Vec<MergeCall>>,
+    /// The rules every merge's target branch answers with.
+    merge_rules: std::cell::RefCell<Vec<Value>>,
     /// The queued conflict responses per `(repo, head)` (issue #128):
     /// each creation attempt on that pair consumes one; an exhausted
     /// queue creates the PR. `None` on the attempt means success.
@@ -1424,6 +1440,11 @@ impl FakeGitHub {
     /// told by the park span it leaves).
     pub fn pr_edits(&self) -> Vec<PrEditCall> {
         self.pr_edits.borrow().clone()
+    }
+
+    /// Set the target branch rules later merges resolve against.
+    pub fn set_branch_rules(&self, rules: Vec<Value>) {
+        *self.merge_rules.borrow_mut() = rules;
     }
 
     /// The merge calls so far, in call order (issue #229): every
@@ -2281,7 +2302,13 @@ impl GitHub for FakeGitHub {
     /// request refuses - then the call records and the fake's PR
     /// answers `merged` with the next ingest's `merged_at` unset (the
     /// caller stamps it when the merge record needs one).
-    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+    fn merge_pr(
+        &self,
+        repo: &str,
+        pr: u64,
+        expected_sha: &str,
+        methods: &[MergeMethod],
+    ) -> Result<MergeDecision, GhError> {
         self.fail(repo)?;
         // The fake's fresh read: the configured truth answers for the
         // `pr view` the adapter issues (issue #182's by-number read).
@@ -2312,12 +2339,20 @@ impl GitHub for FakeGitHub {
                 ),
             });
         }
+        let rules = self.merge_rules.borrow();
+        let decided =
+            merge_method::resolve(methods, Some(rules.as_slice()), None).map_err(|why| {
+                GhError::Failed {
+                    stderr: format!("pr merge: {why}"),
+                }
+            })?;
         self.merges.borrow_mut().push(MergeCall {
             repo: repo.into(),
             pr,
             sha: expected_sha.into(),
+            method: decided.method,
         });
-        Ok(())
+        Ok(decided)
     }
 }
 
@@ -3402,7 +3437,13 @@ impl GitHub for GhCli {
     /// the merge when the head moved after the review or the request is
     /// no longer open: the validation step that rejects an auto-merge
     /// whose commit changed. Only then does `gh pr merge --squash` run.
-    fn merge_pr(&self, repo: &str, pr: u64, expected_sha: &str) -> Result<(), GhError> {
+    fn merge_pr(
+        &self,
+        repo: &str,
+        pr: u64,
+        expected_sha: &str,
+        methods: &[MergeMethod],
+    ) -> Result<MergeDecision, GhError> {
         let view_args = vec![
             "pr".to_string(),
             "view".to_string(),
@@ -3410,7 +3451,7 @@ impl GitHub for GhCli {
             "-R".into(),
             repo.into(),
             "--json".into(),
-            "headRefOid,state".into(),
+            "headRefOid,state,baseRefName".into(),
         ];
         let value = self.gh_json(&view_args)?;
         let state = value
@@ -3434,14 +3475,51 @@ impl GitHub for GhCli {
                 ),
             });
         }
+        let decided = if methods.is_empty() {
+            merge_method::resolve(methods, None, None)
+        } else {
+            let base = value
+                .get("baseRefName")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let rules = self.branch_rules(repo, base);
+            let repository = self.gh_json(&["api".into(), format!("repos/{repo}")]).ok();
+            merge_method::resolve(methods, rules.as_deref(), repository.as_ref())
+        }
+        .map_err(|why| GhError::Failed {
+            stderr: format!("pr merge: {why}"),
+        })?;
         self.gh_run(&[
             "pr".to_string(),
             "merge".to_string(),
             pr.to_string(),
             "-R".into(),
             repo.into(),
-            "--squash".into(),
-        ])
+            format!("--{}", decided.method.name()),
+        ])?;
+        Ok(decided)
+    }
+}
+
+impl GhCli {
+    /// Every rule of one branch, or `None` when the read is incomplete: a
+    /// later page may forbid what an earlier one allowed.
+    fn branch_rules(&self, repo: &str, branch: &str) -> Option<Vec<Value>> {
+        if branch.is_empty() {
+            return None;
+        }
+        let branch = branch.replace('%', "%25").replace('#', "%23");
+        let mut rules = Vec::new();
+        for page in 1..=10 {
+            let path = format!("repos/{repo}/rules/branches/{branch}?per_page=100&page={page}");
+            let answer = self.gh_json(&["api".into(), path]).ok()?;
+            let found = answer.as_array()?;
+            rules.extend(found.iter().cloned());
+            if found.len() < 100 {
+                return Some(rules);
+            }
+        }
+        None
     }
 }
 
