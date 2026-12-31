@@ -611,6 +611,38 @@ fn a_merge_wants_the_code_that_was_reviewed() -> Try {
     Ok(())
 }
 
+#[test]
+fn a_checkout_that_left_the_runs_branch_is_not_pushed() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    shop.rewrite_agent(
+        "claude",
+        "cat >/dev/null; git checkout -q -b other; echo step >> code.txt",
+    )?;
+    let (_, how, why) =
+        shop.end("steps:\n  - {id: build, block: agent.coding, output: draft-pr}\n")?;
+    assert_eq!(how, How::Failed, "{why}");
+    assert!(why.contains("stands on `other`"), "{why}");
+    let heads = git(&shop.origin(), &["for-each-ref", "--format=%(refname)"])?;
+    assert!(!heads.contains("spiral/"), "{heads}");
+    Ok(())
+}
+
+#[test]
+fn a_head_that_moved_on_the_runs_branch_is_not_pushed() -> Try {
+    let shop = shop()?;
+    shop.connect_all()?;
+    shop.allow("shell", "")?;
+    let (_, how, why) = shop.end(
+        "steps:\n  - {id: build, block: agent.coding}\n  - {id: move, block: local.shell, run: git commit -q --allow-empty -m extra}\n  - {id: out, block: artifact.draft-pr}\n",
+    )?;
+    assert_eq!(how, How::Failed, "{why}");
+    assert!(why.contains("moved from"), "{why}");
+    let heads = git(&shop.origin(), &["for-each-ref", "--format=%(refname)"])?;
+    assert!(!heads.contains("spiral/"), "{heads}");
+    Ok(())
+}
+
 const HEAD: &str = "version: 1\nname: x\ntrigger: {type: prompt}\n";
 
 impl Shop {
@@ -1545,15 +1577,24 @@ fn a_push_reported_as_failed_that_arrived_is_not_a_failure() -> Try {
     let late = || Err("git push: no end after 5 minutes".to_string());
 
     // Nothing arrived: the failure stands, in git's own words.
-    assert_eq!(tree.landed(late(), url, &[], &|| false), late());
+    assert_eq!(
+        tree.landed(late(), &tree.head()?, url, &[], &|| false),
+        late()
+    );
 
     git(&dir, &["push", "-q", url, "HEAD:refs/heads/work"])?;
-    assert_eq!(tree.landed(late(), url, &[], &|| false), Ok(()));
+    assert_eq!(
+        tree.landed(late(), &tree.head()?, url, &[], &|| false),
+        Ok(())
+    );
 
     // The server has an older commit than this work: still a failure.
     write(&dir.join("new.txt"), "two\n")?;
     git(&dir, &["commit", "-q", "-am", "two"])?;
-    assert_eq!(tree.landed(late(), url, &[], &|| false), late());
+    assert_eq!(
+        tree.landed(late(), &tree.head()?, url, &[], &|| false),
+        late()
+    );
     Ok(())
 }
 

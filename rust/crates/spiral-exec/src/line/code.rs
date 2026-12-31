@@ -251,19 +251,22 @@ impl<'a> Code<'a> {
         }
     }
 
-    /// Push the tree's branch. The key goes with this one call only, by the
+    /// Push `commit` to the tree's branch. The key goes with this one call only, by the
     /// environment, and no hook of the project's sees it.
-    pub fn push(&self, tree: &Tree) -> Result<(), Trouble> {
+    pub fn push(&self, tree: &Tree, commit: &str) -> Result<(), Trouble> {
         let (connector, scope) = self.scope(For::Code);
         let (url, config) = self.keyed(connector, scope)?;
-        let to = format!("HEAD:refs/heads/{}", tree.branch);
+        // The commit goes by name, so a checkout that moves after this look
+        // sends nothing else (issue #6256).
+        tree.stands_at(commit).map_err(Trouble::for_good)?;
+        let to = format!("{commit}:refs/heads/{}", tree.branch);
         // Only this run writes the branch, and it never rewrites it.
         let args = ["push", "-q", "--no-verify", &url, &to];
         let stop = self.desk.work.stop;
         let pushed = git_far(&tree.dir, &args, &config, stop).map(drop);
-        tree.landed(pushed, &url, &config, stop)
+        tree.landed(pushed, commit, &url, &config, stop)
             .map_err(Trouble::failed)?;
-        tree.sent().map_err(Trouble::failed)?;
+        tree.sent(commit).map_err(Trouble::failed)?;
         (self.desk.work.note)(connector, scope, &format!("push {}", tree.branch));
         Ok(())
     }

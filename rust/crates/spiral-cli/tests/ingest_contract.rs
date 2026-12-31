@@ -111,3 +111,32 @@ fn a_missing_daemon_directory_is_a_zero_report_with_exit_zero() {
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&nowhere).ok();
 }
+
+/// Issue #6057: a damaged ledger is named once, by path and reason only,
+/// and gives no spans until it is mended.
+#[test]
+fn a_damaged_ledger_is_named_without_its_content() -> std::io::Result<()> {
+    let home = temp_dir("home-damaged");
+    let daemon = make_daemon_dir();
+    let ledger = daemon.join("state/ledger.json");
+    fs::write(&ledger, "{\"runs\": [SECRET-CONTENT")?;
+
+    let output = run_ingest(&home, daemon.to_str().unwrap());
+    let (code, report) = report_of(&output);
+    assert_eq!(code, 0);
+    assert_eq!(report.get("parse_errors").and_then(Value::as_i64), Some(1));
+    assert_eq!(
+        report.get("read").and_then(Value::as_i64),
+        Some(2),
+        "the log"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!("spiral: unreadable journal path={ledger:?} reason=invalid_json");
+    let journal: Vec<&str> = stderr.lines().filter(|l| l.contains("journal")).collect();
+    assert_eq!(journal, [named.as_str()]);
+    assert!(!stderr.contains("SECRET-CONTENT"));
+
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&daemon).ok();
+    Ok(())
+}

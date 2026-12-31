@@ -48,6 +48,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
         "factory",
         &[
             e(
+                "mcp",
+                "spiral mcp serve --caller <id> [--home <dir>]",
+                "a read-only MCP server an external orchestrator reads work items through",
+            ),
+            e(
                 "factory",
                 "spiral factory check|export|sync|line [--root <dir>] [...]",
                 "validate, serialise or live-sync the factory definition of a checkout",
@@ -234,8 +239,8 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
         &[
             e(
                 "ci",
-                "spiral ci plan|manifest|poll [...]",
-                "the CI pipeline optimizer: classify paths, validate manifests, poll checks",
+                "spiral ci plan|manifest|poll|feedback|review|repair [...]",
+                "the CI pipeline optimizer: classify paths, validate manifests, poll checks, intake feedback",
             ),
             e(
                 "automation",
@@ -354,6 +359,7 @@ mod tests {
             "serve",
             "canon",
             "ci",
+            "mcp",
             "assignment",
             "automation",
             "agents",

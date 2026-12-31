@@ -117,12 +117,6 @@ impl ThreadLeaseRenewer {
                 return;
             }
             let now = system_epoch();
-            let renewals_now = shared.renewals.load(Ordering::SeqCst);
-            eprintln!("lease: shared ptr {:?}", Arc::as_ptr(shared));
-            eprintln!(
-                "lease tick: now={now} deadline={:?} renewals={renewals_now}",
-                shared.deadline.lock().unwrap_or_else(|e| e.into_inner())
-            );
             let due = *shared.deadline.lock().unwrap_or_else(|e| e.into_inner());
             if now + (shared.schedule.ttl_s as f64 * shared.schedule.fraction).ceil() as u64 >= due
             {
@@ -351,6 +345,66 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(250));
         assert_eq!(renewer.renewals(), frozen, "the stop freezes the count");
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// Ticks and renewals are silent in the daemon's log; a failed
+    /// renewal is still reported (issue #5843). The stderr is read from
+    /// this test run again as a child.
+    #[test]
+    fn only_a_failed_renewal_is_printed() -> std::io::Result<()> {
+        const CHILD: &str = "SPIRAL_LEASE_STDERR_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            let home = std::path::PathBuf::from(home);
+            let store = TraceStore::open(&home)?;
+            let start = || {
+                ThreadLeaseRenewer::start(
+                    store.clone(),
+                    "runner",
+                    7,
+                    None,
+                    "v",
+                    0,
+                    LeaseSchedule {
+                        ttl_s: 1,
+                        fraction: 0.1,
+                    },
+                )
+            };
+            let renewer = start();
+            let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while renewer.renewals() == 0 && std::time::Instant::now() < give_up {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(renewer.renewals() >= 1, "a renewal fired");
+            renewer.stop();
+            // A file where the fleet stream's directory goes fails the append.
+            let fleet = home.join("traces").join("_fleet");
+            std::fs::remove_dir_all(&fleet)?;
+            std::fs::write(&fleet, "")?;
+            let renewer = start();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            renewer.stop();
+            return Ok(());
+        }
+        let home = scratch("stderr");
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "lease::tests::only_a_failed_renewal_is_printed",
+                "--nocapture",
+            ])
+            .env(CHILD, &home)
+            .output()?;
+        std::fs::remove_dir_all(&home).ok();
+        let printed = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{printed}");
+        assert!(!printed.contains("lease tick"), "{printed}");
+        assert!(!printed.contains("shared ptr"), "{printed}");
+        assert!(
+            printed.contains("the lease renewal's append failed"),
+            "{printed}"
+        );
+        Ok(())
     }
 
     /// The stop is idempotent: a second stop neither panics nor
