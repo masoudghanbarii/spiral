@@ -205,6 +205,14 @@ fn the_title_bar_searches_sessions_agents_and_files(cx: &mut TestAppContext) {
     command(&shell, cx, "search sessions");
     assert!(shell.read_with(cx, |shell, _| shell.palette_mode == PaletteMode::Search));
     cx.simulate_keystrokes("escape");
+    // The box says what it searches.
+    let tip = "tip: Search sessions, agents, files and work items";
+    let at = cx.debug_bounds("tipped-search-tip").map(|at| at.center());
+    cx.simulate_mouse_move(at.unwrap_or_default(), None, Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(tip).is_some(), "{tip}");
     click(cx, "tipped-search-tip");
     let rows = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
         shell.update(cx, |shell, cx| {
@@ -321,6 +329,12 @@ fn the_sidebar_lists_open_from_disk_and_answer_the_keys(cx: &mut TestAppContext)
     // The palette reaches the pages too.
     command(&shell, cx, "shared skills");
     assert!(shell.read_with(cx, |shell, _| shell.screen == Screen::Library));
+    cx.simulate_keystrokes("escape");
+    command(&shell, cx, "open project agents");
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.screen, Screen::Library);
+        assert!(shell.library.view.title.starts_with("Agents of"));
+    });
     // A row's file that went away is said, not opened.
     act(
         &shell,
