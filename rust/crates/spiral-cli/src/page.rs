@@ -102,6 +102,8 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
 <h2>Usage by agent</h2><div class="panel"><label>from <input id="usageFrom" type="date"></label> <label>to <input id="usageTo" type="date"></label> <span class="dim">UTC days, both included</span><div id="usage"></div></div>
 <h2>Skill usage</h2><div class="panel"><input id="skillProject" placeholder="owner/repo" aria-label="skill project"> <input id="skillProvider" placeholder="provider" aria-label="skill provider"> <input id="skillModel" placeholder="model" aria-label="skill model"> <label>from <input id="skillFrom" type="date"></label> <label>to <input id="skillTo" type="date"></label><div id="skills"></div></div>
+<h2>Run cap forecast</h2><div class="panel" id="forecast"></div>
+<h2>Stream alerts</h2><div class="panel" id="alerts"></div>
 <h2>Owner notifications</h2><div class="panel" id="outbox"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
@@ -1052,6 +1054,19 @@ return latest('usage',()=>getJson('/api/usage?'+q),renderUsage,panelFailed('usag
 function initUsage(){const day=ago=>new Date(Date.now()-ago*86400000).toISOString().slice(0,10);
 for(const [id,ago] of [['usageFrom',6],['usageTo',0]]){const el=document.getElementById(id);el.value=day(ago);el.addEventListener('change',pollUsage);}
 pollUsage();setInterval(pollUsage,30000);}
+function renderForecast(d){const el=document.getElementById('forecast');
+const when=!d.sufficient&&d.exhausted_in_seconds!==0?pill('warn','insufficient data'):d.exhausted_in_seconds===0?pill('bad','cap reached'):d.exhausted_in_seconds==null?pill('ok','not at this rate'):pill('warn','in '+fmtS(d.exhausted_in_seconds));
+el.innerHTML='<table><tr><th>used / allowed this hour</th><th>runs left</th><th>runs per hour now</th><th>cap reached</th></tr><tr><td>'+esc(d.used)+' / '+esc(d.allowance)+'</td><td>'+esc(d.runs_remaining)+'</td><td>'+(d.runs_per_hour_now==null?'-':d.runs_per_hour_now.toFixed(1))+'</td><td>'+when+'</td></tr></table>'+
+(d.targets.length?'<table><tr><th>repository</th><th>this hour</th><th>in the rate window</th></tr>'+d.targets.map(t=>'<tr><td>'+esc(t.repo)+'</td><td>'+esc(t.used)+'</td><td>'+esc(t.in_window)+'</td></tr>').join('')+'</table>':'')+
+'<div class="dim">'+esc(d.allowance_source)+' · read '+relTime(new Date(d.built_at*1000).toISOString())+'</div>';}
+function pollForecast(){return latest('forecast',()=>readRows('/api/forecast'),renderForecast,panelFailed('forecast','forecast'));}
+function renderAlerts(d){const el=document.getElementById('alerts');
+if(!d.alerts.length){el.innerHTML='<span class="dim">no alert rules - add [[alert]] to factory/factory.toml</span>';return;}
+const state={ok:'ok',pending:'warn',firing:'bad',disabled:'warn'};
+const chart=a=>'<svg width="180" height="24" viewBox="0 0 '+a.series.length+' 100" preserveAspectRatio="none" role="img" aria-label="unhealthy share over the window">'+a.series.map((s,i)=>'<rect x="'+i+'" width="1" y="'+(100-s.unhealthy_percent)+'" height="'+s.unhealthy_percent+'"></rect>').join('')+'<line x1="0" x2="'+a.series.length+'" y1="'+(100-a.fire_percent)+'" y2="'+(100-a.fire_percent)+'" stroke="red" stroke-width="2"></line></svg>';
+el.innerHTML='<table><tr><th>rule</th><th>state</th><th>unhealthy now</th><th>fires at / clears at</th><th>window</th><th>losses</th><th>longest</th><th></th></tr>'+
+d.alerts.map(a=>'<tr><td>'+esc(a.name)+'</td><td>'+pill(state[a.state]||'warn',a.state)+'</td><td>'+(a.series.length?a.series[a.series.length-1].unhealthy_percent.toFixed(1):'0.0')+'%</td><td>'+esc(a.fire_percent)+'% / '+esc(a.clear_percent)+'%</td><td>'+esc(a.window_minutes)+'m</td><td>'+esc(a.losses)+'</td><td>'+fmtS(a.longest_loss_seconds)+'</td><td>'+chart(a)+'</td></tr>').join('')+'</table>';}
+function pollAlerts(){return latest('alerts',()=>readRows('/api/alerts'),renderAlerts,panelFailed('alerts','alerts'));}
 function renderSkills(d){const el=document.getElementById('skills');
 if(d.error){el.innerHTML='<span class="bad">'+esc(d.error)+'</span>';return;}
 const runs=s=>s.records.slice(0,5).map(r=>'<button type="button" class="rbtn" data-timeline="'+esc(r.item)+'">'+esc(r.item)+' run '+esc(r.run)+(r.outcome==='halted'?' (halted)':'')+'</button>').join(' ');
@@ -1101,6 +1116,8 @@ pollProviders();setInterval(pollProviders,10000);
 pollOutbox();setInterval(pollOutbox,5000);
 initUsage();
 initSkills();
+pollForecast();setInterval(pollForecast,30000);
+pollAlerts();setInterval(pollAlerts,30000);
 setInterval(tickTimes,5000);
 initBuildCheck();
 getJson('/api/health').then(h=>{if(h&&h.state)document.getElementById('state-root').textContent=h.state.mode+' state'+(h.state.root?': '+h.state.root:'');}).catch(()=>{});

@@ -417,6 +417,30 @@ impl TraceStore {
         spans
     }
 
+    /// [`Self::fleet_spans`], strict (issue #5240): a `_fleet` directory
+    /// or day file that exists and cannot be read is an error, so a
+    /// verdict is never drawn from a gap.
+    pub fn fleet_spans_strict(&self) -> io::Result<Vec<Span>> {
+        let entries = match fs::read_dir(self.home.join(TRACES).join(FLEET)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut files = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "jsonl") {
+                files.push(path);
+            }
+        }
+        files.sort();
+        let mut spans = Vec::new();
+        for file in files {
+            spans.extend(read_file_strict(&file)?.spans);
+        }
+        Ok(spans)
+    }
+
     /// Every fleet day the store holds, as the `yyyy-mm-dd` stem of its
     /// `traces/_fleet/` file, sorted. Odd entries are skipped, never
     /// fatal; readers use it to walk the item-less spans day by day
