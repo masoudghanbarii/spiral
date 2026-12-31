@@ -6,6 +6,8 @@ use gpui::{div, rgb, InteractiveText, StyledText, UnderlineStyle};
 use spiral_core::connectors::sheet::{Does, Field, Sheet, Words};
 
 use super::connectors::Act;
+use super::listed::hint;
+use super::Cursor;
 use crate::kit::press::Feel;
 use crate::kit::text_box;
 use crate::look::px;
@@ -24,10 +26,31 @@ fn action(does: Does) -> ShellAction {
     ShellAction::Connectors(Act::Sheet(does))
 }
 
+/// The sheet's stops for Tab: its fields, the reach link and its buttons.
+pub fn stops(sheet: &Sheet) -> Vec<Act> {
+    let fields = sheet.fields().into_iter().map(Act::Type);
+    let reach = (!sheet.words().link.is_empty()).then_some(Act::Sheet(Does::Reach));
+    let buttons = sheet.buttons().into_iter().map(|one| Act::Sheet(one.1));
+    fields.chain(reach).chain(buttons).collect()
+}
+
+fn tip(does: Does) -> &'static str {
+    match does {
+        Does::Close => "Close the sheet (esc)",
+        Does::Authorize => "Sign in, or allow it",
+        Does::MakeKey => "Open the page where a key is made",
+        Does::UseToken => "Write a key in place of signing in (Tab)",
+        Does::SaveToken => "Check the key and keep it (Enter)",
+        Does::Disconnect => "Take the key and the grant away",
+        Does::Reach => "Choose which projects may use it",
+    }
+}
+
 /// A click outside closes it.
 pub(super) fn connect_sheet(
     sheet: &Sheet,
     written: &[SearchText; 3],
+    cursor: &Cursor,
     on: &OnAction,
 ) -> impl IntoElement {
     let close = on.clone();
@@ -70,21 +93,24 @@ pub(super) fn connect_sheet(
     });
     let fields = sheet.fields().into_iter().map(|field: Field| {
         let at = field.at();
-        let tip = match field {
+        let words = match field {
             Field::Key => "Write or paste it; Enter connects",
             _ => "Tab goes to the next field",
         };
-        super::listed::hint(
+        hint(
             ("connect-sheet-tip", at),
-            tip,
-            acts(
-                ("connect-sheet-field", at),
-                on,
+            words,
+            cursor.ring(
                 ShellAction::Connectors(Act::Type(field)),
-                Feel::Field,
-                text_box("".into()).child(
-                    line(LABEL_SIZE, 16.0, TEXT)
-                        .child(written[at].element(sheet.asks(field), true)),
+                acts(
+                    ("connect-sheet-field", at),
+                    on,
+                    ShellAction::Connectors(Act::Type(field)),
+                    Feel::Field,
+                    text_box("".into()).child(
+                        line(LABEL_SIZE, 16.0, TEXT)
+                            .child(written[at].element(sheet.asks(field), true)),
+                    ),
                 ),
             ),
         )
@@ -120,7 +146,14 @@ pub(super) fn connect_sheet(
             ),
         };
         let button = button.child(label);
-        acts(("connect-sheet", at), on, action(does), feel, button)
+        hint(
+            ("connect-sheet-button", at),
+            tip(does),
+            cursor.ring(
+                action(does),
+                acts(("connect-sheet", at), on, action(does), feel, button),
+            ),
+        )
     });
     gpui::deferred(
         div()
@@ -159,7 +192,21 @@ pub(super) fn connect_sheet(
                             .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
                             .child(sheet.title()),
                     )
-                    .child(line(LABEL_SIZE, 18.0, TEXT_SOFT).child(paragraph(sheet.words(), on)))
+                    .child(match sheet.words().link.is_empty() {
+                        true => line(LABEL_SIZE, 18.0, TEXT_SOFT)
+                            .child(paragraph(sheet.words(), on))
+                            .into_any_element(),
+                        false => hint(
+                            ("connect-sheet-reach-tip", 0),
+                            tip(Does::Reach),
+                            cursor.ring(
+                                action(Does::Reach),
+                                line(LABEL_SIZE, 18.0, TEXT_SOFT)
+                                    .child(paragraph(sheet.words(), on)),
+                            ),
+                        )
+                        .into_any_element(),
+                    })
                     .children(scopes)
                     .children(fields)
                     .child(

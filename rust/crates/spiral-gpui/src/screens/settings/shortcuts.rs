@@ -201,32 +201,40 @@ fn toolbar(view: &View, on: &OnAction) -> impl IntoElement {
         .mt(px(14.0))
         .mb(px(10.0))
         .child(
-            div().flex_1().min_w(px(0.0)).child(acts(
-                "shortcuts-search",
-                on,
-                ShellAction::Shortcuts(Act::Search),
-                Feel::Field,
-                field(BORDER)
-                    .px(px(10.0))
-                    .bg(rgb(SURFACE2))
-                    .text_color(rgb(TEXT))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(
-                        view.search
-                            .element("⌕ Search by action or keys (ex. “shift up”)", true),
-                    ),
+            div().flex_1().min_w(px(0.0)).child(super::listed::hint(
+                ("shortcuts-search-tip", 0),
+                "Find a shortcut by action or keys (⌘F)",
+                acts(
+                    "shortcuts-search",
+                    on,
+                    ShellAction::Shortcuts(Act::Search),
+                    Feel::Field,
+                    field(BORDER)
+                        .px(px(10.0))
+                        .bg(rgb(SURFACE2))
+                        .text_color(rgb(TEXT))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(
+                            view.search
+                                .element("⌕ Search by action or keys (ex. “shift up”)", true),
+                        ),
+                ),
             )),
         )
-        .child(acts(
-            "shortcuts-reset",
-            on,
-            ShellAction::Shortcuts(Act::ResetAll),
-            Feel::Fitted(RADIUS_MD),
-            field(if chosen { GOLD400 } else { BORDER_STRONG })
-                .px(px(12.0))
-                .text_color(rgb(TEXT_SOFT))
-                .child("Reset defaults"),
+        .child(super::listed::hint(
+            ("shortcuts-reset-tip", 0),
+            "Put every shortcut back (Tab to it, then Enter)",
+            acts(
+                "shortcuts-reset",
+                on,
+                ShellAction::Shortcuts(Act::ResetAll),
+                Feel::Fitted(RADIUS_MD),
+                field(if chosen { GOLD400 } else { BORDER_STRONG })
+                    .px(px(12.0))
+                    .text_color(rgb(TEXT_SOFT))
+                    .child("Reset defaults"),
+            ),
         ))
 }
 
