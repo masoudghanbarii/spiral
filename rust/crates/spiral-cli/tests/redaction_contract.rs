@@ -94,7 +94,9 @@ fn fixture_home(tag: &str) -> String {
     let written = std::fs::create_dir_all(&dir).is_ok()
         && std::fs::write(
             dir.join("2026-12-18T10:00:00Z-run7-widget-fix-i304.log"),
-            format!("stepping up\nauth refused for {SECRET}\ndone\n"),
+            format!(
+                "# run 7 repo octo/widget issue #304\nstepping up\nauth refused for {SECRET}\ndone\n"
+            ),
         )
         .is_ok();
     assert!(written, "the fixture run log writes");

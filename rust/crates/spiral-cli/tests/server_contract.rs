@@ -630,6 +630,9 @@ fn seed_failed_item(home: &str, issue: u64, log_name: &str) {
     // only ever sits in the anchored tail, never in a prefix read, and
     // the head-only marker only ever sits outside it.
     let mut body = String::new();
+    body.push_str(&format!(
+        "# run 11 repo masoudghanbarii/spiral issue #{issue}\n"
+    ));
     body.push_str("HEAD-MARKER build starting\n");
     for n in 0..13_000usize {
         body.push_str(&format!("numbered filler line {n} of the large run log\n"));
@@ -847,7 +850,7 @@ fn test_failure_log_page_back_serves_the_window_before() {
         .join("logs")
         .join("runs")
         .join(log_name);
-    let mut body = String::new();
+    let mut body = String::from("# run 11 repo masoudghanbarii/spiral issue #193\n");
     for n in 0..26_000usize {
         body.push_str(&format!("numbered filler line {n} of the large run log\n"));
     }

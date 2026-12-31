@@ -548,6 +548,8 @@ impl Desk<'_> {
         let said = self.agent(May::Write, &tree.dir, &prompt)?;
         let spent = |trouble| with_tokens(trouble, said.tokens);
         let title = work::title(&self.work.about.prompt);
+        tree.on_branch()
+            .map_err(|why| spent(Trouble::for_good(why)))?;
         let kept = tree.keep(&title).and_then(|()| tree.onward(&title));
         kept.map_err(|why| spent(Trouble::failed(why)))?;
         let commit = tree.head().map_err(Trouble::failed)?;
@@ -557,7 +559,8 @@ impl Desk<'_> {
         }
         let mut out = self.of(&tree, &said)?;
         if self.work.step.text("output") == Some("draft-pr") || self.value("pr").is_some() {
-            self.publish(&tree, &said.text, &mut out).map_err(spent)?;
+            self.publish(&tree, &commit, &said.text, &mut out)
+                .map_err(spent)?;
         }
         Ok(out)
     }
@@ -566,11 +569,12 @@ impl Desk<'_> {
     pub(super) fn publish(
         &self,
         tree: &Tree,
+        commit: &str,
         text: &str,
         out: &mut Outcome,
     ) -> Result<(), Trouble> {
         let code = Code::of(self)?;
-        code.push(tree)?;
+        code.push(tree, commit)?;
         let about = self.work.about;
         let mut body = text.trim().to_string();
         if let Some((_, number)) = self.issue() {
@@ -688,9 +692,12 @@ impl Desk<'_> {
         let said = self.agent(May::Write, &at.dir, &prompt)?;
         let spent = |trouble| with_tokens(trouble, said.tokens);
         let title = format!("docs: {}", work::title(&self.work.about.prompt));
+        at.on_branch()
+            .map_err(|why| spent(Trouble::for_good(why)))?;
         let kept = at.keep(&title).and_then(|()| at.onward(&title));
         kept.map_err(|why| spent(Trouble::failed(why)))?;
-        let changed = at.head().map_err(Trouble::failed)? != before;
+        let head = at.head().map_err(Trouble::failed)?;
+        let changed = head != before;
         let mut out = self.of(&at, &said)?;
         if merged.is_some() {
             // What goes on in the line is still the merged change.
@@ -701,7 +708,8 @@ impl Desk<'_> {
             out.values.insert("docs-branch".into(), at.branch.clone());
         } else if changed && (merged.is_some() || self.value("pr").is_some()) {
             let mut sent = Outcome::default();
-            self.publish(&at, &said.text, &mut sent).map_err(spent)?;
+            self.publish(&at, &head, &said.text, &mut sent)
+                .map_err(spent)?;
             let name = if merged.is_some() { "docs-pr" } else { "pr" };
             let of = |key: &str| sent.values.get(key).cloned().unwrap_or_default();
             out.values.insert(name.into(), of("pr"));
@@ -724,9 +732,13 @@ impl Desk<'_> {
         let tree = self.tree()?;
         let mut out = self.outcome(&self.work.about.code);
         let words = self.value("summary").unwrap_or_default();
-        self.publish(&tree, &words, &mut out)?;
-        out.values
-            .insert("commit".into(), tree.head().map_err(Trouble::failed)?);
+        // The code an earlier step recorded, not whatever lies there now.
+        let commit = match self.value("commit") {
+            Some(commit) => commit,
+            None => tree.head().map_err(Trouble::failed)?,
+        };
+        self.publish(&tree, &commit, &words, &mut out)?;
+        out.values.insert("commit".into(), commit);
         Ok(out)
     }
 

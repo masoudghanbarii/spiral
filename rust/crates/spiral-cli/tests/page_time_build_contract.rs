@@ -104,7 +104,7 @@ const els={};const el=id=>els[id]=els[id]||{style:{},value:'',textContent:'',on:
 addEventListener(k,f){this.on[k]=f;},getAttribute(){return 'client/aaa';}};
 const document={getElementById:el,querySelector:()=>el('meta')};
 const window={addEventListener(){}};let reloads=0;const location={reload(){reloads++;}};
-const setInterval=()=>0;const waiting=[];let timelineItem=null;
+const every=()=>0;const waiting=[];let timelineItem=null;
 const fetch=()=>new Promise((res,rej)=>waiting.push({res,rej}));
 const reply=v=>({ok:true,json:async()=>({version:v})});
 const login={ok:true,json:async()=>{throw new SyntaxError('<html>');}};

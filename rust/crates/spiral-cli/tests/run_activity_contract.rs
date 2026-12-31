@@ -59,7 +59,7 @@ fn fixture(tag: &str) -> (PathBuf, TraceStore) {
     let written = std::fs::create_dir_all(home.join("runs")).is_ok()
         && std::fs::write(
             home.join("runs/20261230T100000Z-run3-widget-i5310.log"),
-            "# run 3\n{\"type\":\"step_start\",\"sessionID\":\"ses_1\"}\n",
+            "# run 3 repo octo/widget issue #5310\n{\"type\":\"step_start\",\"sessionID\":\"ses_1\"}\n",
         )
         .is_ok()
         && std::fs::write(home.join("local.toml"), local).is_ok()
@@ -220,7 +220,7 @@ fn a_resumed_session_counts_each_runs_calls_apart() {
     let written = std::fs::write(home.join("messages.json"), messages.to_string()).is_ok()
         && std::fs::write(
             home.join("runs/20261230T110000Z-run4-widget-i5310.log"),
-            "# run 4\n{\"type\":\"step_start\",\"sessionID\":\"ses_1\"}\n",
+            "# run 4 repo octo/widget issue #5310\n{\"type\":\"step_start\",\"sessionID\":\"ses_1\"}\n",
         )
         .is_ok();
     assert!(written, "the resumed run writes");
@@ -275,4 +275,75 @@ fn the_route_is_scoped_to_its_item() {
     let permission = route_permission("GET", PATH, "");
     let scoped = permission.map(|p| (p.action, p.resource, p.item));
     assert_eq!(scoped, Some(("read", "runs", Some(ITEM.to_string()))));
+}
+
+/// Two repos share the repo name, the run and the issue number (issue
+/// #5329): no route serves the other owner's log, even when it is newer
+/// or the only one there.
+#[test]
+fn no_route_serves_another_repos_run_log() {
+    let (home, store) = fixture("5329");
+    let logs = "/api/runs/octo%2Fwidget%235310/logs";
+    let name = "20261230T100000Z-run3-widget-i5310.log";
+    let theirs = "20261230T110000Z-run3-widget-i5310.log";
+    let header = |owner: &str| format!("# run 3 repo {owner}/widget issue #5310 event e\n");
+    let mirror = home.join("logs/runs");
+    let mine = "{\"type\":\"step_start\",\"sessionID\":\"ses_1\",\"text\":\"mine\"}\n";
+    let written = std::fs::create_dir_all(&mirror).is_ok()
+        && std::fs::write(mirror.join(name), header("octo") + mine).is_ok()
+        && std::fs::write(mirror.join(theirs), header("other") + "THEIRS\n").is_ok()
+        && std::fs::write(home.join("runs").join(theirs), header("other")).is_ok();
+    assert!(written, "the logs write");
+    let port = start_server(&home.to_string_lossy());
+
+    let (status, body, _) = get(port, logs);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("mine") && !body.contains("THEIRS"), "{body}");
+
+    let (status, body, _) = get(port, PATH);
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"live\""), "its own session is read: {body}");
+
+    assert!(std::fs::remove_file(mirror.join(name)).is_ok());
+    let (status, body, _) = get(port, logs);
+    assert_eq!(status, 404, "{body}");
+    assert!(
+        body.contains("no_log") && !body.contains("THEIRS"),
+        "{body}"
+    );
+
+    // A failed run whose recorded log name is another repo's file.
+    let item = spiral_core::span::ItemRef::parse(ITEM).ok();
+    for (kind, ts, attrs) in [
+        (
+            "run_started",
+            "2026-12-30T12:00:00Z",
+            serde_json::json!({"log": theirs}),
+        ),
+        (
+            "action_failed",
+            "2026-12-30T12:01:00Z",
+            serde_json::json!({"status": "failed"}),
+        ),
+    ] {
+        let span = spiral_core::span::Span::new(
+            spiral_core::span::span_id("spiral", &format!("{kind}:{ts}")),
+            ts.to_string(),
+            item.clone(),
+            Some(4),
+            spiral_core::span::Stage::Run,
+            kind.to_string(),
+            "spiral".to_string(),
+            "1e2f3a4b5c6d".to_string(),
+            attrs.as_object().cloned().unwrap_or_default(),
+        );
+        assert!(store.append(&span).is_ok(), "the span appends");
+    }
+    let (status, body, _) = get(port, "/api/items/octo%2Fwidget%235310/failure-log");
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.contains("\"missing\"") && !body.contains("THEIRS"),
+        "{body}"
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }

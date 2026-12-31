@@ -27,7 +27,10 @@ use spiral_core::ci as optimizer;
 use spiral_core::ci_feedback;
 use spiral_core::ci_poll::{self, CheckReport, CheckStatus};
 use spiral_core::factory::{Factory, Mode};
+use spiral_core::redact::redact;
+use spiral_core::review_feedback;
 use spiral_core::span::ItemRef;
+use spiral_core::untrusted::display_safe;
 use spiral_exec::github::{GhCli, GitHub};
 use spiral_store::factory_files::load_factory;
 use spiral_store::trace::{spiral_home, AppendStatus, TraceStore};
@@ -38,7 +41,7 @@ use crate::ingest::UNVERSIONED;
 use crate::run;
 
 /// The usage block for the three `spiral ci` subcommands.
-pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233), the CI-wait step the daemon calls\nevery interval after opening the pull request: one bounded gh read of\nthe PR's status rollup folded into the grace-rule verdict and one JSON\nline printed ({\"verdict\", \"grace_budget_s\", \"grace_elapsed_s\",\n\"expected\", \"missing\", \"running\", \"checks\", \"spans_recorded\"}). While\na prerequisite check is pending or in progress the grace clock is\nreset to zero (held), so an aggregator check whose prerequisite jobs\nare still running can never expire the window; the clock only burns\nonce everything registered is terminal, and an expiry marks the run\nfailed with the reason \"grace period expired while waiting for\ndependent check registration\". --expected names the aggregator or\ndependent checks the merge waits on (comma-separated, repeatable);\n--grace-s is the window (default 300), --elapsed-s the clock the\ncaller carries back in (default 0), --interval-s the interval this\ncall waited (default 30). Exits 0 when every check is ready to merge,\n1 when the run is marked failed (a concluded check failure, or the\ngrace expiry), 3 while the caller should keep polling (held, waiting,\nin_grace), 2 on a usage error or a failed gh read\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n           [--max-rounds <n>] [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212), the step the daemon and the\noperator call when a pull request's checks go red: the item's newest\nfailing ci_completed fact is evaluated against the feedback rounds\nalready spent on its pull request, and one JSON line is printed -\n{\"decision\", \"item\", \"pr\", \"sha\", \"conclusion\", \"round\",\n\"retries_used\", \"max_rounds\", \"tail_lines\", \"retry_in_flight\",\n\"logs\", \"spans_recorded\"} - exit 0 for every decision (the caller\nreads the decision), 2 on a usage error, 1 on a failed store read or\nappend. decisions: \"no_failure\" (the store holds no failing CI fact\nfor the item), \"in_flight\" (a round for this SHA is already queued\nand unanswered - the per-PR lock, never a second round on top),\n\"retried\" (queue a revise round; the plan names the round and the\nbounded log tails), \"exhausted\" (the PR spent its rounds; record the\nexhausted line once, escalate to a human). --check evaluates without\ntouching the store; --record appends the ci_feedback_retried span (or,\nonce, the ci_feedback_exhausted one) - the span-id dedup serializes\nconcurrent requeues per PR (ADR-0001 D4). --log-file names a failing\nlog to cut the tail from (the last tail-lines lines, then a hard\ncharacter ceiling, the most recent lines kept); without it the plan\ncarries no tails. The round limit and tail length come from the\nfactory's [ci_feedback] table; --max-rounds and --tail-lines override\n\nusage: spiral ci repair --repo <owner/name> --branch <name> --head <sha>\n           [--default-branch <name>] [--max-open <n>] [--open-window-s <s>]\n           [--name <check-name>] [--log-file <path>] [--check] [--record]\n           [--root <dir>] [--store <dir>]\n\nthe main-branch CI-failure repair intake (issue #202), the step the\ndaemon calls when the default branch's checks go red - there is no\npull request for the [ci_feedback] loop to follow, so the intake\nrecords the failure as a repair. The store's open intake spans for\nthe repository decide one JSON line ({\"decision\", \"repo\", \"branch\",\n\"head\", \"open_repairs\", \"failed\", \"spans_recorded\"}) - exit 0 for\nevery decision (the caller reads the decision), 2 on a usage error,\n1 on a failed store read or append. decisions: \"nothing_failed\" (no\nfailure named), \"wrong_branch\" (the failure rode a non-default branch\n- the PR path governs those), \"already_tracked\" (the same failing\norigin - one repair per (branch, head), two concurrent intakes dedup\nto one append), \"repo_limit\" (the repository is at its live\nopen-repair ceiling; the failed head is recorded once as its own\naudit line), \"created\" (a new intake span). Only live intakes count:\none older than --open-window-s (default one week) ages out, so old\nrepairs never fill the cap forever; --max-open (default 2) and the\nbranch gate override the defaults. --check evaluates without\nappending; --record appends the repair_intake_created span (or, once\nper head, the repair_intake_capped one) - the span-id dedup\nserializes concurrent intakes per origin (ADR-0001 D4). --log-file\nnames a failing log to cut the bounded tail from; --name labels the\nfailing check\n";
+pub const USAGE: &str = "usage: spiral ci plan --paths <p1,p2,...> [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nclassify a pull request's changed file paths with the committed [ci]\nrules and print one JSON line: {\"classification\", \"full_ci\",\n\"selected\", \"skipped\", \"post_merge_manifest_validation\",\n\"allowlist_hits\", \"mode\", \"spans_recorded\"}; with --item and --record\nthe ci_classified and ci_jobs_selected spans are appended to the trace\nstore (only under [modes] optimize != off)\n\nusage: spiral ci manifest [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nvalidate the tree's declared check identifiers (rust/Cargo.toml\nworkspace members and the factory definition's frozen paths) against\nthe files that exist; prints one JSON line: {\"ok\", \"declared\",\n\"unresolved\", \"mode\"} with exit 0/1, and with --item and --record\nappends the ci_postmerge_verified or ci_postmerge_failed span (only\nunder [modes] optimize != off)\n\nusage: spiral ci poll --repo <owner/repo> --pr <n> [--expected <name,...>]\n           [--grace-s <s>] [--elapsed-s <s>] [--interval-s <s>]\n           [--item owner/repo#issue] [--record] [--root <dir>] [--store <dir>] [--run <n>]\n\nthe CI check poll (issue #233), the CI-wait step the daemon calls\nevery interval after opening the pull request: one bounded gh read of\nthe PR's status rollup folded into the grace-rule verdict and one JSON\nline printed ({\"verdict\", \"grace_budget_s\", \"grace_elapsed_s\",\n\"expected\", \"missing\", \"running\", \"checks\", \"spans_recorded\"}). While\na prerequisite check is pending or in progress the grace clock is\nreset to zero (held), so an aggregator check whose prerequisite jobs\nare still running can never expire the window; the clock only burns\nonce everything registered is terminal, and an expiry marks the run\nfailed with the reason \"grace period expired while waiting for\ndependent check registration\". --expected names the aggregator or\ndependent checks the merge waits on (comma-separated, repeatable);\n--grace-s is the window (default 300), --elapsed-s the clock the\ncaller carries back in (default 0), --interval-s the interval this\ncall waited (default 30). Exits 0 when every check is ready to merge,\n1 when the run is marked failed (a concluded check failure, or the\ngrace expiry), 3 while the caller should keep polling (held, waiting,\nin_grace), 2 on a usage error or a failed gh read\n\nusage: spiral ci feedback --item owner/repo#issue [--check] [--log-file <path>]\n           [--record] [--root <dir>] [--store <dir>] [--run <n>]\n           [--max-rounds <n>] [--tail-lines <n>]\n\nthe CI failure feedback loop (issue #212), the step the daemon and the\noperator call when a pull request's checks go red: the item's newest\nfailing ci_completed fact is evaluated against the feedback rounds\nalready spent on its pull request, and one JSON line is printed -\n{\"decision\", \"item\", \"pr\", \"sha\", \"conclusion\", \"round\",\n\"retries_used\", \"max_rounds\", \"tail_lines\", \"retry_in_flight\",\n\"logs\", \"spans_recorded\"} - exit 0 for every decision (the caller\nreads the decision), 2 on a usage error, 1 on a failed store read or\nappend. decisions: \"no_failure\" (the store holds no failing CI fact\nfor the item), \"in_flight\" (a round for this SHA is already queued\nand unanswered - the per-PR lock, never a second round on top),\n\"retried\" (queue a revise round; the plan names the round and the\nbounded log tails), \"exhausted\" (the PR spent its rounds; record the\nexhausted line once, escalate to a human). --check evaluates without\ntouching the store; --record appends the ci_feedback_retried span (or,\nonce, the ci_feedback_exhausted one) - the span-id dedup serializes\nconcurrent requeues per PR (ADR-0001 D4). --log-file names a failing\nlog to cut the tail from (the last tail-lines lines, then a hard\ncharacter ceiling, the most recent lines kept); without it the plan\ncarries no tails. The round limit and tail length come from the\nfactory's [ci_feedback] table; --max-rounds and --tail-lines override\n\nusage: spiral ci repair --repo <owner/name> --branch <name> --head <sha>\n           [--default-branch <name>] [--max-open <n>] [--open-window-s <s>]\n           [--name <check-name>] [--log-file <path>] [--check] [--record]\n           [--root <dir>] [--store <dir>]\n\nthe main-branch CI-failure repair intake (issue #202), the step the\ndaemon calls when the default branch's checks go red - there is no\npull request for the [ci_feedback] loop to follow, so the intake\nrecords the failure as a repair. The store's open intake spans for\nthe repository decide one JSON line ({\"decision\", \"repo\", \"branch\",\n\"head\", \"open_repairs\", \"failed\", \"spans_recorded\"}) - exit 0 for\nevery decision (the caller reads the decision), 2 on a usage error,\n1 on a failed store read or append. decisions: \"nothing_failed\" (no\nfailure named), \"wrong_branch\" (the failure rode a non-default branch\n- the PR path governs those), \"already_tracked\" (the same failing\norigin - one repair per (branch, head), two concurrent intakes dedup\nto one append), \"repo_limit\" (the repository is at its live\nopen-repair ceiling; the failed head is recorded once as its own\naudit line), \"created\" (a new intake span). Only live intakes count:\none older than --open-window-s (default one week) ages out, so old\nrepairs never fill the cap forever; --max-open (default 2) and the\nbranch gate override the defaults. --check evaluates without\nappending; --record appends the repair_intake_created span (or, once\nper head, the repair_intake_capped one) - the span-id dedup\nserializes concurrent intakes per origin (ADR-0001 D4). --log-file\nnames a failing log to cut the bounded tail from; --name labels the\nfailing check\n\nusage: spiral ci review --item owner/repo#issue --pr <n> [--input <file>]\n           [--record] [--gate <file>] [--root <dir>] [--store <dir>]\n\nthe review feedback intake (issue #4973): the pull request's review\nbodies and inline threads become one finding set, and a finding is fix\nwork only when a person on the gate's list mentions the handle on the\npull request or its thread. A push spends earlier mentions. The gate is <spiral home>/review-feedback.toml\n(enabled, mention, authorizers); absent is off. One JSON line is printed:\n{\"decision\", \"findings\", \"awaiting\", \"files\", \"fix_version\", ...}, exit 0\nfor every decision (disabled, no_findings, awaiting_authorization,\nalready_dispatched, authorized), 1 when the gate, the store or GitHub\ncannot be read. --record appends the decision's spans. --input reads\n{\"reviews\", \"inline\", \"conversation\", \"head_at\"} from a file instead of GitHub\n";
 
 /// The `spiral ci` entry point; `args` is everything after `ci`.
 pub fn run(args: &[String]) -> i32 {
@@ -47,6 +50,7 @@ pub fn run(args: &[String]) -> i32 {
         Some("manifest") => manifest(&args[1..]),
         Some("poll") => poll(&args[1..]),
         Some("feedback") => feedback(&args[1..]),
+        Some("review") => review(&args[1..]),
         Some("repair") => repair(&args[1..]),
         _ => {
             eprintln!(
@@ -887,6 +891,145 @@ fn feedback(input: &[String]) -> i32 {
         })
     );
     0
+}
+
+/// The review gate file in the Spiral home.
+const REVIEW_GATE_FILE: &str = "review-feedback.toml";
+
+/// The most review text one finding carries into a fix round.
+const REVIEW_TEXT_CHARS: usize = 4000;
+
+/// An absent gate is off; one that cannot be read or parsed is an error,
+/// never a default.
+fn review_gate(path: &Path) -> Result<review_feedback::Gate, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("could not parse {path:?}: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(format!("could not read {path:?}: {e}")),
+    }
+}
+
+/// `spiral ci review` (issue #4973): the mention-gated intake of one pull
+/// request's review feedback.
+fn review(input: &[String]) -> i32 {
+    let (mut item, mut pr, mut file, mut gate_file, mut store, mut record) =
+        (None, None, None, None, None, false);
+    let mut root = PathBuf::from(".");
+    let mut i = 0;
+    while i < input.len() {
+        let flag = input[i].as_str();
+        if flag == "--record" {
+            record = true;
+            i += 1;
+            continue;
+        }
+        if !matches!(
+            flag,
+            "--item" | "--pr" | "--input" | "--gate" | "--root" | "--store"
+        ) {
+            eprintln!("spiral ci: unrecognized flag {flag}");
+            return 2;
+        }
+        let Some(value) = next_value(input, &mut i, flag) else {
+            return 2;
+        };
+        match flag {
+            "--item" => item = ItemRef::parse(&value).ok(),
+            "--pr" => pr = value.parse::<u64>().ok().filter(|pr| *pr > 0),
+            "--input" => file = Some(PathBuf::from(value)),
+            "--gate" => gate_file = Some(PathBuf::from(value)),
+            "--root" => root = PathBuf::from(value),
+            _ => store = Some(PathBuf::from(value)),
+        }
+        i += 1;
+    }
+    let (Some(item), Some(pr)) = (item, pr) else {
+        eprintln!("spiral ci: --item owner/repo#issue and --pr <n> are required");
+        return 2;
+    };
+    let gate_file = gate_file.unwrap_or_else(|| spiral_home().join(REVIEW_GATE_FILE));
+    match review_pass(&item, pr, file.as_deref(), &gate_file, &root, store, record) {
+        Ok(line) => {
+            println!("{line}");
+            0
+        }
+        Err(why) => {
+            eprintln!("spiral ci: {why}");
+            1
+        }
+    }
+}
+
+fn review_pass(
+    item: &ItemRef,
+    pr: u64,
+    file: Option<&Path>,
+    gate_file: &Path,
+    root: &Path,
+    store: Option<PathBuf>,
+    record: bool,
+) -> Result<serde_json::Value, String> {
+    let gate = review_gate(gate_file)?;
+    let store = store_of(store)?;
+    let trace = store
+        .read_item_strict(item)
+        .map_err(|e| format!("could not read {item}: {e}"))?;
+    // A disabled gate reads nothing: it only supersedes what was recorded.
+    let value = match file {
+        _ if !gate.enabled => {
+            serde_json::json!({"reviews": [], "inline": [], "conversation": [], "head_at": ""})
+        }
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
+            .map_err(|e| format!("could not read {path:?}: {e}"))?,
+        None => GhCli::new()
+            .review_feedback(&format!("{}/{}", item.owner, item.repo), pr)
+            .map_err(|e| format!("could not read the review feedback: {e}"))?,
+    };
+    let feedback = review_feedback::Feedback::parse(&value)?;
+    let plan = review_feedback::evaluate(
+        item,
+        pr,
+        &trace.spans,
+        &feedback,
+        &gate,
+        &version_stamped(root),
+        &run::now_utc(),
+    );
+    let mut recorded = 0;
+    if record {
+        for span in &plan.spans {
+            match store.append(span) {
+                Ok(status) => recorded += u64::from(status == AppendStatus::Appended),
+                Err(e) => return Err(format!("could not append the review span: {e}")),
+            }
+        }
+    }
+    // Only authorized text leaves here, cleaned, and named for what it is.
+    let findings: Vec<serde_json::Value> = plan
+        .round
+        .iter()
+        .map(|finding| {
+            let text: String = redact(&display_safe(&finding.body))
+                .chars()
+                .take(REVIEW_TEXT_CHARS)
+                .collect();
+            let mut row = serde_json::json!(finding);
+            row["untrusted_text"] = text.into();
+            row
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "decision": plan.decision.as_str(),
+        "item": item.to_string(),
+        "pr": pr,
+        "findings": findings,
+        "awaiting": plan.awaiting,
+        "files": plan.files,
+        "fix_version": plan.fix_version,
+        "spans_recorded": recorded,
+    }))
 }
 
 /// One parsed repair-intake flag set (issue #202): the failure's origin
