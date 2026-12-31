@@ -479,12 +479,12 @@ fn continue_releases_the_queue_without_a_native_session() {
 /// Issue #4983: a continuation that cannot read what it continues says so,
 /// on the trail, in the activity list and to the agent.
 #[test]
-fn a_continuation_without_its_transcript_warns_of_the_loss() {
+fn a_continuation_without_its_transcript_warns_of_the_loss(
+) -> Result<(), Box<dyn std::error::Error>> {
     let f = Fixture::new("lost");
     let (queue, config) = f.stop_first_run();
-    std::fs::remove_dir_all(f.root.join("home/runs")).expect("transcripts removed");
-    f.request(1, ControlAction::Continue)
-        .expect("continue accepted");
+    std::fs::remove_dir_all(f.root.join("home/runs"))?;
+    f.request(1, ControlAction::Continue)?;
     f.serve_until(&queue, &config, Duration::from_secs(60), &mut |f| {
         f.argv().len() >= 3
     });
@@ -501,15 +501,16 @@ fn a_continuation_without_its_transcript_warns_of_the_loss() {
         .collect();
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(shown[0].note.contains("could not be read"), "{shown:?}");
+    Ok(())
 }
 
 /// A run stopped before its agent ever ran had no transcript to lose.
 #[test]
-fn a_run_that_never_reached_its_agent_warns_of_nothing() {
+fn a_run_that_never_reached_its_agent_warns_of_nothing() -> Result<(), Box<dyn std::error::Error>> {
     let f = Fixture::new("no-turns");
     f.started(3, 7);
     f.answer(3, control::STOP_ACKNOWLEDGED_KIND, 7, "stopped");
-    f.request(3, ControlAction::Continue).expect("accepted");
+    f.request(3, ControlAction::Continue)?;
     let queue = JobQueue::new();
     f.serve_until(&queue, &f.config(), Duration::from_secs(60), &mut |f| {
         !f.argv().is_empty()
@@ -521,6 +522,7 @@ fn a_run_that_never_reached_its_agent_warns_of_nothing() {
         .spans
         .iter()
         .any(|span| span.kind == control::RECOVERY_LOSS_WARNING_KIND));
+    Ok(())
 }
 
 #[test]
