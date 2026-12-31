@@ -381,6 +381,7 @@ fn answered(run: u64) -> Scorecard {
         factory: String::new(),
         model: None,
         agent: None,
+        work_type: None,
         turn: None,
         fallbacks: 0,
         ci_runs: 0,

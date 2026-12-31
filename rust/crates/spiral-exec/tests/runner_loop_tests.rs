@@ -1079,6 +1079,13 @@ fn a_failed_finish_carries_the_agents_last_words() -> std::io::Result<()> {
         finish.and_then(|span| span.attrs.get("last_reply")),
         Some(&serde_json::json!("Gave up in [path]"))
     );
+    // Issue #5007: what the failure's notification will say.
+    assert_eq!(
+        finish.and_then(|span| span.attrs.get("notice")),
+        Some(&serde_json::json!({
+            "body": "Gave up in [path]", "origin": "assistant", "tool_output": false
+        }))
+    );
     Ok(())
 }
 
@@ -9332,4 +9339,43 @@ fn a_rejected_credential_blocks_the_item_instead_of_failing_it() -> std::io::Res
     assert!(spiral_core::retry::status(&store.read_item(&item()).spans).allowed);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// A refused label removal does not change the run, and is on record
+/// (issue #4905).
+#[test]
+fn a_refused_teardown_step_is_recorded_and_leaves_the_run_successful() {
+    let gh = FakeGitHub::new().with_remove_label_error();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let store = store("teardown-refused");
+    let cfg = config(&["alpha"]);
+    let mut now = clock(&[1000.0, 1005.0, 1000.0, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    let view = spiral_core::state::fold(&store.read_item(&item()).spans);
+    let steps: Vec<(u64, &str)> = view
+        .background_failures
+        .iter()
+        .map(|failure| (failure.run, failure.step.as_str()))
+        .collect();
+    assert_eq!(steps, [(7, "in-flight label")]);
 }

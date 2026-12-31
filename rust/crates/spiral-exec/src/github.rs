@@ -1030,6 +1030,7 @@ pub struct FakeGitHub {
     /// walk's caught-throw fixture, letting a runner test observe that a
     /// step which panicked skips nothing. Off on every default fake.
     remove_label_panic: std::cell::Cell<bool>,
+    remove_label_error: std::cell::Cell<bool>,
     /// Every assignee call, in call order (issue #41).
     assignees: std::cell::RefCell<Vec<AssigneeCall>>,
     /// The comment bodies per `(repo, issue)` - what `comment()` posted
@@ -1154,6 +1155,12 @@ impl FakeGitHub {
     /// An empty fake that answers nothing but the defaults.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `remove_label` is refused.
+    pub fn with_remove_label_error(self) -> Self {
+        self.remove_label_error.set(true);
+        self
     }
 
     /// The teardown fixture (issue #3916): set, the fake's
@@ -1787,6 +1794,11 @@ impl GitHub for FakeGitHub {
     fn remove_label(&self, repo: &str, number: u64, label: &str) -> Result<(), GhError> {
         if self.remove_label_panic.get() {
             std::panic::panic_any("label removal failed");
+        }
+        if self.remove_label_error.get() {
+            return Err(GhError::Failed {
+                stderr: "label removal refused".into(),
+            });
         }
         self.fail(repo)?;
         self.labels.borrow_mut().push(LabelCall {

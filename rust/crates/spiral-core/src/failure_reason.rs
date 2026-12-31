@@ -116,7 +116,7 @@ pub fn excerpt(transcript: &str) -> Option<String> {
     })
 }
 
-fn clean(words: &str) -> Option<String> {
+pub(crate) fn clean(words: &str) -> Option<String> {
     let mut fenced = false;
     let lines: Vec<String> = crate::redact::redact(words)
         .lines()

@@ -16,6 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::notification_content::{recorded, Notice, Origin, NOTICE_ATTR};
 use crate::span::Span;
 use crate::state::{fold_traced, ItemState};
 
@@ -283,6 +284,12 @@ pub struct AttentionEvent {
     pub factory: String,
     /// The causing span's event source (`daemon`, `ci`, `human`, …).
     pub source: String,
+    /// Where `detail` comes from, when a run's [`Notice`] wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// The notice's tool marker, present with `origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_output: Option<bool>,
 }
 
 impl AttentionEvent {
@@ -296,6 +303,15 @@ impl AttentionEvent {
     #[must_use]
     pub fn body(&self) -> String {
         format!("{}: {}", self.item, self.detail)
+    }
+
+    /// Drop what the event quotes of a run, for a reader who may not read
+    /// the item's runs: the kind's plain words stay.
+    pub fn withhold_run_words(&mut self) {
+        if self.origin.take().is_some() {
+            self.tool_output = None;
+            self.detail = kind_words(&self.kind).to_string();
+        }
     }
 }
 
@@ -416,6 +432,7 @@ fn push_event(events: &mut Vec<AttentionEvent>, watch: &mut Watch, kind: &str, s
     let Some(item) = &span.item else {
         return;
     };
+    let (detail, notice) = span_detail(span, kind);
     events.push(AttentionEvent {
         v: SCHEMA_VERSION,
         kind: kind.to_string(),
@@ -423,33 +440,43 @@ fn push_event(events: &mut Vec<AttentionEvent>, watch: &mut Watch, kind: &str, s
         run: span.run,
         ts: span.ts.clone(),
         span_id: span.id.clone(),
-        detail: span_detail(span, kind),
+        detail,
         factory: span.factory.clone(),
         source: span.source.clone(),
+        origin: notice.as_ref().map(|notice| notice.origin),
+        tool_output: notice.map(|notice| notice.tool_output),
     });
 }
 
 /// The causing span's own words: the first of its note-like attrs
-/// (issue #186's park spelling), or the kind's plain fallback.
-fn span_detail(span: &Span, kind: &str) -> String {
+/// (issue #186's park spelling), a finished run's [`Notice`], or the kind's
+/// plain fallback.
+fn span_detail(span: &Span, kind: &str) -> (String, Option<Notice>) {
     // A question is the question record's words and nothing else.
     let names: &[&str] = if kind == NEEDS_INPUT {
         &["question"]
     } else {
         &["note", "detail", "reason", "message"]
     };
-    names
+    let note = names
         .iter()
         .find_map(|name| span.attrs.get(*name).and_then(serde_json::Value::as_str))
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map_or_else(
-            || kind_words(kind).to_string(),
-            |text| match kind {
-                NEEDS_INPUT => text.chars().take(QUESTION_LIMIT).collect(),
-                _ => text.to_string(),
-            },
-        )
+        .filter(|text| !text.is_empty());
+    if let Some(text) = note {
+        let text = match kind {
+            NEEDS_INPUT => text.chars().take(QUESTION_LIMIT).collect(),
+            _ => text.to_string(),
+        };
+        return (text, None);
+    }
+    let notice = (span.kind == "run_finished")
+        .then(|| recorded(span.attrs.get(NOTICE_ATTR)))
+        .flatten();
+    match notice {
+        Some(notice) => (notice.body.clone(), Some(notice)),
+        None => (kind_words(kind).to_string(), None),
+    }
 }
 
 /// The kind's plain words, the detail no span note offers.
