@@ -1097,6 +1097,7 @@ fn armed_policy(modes: &[&str]) -> Factory {
         enabled: true,
         require_pinned_commit: true,
         allowed_capability_modes: modes.iter().map(|mode| (*mode).into()).collect(),
+        ..Default::default()
     })
 }
 
@@ -1346,6 +1347,7 @@ fn the_standing_merge_waits_for_the_gated_review_round() {
         enabled: true,
         require_pinned_commit: true,
         allowed_capability_modes: vec!["verify".into()],
+        ..Default::default()
     };
     let (it, view) = verifying_pr(29, SHA, 5);
 

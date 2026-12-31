@@ -1146,6 +1146,20 @@ fn the_merge_policy_table_defaults_off_and_parses() {
 }
 
 #[test]
+fn the_merge_method_preference_round_trips_and_a_bare_fallback_is_refused() {
+    let factory = parse_factory(&merge_policy_factory_text(
+        "method = \"rebase\"\nfallback = [\"squash\"]",
+    ));
+    assert_eq!(parse_factory(&export(&factory)), factory);
+    let bare = parse_factory(&merge_policy_factory_text("fallback = [\"squash\"]"));
+    assert!(
+        validate(&bare, &committed_invariants()).is_err_and(|errors| errors
+            .iter()
+            .any(|error| error.contains("needs merge_policy.method")))
+    );
+}
+
+#[test]
 fn the_merge_policy_table_rejects_unknown_keys_and_missing_modes() {
     // deny_unknown_fields: a typo'd key is a definition error, the
     // factory's every-table rule (ADR-0001 D9).

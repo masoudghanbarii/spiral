@@ -40,6 +40,7 @@ use spiral_core::decide::{
     ACTION_SHADOW, CONTRADICTION, VERIFY_CONTEXT, VERIFY_STATUS_UNPUBLISHED,
 };
 use spiral_core::evidence;
+use spiral_core::merge_method::MergeDecision;
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::verify::{
     frozen_criteria, parse_criteria, parse_verdict, render_verifier_prompt, verdict_span, Overall,
@@ -314,12 +315,27 @@ fn perform(
             Ok(())
         }
         // The standing merge authorization's effect (issue #229): the
-        // squash merge of the pinned head. No span is appended here -
+        // merge of the pinned head. No merge fact is appended here -
         // the `action_done` bookkeeping is generic above, and the
         // `pr_merged` fact is the next ingest pass's read (the merge
         // gate allowed it; the fold, not the executor, owns the state).
-        Action::MergePR { repo, pr, sha, .. } => {
-            gh.merge_pr(repo, *pr, sha).map_err(EffectError::Gh)
+        // The resolved method and why are recorded on the item (issue
+        // #5027); a refusal lands in `action_failed` with its reason.
+        Action::MergePR {
+            item,
+            repo,
+            pr,
+            sha,
+            methods,
+        } => {
+            let decided = gh
+                .merge_pr(repo, *pr, sha, methods)
+                .map_err(EffectError::Gh)?;
+            append(
+                store,
+                merge_method_span(item, *pr, sha, &decided, now, factory_version),
+            );
+            Ok(())
         }
         Action::RunVerifier {
             item,
@@ -1064,6 +1080,33 @@ pub(crate) fn parked_span(
     )
 }
 
+/// The audit record of one merge's method (issue #5027).
+fn merge_method_span(
+    item: &ItemRef,
+    pr: u64,
+    sha: &str,
+    decided: &MergeDecision,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("pr".into(), json!(pr));
+    attrs.insert("sha".into(), json!(sha));
+    attrs.insert("method".into(), json!(decided.method.name()));
+    attrs.insert("reason".into(), json!(decided.reason));
+    Span::new(
+        span_id("spiral", &format!("merge_method:{item}:{pr}:{sha}")),
+        now.to_string(),
+        Some(item.clone()),
+        None,
+        Stage::Verify,
+        "merge_method_resolved",
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
 /// The store's word about one action key: which failures it has collected
 /// and whether a settled kind already closed it.
 struct KeyState {
@@ -1182,6 +1225,7 @@ fn action_span(
             repo,
             pr,
             sha,
+            ..
         } => {
             attrs.insert("item".into(), json!(item));
             attrs.insert("repo".into(), json!(repo));

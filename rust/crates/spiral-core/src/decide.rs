@@ -243,6 +243,9 @@ pub enum Action {
         /// the SHA the verifier reviewed, the only head the merge will
         /// accept.
         sha: String,
+        /// The configured merge methods, preferred first (issue #5027);
+        /// empty is the plain squash.
+        methods: Vec<crate::merge_method::MergeMethod>,
     },
     /// Publish the release of one target (issue #33, ADR-0001 D7):
     /// create the Git tag on GitHub with the shipped items listed in
@@ -851,6 +854,12 @@ fn standing_merge(
             repo: repo.to_string(),
             pr,
             sha: sha.to_string(),
+            methods: factory
+                .merge_policy
+                .method
+                .into_iter()
+                .chain(factory.merge_policy.fallback.iter().copied())
+                .collect(),
         }),
         crate::review::Verdict::Block(_) => None,
     }
