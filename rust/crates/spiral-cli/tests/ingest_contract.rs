@@ -115,11 +115,11 @@ fn a_missing_daemon_directory_is_a_zero_report_with_exit_zero() {
 /// Issue #6057: a damaged ledger is named once, by path and reason only,
 /// and gives no spans until it is mended.
 #[test]
-fn a_damaged_ledger_is_named_without_its_content() {
+fn a_damaged_ledger_is_named_without_its_content() -> std::io::Result<()> {
     let home = temp_dir("home-damaged");
     let daemon = make_daemon_dir();
     let ledger = daemon.join("state/ledger.json");
-    fs::write(&ledger, "{\"runs\": [SECRET-CONTENT").expect("damaged ledger");
+    fs::write(&ledger, "{\"runs\": [SECRET-CONTENT")?;
 
     let output = run_ingest(&home, daemon.to_str().unwrap());
     let (code, report) = report_of(&output);
@@ -138,4 +138,5 @@ fn a_damaged_ledger_is_named_without_its_content() {
 
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&daemon).ok();
+    Ok(())
 }

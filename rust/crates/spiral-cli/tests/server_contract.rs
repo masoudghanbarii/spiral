@@ -6705,10 +6705,10 @@ fn test_blocked_items_are_listed_with_their_reason() -> Result<(), Box<dyn std::
 
 /// Issue #6057: the view says which journal it could not use.
 #[test]
-fn test_a_damaged_ledger_shows_in_the_payload() {
+fn test_a_damaged_ledger_shows_in_the_payload() -> std::io::Result<()> {
     let base = tmp_path("damaged");
     let state = format!("{base}/issue-agent/state");
-    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&state)?;
     let ledger = format!("{state}/ledger.json");
 
     let mut options = make_options(None, None);
@@ -6718,7 +6718,7 @@ fn test_a_damaged_ledger_shows_in_the_payload() {
         (b"\"SECRET-CONTENT\"", "wrong_shape"),
         (b"\xff\xfe", "not_utf8"),
     ] {
-        std::fs::write(&ledger, text).unwrap();
+        std::fs::write(&ledger, text)?;
         let payload = server::collect_payload(&options);
         assert_eq!(
             payload["journal_errors"],
@@ -6729,9 +6729,10 @@ fn test_a_damaged_ledger_shows_in_the_payload() {
         assert!(!payload.to_string().contains("SECRET-CONTENT"));
     }
 
-    std::fs::write(&ledger, "{}").unwrap();
+    std::fs::write(&ledger, "{}")?;
     let payload = server::collect_payload(&options);
     assert!(payload.get("journal_errors").is_none());
     assert_eq!(payload["ledger_sources"][0]["used"], true);
     let _ = std::fs::remove_dir_all(&base);
+    Ok(())
 }
