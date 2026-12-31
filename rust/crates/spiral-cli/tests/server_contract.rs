@@ -630,6 +630,9 @@ fn seed_failed_item(home: &str, issue: u64, log_name: &str) {
     // only ever sits in the anchored tail, never in a prefix read, and
     // the head-only marker only ever sits outside it.
     let mut body = String::new();
+    body.push_str(&format!(
+        "# run 11 repo masoudghanbarii/spiral issue #{issue}\n"
+    ));
     body.push_str("HEAD-MARKER build starting\n");
     for n in 0..13_000usize {
         body.push_str(&format!("numbered filler line {n} of the large run log\n"));
@@ -847,7 +850,7 @@ fn test_failure_log_page_back_serves_the_window_before() {
         .join("logs")
         .join("runs")
         .join(log_name);
-    let mut body = String::new();
+    let mut body = String::from("# run 11 repo masoudghanbarii/spiral issue #193\n");
     for n in 0..26_000usize {
         body.push_str(&format!("numbered filler line {n} of the large run log\n"));
     }
@@ -6700,5 +6703,39 @@ fn test_blocked_items_are_listed_with_their_reason() -> Result<(), Box<dyn std::
     assert_eq!(rows[0]["last_ts"], "2026-12-16T09:10:00Z");
     assert_eq!(rows[0]["retry"]["allowed"], true);
     let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+/// Issue #6057: the view says which journal it could not use.
+#[test]
+fn test_a_damaged_ledger_shows_in_the_payload() -> std::io::Result<()> {
+    let base = tmp_path("damaged");
+    let state = format!("{base}/issue-agent/state");
+    std::fs::create_dir_all(&state)?;
+    let ledger = format!("{state}/ledger.json");
+
+    let mut options = make_options(None, None);
+    options.daemon_dir = format!("{base}/issue-agent");
+    for (text, reason) in [
+        (&b"{\"runs\": [SECRET-CONTENT"[..], "invalid_json"),
+        (b"\"SECRET-CONTENT\"", "wrong_shape"),
+        (b"\xff\xfe", "not_utf8"),
+    ] {
+        std::fs::write(&ledger, text)?;
+        let payload = server::collect_payload(&options);
+        assert_eq!(
+            payload["journal_errors"],
+            serde_json::json!([{"path": ledger, "reason": reason}])
+        );
+        assert_eq!(payload["ledger_sources"][0]["used"], false);
+        assert_eq!(payload["ledger_sources"][0]["unreadable"], reason);
+        assert!(!payload.to_string().contains("SECRET-CONTENT"));
+    }
+
+    std::fs::write(&ledger, "{}")?;
+    let payload = server::collect_payload(&options);
+    assert!(payload.get("journal_errors").is_none());
+    assert_eq!(payload["ledger_sources"][0]["used"], true);
+    let _ = std::fs::remove_dir_all(&base);
     Ok(())
 }

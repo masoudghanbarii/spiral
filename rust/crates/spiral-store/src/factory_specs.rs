@@ -171,10 +171,8 @@ fn write_0600_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         create_dir_0700(parent)?;
     }
-    let mut temp = path.as_os_str().to_os_string();
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    {
+    let temp = crate::staged::beside(path);
+    crate::staged::or_remove(&temp, || {
         let mut file = fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -182,9 +180,9 @@ fn write_0600_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .mode(0o600)
             .open(&temp)?;
         file.write_all(bytes)?;
-        file.sync_all().ok();
-    }
-    fs::rename(&temp, path)
+        file.sync_all()?;
+        fs::rename(&temp, path)
+    })
 }
 
 /// Whether the artifact is present (any installed spec created it).

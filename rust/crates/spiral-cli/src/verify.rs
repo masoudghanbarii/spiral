@@ -35,13 +35,30 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-fn parse_u64(flags: &[String], key: &str, default: u64) -> u64 {
-    if let Some(index) = flags.iter().position(|f| f == key) {
-        if let Some(next) = flags.get(index + 1) {
-            return next.parse().unwrap_or(default);
+/// The value of `key`, from its first use. Every use must bring one: a
+/// bare or misread flag must never widen or resize the sweep unsaid.
+fn value_of<'a>(flags: &'a [String], key: &str) -> Result<Option<&'a str>, String> {
+    let mut first = None;
+    for (index, _) in flags.iter().enumerate().filter(|(_, f)| *f == key) {
+        match flags.get(index + 1) {
+            Some(value) if !value.starts_with("--") => {
+                first.get_or_insert(value.as_str());
+            }
+            _ => return Err(format!("{key} needs a value (argument {})", index + 1)),
         }
     }
-    default
+    Ok(first)
+}
+
+/// The sweep's `--repo` and `--limit`.
+fn sweep_flags(flags: &[String]) -> Result<(Option<&str>, u64), String> {
+    let limit = match value_of(flags, "--limit")? {
+        Some(text) => text
+            .parse()
+            .map_err(|_| format!("--limit needs a number, not `{text}`"))?,
+        None => 20,
+    };
+    Ok((value_of(flags, "--repo")?, limit))
 }
 
 /// `spiral verify deliveries|quality …` - the subcommand dispatcher.
@@ -84,6 +101,13 @@ fn verify_deliveries_inner(
     flags: &[String],
     source: &mut dyn DeliverySource,
 ) -> Result<i32, String> {
+    let (repo_filter, limit) = match sweep_flags(flags) {
+        Ok(read) => read,
+        Err(why) => {
+            eprintln!("spiral: {why}");
+            return Ok(2);
+        }
+    };
     let (factory, factory_version) = match load_factory(std::path::Path::new(".")) {
         Ok((factory, _, version)) => (factory, version),
         Err(e) => return Err(format!("cannot load the factory definition: {e:?}")),
@@ -93,16 +117,11 @@ fn verify_deliveries_inner(
         return Ok(2);
     }
     let opening_enabled = matches!(factory.modes.delivery, Mode::On);
-    let limit = parse_u64(flags, "--limit", 20);
-    let repo_filter = flags
-        .iter()
-        .position(|f| f == "--repo")
-        .and_then(|i| flags.get(i + 1).cloned());
     let store =
         TraceStore::open(spiral_home()).map_err(|e| format!("cannot open the trace store: {e}"))?;
 
     let targets: Vec<&spiral_core::factory::Target> = match &repo_filter {
-        Some(repo) => factory.target.iter().filter(|t| t.repo == *repo).collect(),
+        Some(repo) => factory.target.iter().filter(|t| t.repo == **repo).collect(),
         None => factory.target.iter().collect(),
     };
     if targets.is_empty() {
@@ -419,4 +438,34 @@ fn head_sha() -> String {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_else(|| "unknown".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sweep_flags;
+
+    fn args(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_flag_without_its_value_is_refused_by_name() {
+        for (line, why) in [
+            ("--limit", "--limit needs a value (argument 1)"),
+            ("--repo", "--repo needs a value (argument 1)"),
+            ("--repo --limit 5", "--repo needs a value (argument 1)"),
+            ("--repo o/r --repo", "--repo needs a value (argument 3)"),
+            ("--limit 5 --limit", "--limit needs a value (argument 3)"),
+            ("--limit ten", "--limit needs a number, not `ten`"),
+        ] {
+            assert_eq!(sweep_flags(&args(line)), Err(why.to_string()), "{line}");
+        }
+    }
+
+    #[test]
+    fn whole_flags_read_as_before() {
+        assert_eq!(sweep_flags(&[]), Ok((None, 20)));
+        let line = args("--repo o/r --limit 5 --limit 9");
+        assert_eq!(sweep_flags(&line), Ok((Some("o/r"), 5)));
+    }
 }

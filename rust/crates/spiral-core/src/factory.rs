@@ -1730,6 +1730,10 @@ pub struct Factory {
     /// every event of every target, exactly the pre-routing intake.
     #[serde(default)]
     pub intake_routing: IntakeRouting,
+    /// The `[relay]` table (issue #5230): bounded slices with a handoff
+    /// between runs. Absent is off.
+    #[serde(default, skip_serializing_if = "crate::relay::RelayConfig::is_default")]
+    pub relay: crate::relay::RelayConfig,
     /// The `[builder]` table (issue #136): the builder stage's optional
     /// context override. Absent is the full default envelope.
     #[serde(default, skip_serializing_if = "Builder::is_absent")]

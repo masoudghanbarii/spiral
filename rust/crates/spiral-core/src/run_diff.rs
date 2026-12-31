@@ -2,6 +2,7 @@
 //! then one card per file.
 
 use crate::ci::glob_match;
+use crate::ci_poll::{ending, Ending};
 use crate::redact::redact;
 use crate::run_log::{clip, Card, Tone};
 
@@ -14,7 +15,23 @@ const MAX_FILES: usize = 200;
 pub enum CheckState {
     Passed,
     Failed,
+    /// Stopped before it could pass or fail. It holds a gate as a failure
+    /// does, and only the display tells them apart (issue #6039).
+    Cancelled,
     Running,
+}
+
+impl CheckState {
+    /// What a view shows for a provider's word. A gate asks
+    /// [`ending`], never this.
+    pub fn of(word: &str) -> CheckState {
+        match ending(word) {
+            Ending::Passed | Ending::Neutral => CheckState::Passed,
+            Ending::Running => CheckState::Running,
+            Ending::Failed if word.eq_ignore_ascii_case("cancelled") => CheckState::Cancelled,
+            Ending::Failed => CheckState::Failed,
+        }
+    }
 }
 
 /// The item's pull request, as GitHub reports it.
@@ -129,13 +146,19 @@ impl Change {
 
 fn pull_card(pull: &PullFacts) -> Card {
     let count = |state| pull.checks.iter().filter(|(_, s)| *s == state).count();
-    let (passed, failed, running) = (
+    let (passed, failed, cancelled, running) = (
         count(CheckState::Passed),
         count(CheckState::Failed),
+        count(CheckState::Cancelled),
         count(CheckState::Running),
     );
     let mut meta = vec![pull.state.clone()];
-    for (count, word) in [(failed, "failed"), (running, "running"), (passed, "passed")] {
+    for (count, word) in [
+        (failed, "failed"),
+        (cancelled, "cancelled"),
+        (running, "running"),
+        (passed, "passed"),
+    ] {
         if count > 0 {
             meta.push(format!("{count} {word}"));
         }
@@ -148,6 +171,7 @@ fn pull_card(pull: &PullFacts) -> Card {
         .iter()
         .map(|(name, state)| match state {
             CheckState::Failed => (Tone::Bad, format!("⚡ failed   {name}")),
+            CheckState::Cancelled => (Tone::Plain, format!("⊘ cancelled {name}")),
             CheckState::Running => (Tone::Plain, format!("● running  {name}")),
             CheckState::Passed => (Tone::Good, format!("✓ passed   {name}")),
         })
@@ -314,6 +338,21 @@ mod tests {
             last.map(|(_, line)| line.as_str()),
             Some("… 101 more lines not shown")
         );
+    }
+
+    #[test]
+    fn a_cancelled_check_is_counted_apart_and_still_holds_the_gate() {
+        assert_eq!(CheckState::of("CANCELLED"), CheckState::Cancelled);
+        assert_eq!(ending("CANCELLED"), Ending::Failed);
+        assert_eq!(CheckState::of("TIMED_OUT"), CheckState::Failed);
+        let card = pull_card(&PullFacts {
+            checks: vec![("test".into(), CheckState::Cancelled)],
+            ..PullFacts::default()
+        });
+        assert!(card.meta.ends_with("1 cancelled"), "{}", card.meta);
+        assert!(!card.meta.contains("failed"), "{}", card.meta);
+        assert_eq!(card.tone, Tone::Plain);
+        assert_eq!(card.lines, [(Tone::Plain, "⊘ cancelled test".to_string())]);
     }
 
     #[test]

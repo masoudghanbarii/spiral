@@ -57,6 +57,7 @@ timeline{font-size:11px}
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Inbox <span id="inboxBadge" class="pill dim">0</span></h2><div class="panel" id="inbox"></div>
+<h2>Agent questions</h2><div class="panel" id="questions"></div>
 <h2>Activity search</h2><div class="panel"><input id="activityQuery" type="search" aria-label="search activity" placeholder="search the activity lists" style="width:100%">
 <div id="activityHits" style="max-height:300px;overflow:auto"></div></div>
 <h2>Work items</h2>
@@ -268,8 +269,22 @@ document.getElementById('buildReload').addEventListener('click',function(){
 if(unsentDraft()){buildDeclined=true;showBuild();return;}location.reload();});
 document.getElementById('buildDismiss').addEventListener('click',function(){dismissedBuild=newBuild;showBuild();});
 window.addEventListener('online',checkBuild);
-checkBuild();setInterval(checkBuild,10000);}
-function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+checkBuild();every(checkBuild,10000);}
+function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=pageHidden()?null:setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+// Visibility-aware polling (issue #5919): every periodic read is owned here. A
+// hidden page asks for nothing; one that returns reads each at once and only
+// then arms its timer again. A browser that says nothing of visibility polls as
+// before.
+function pageHidden(){return document.visibilityState==='hidden';}
+const polled=[];
+function arm(p){clearInterval(p.timer);p.timer=pageHidden()?null:setInterval(p.read,p.ms);}
+function every(read,ms){const p={read,ms,timer:null};polled.push(p);arm(p);}
+function visibilityChanged(){clearTimeout(pollTimer);pollTimer=null;
+if(pageHidden()){clearTimeout(activityTimer);polled.forEach(arm);return;}
+if(!pollTerminal)poll();
+if(timelineItem){clearTimeout(activityTimer);loadActivity();}
+polled.forEach(p=>{p.read();arm(p);});}
+document.addEventListener('visibilitychange',visibilityChanged);
 // The single source of truth (issue #1709): ONE fetch of /api/running_agents
 // drives the header count pill, so the number in the pill always equals the
 // snapshot's rows - one snapshot revision, zero disagreement windows
@@ -332,6 +347,8 @@ const bars=[];
 if(d.error)bars.push('<div class="warnbar" role="alert">⚠ lifecycle build failed: '+esc(d.error)+'</div>');
 if(d.parse_errors>0)bars.push('<div class="warnbar" role="alert">⚠ '+esc(d.parse_errors)+
 ' malformed daemon-log lines were skipped (parse_errors>0)</div>');
+(d.journal_errors||[]).forEach(f=>bars.push('<div class="warnbar" role="alert">⚠ unreadable journal <code>'+
+esc(f.path)+'</code> ('+esc(f.reason)+'): its records are missing from the queue and runs below</div>'));
 const s=d.stream||{};
 if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down - gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+relTime(s.last_error)+')':'')+'</div>');
@@ -382,7 +399,7 @@ const backoff=capped>0?' <span class="dim">(backoff ×'+esc(capped)+')</span>':'
 mn.innerHTML='<table><tr><th>last pass</th><th>took</th><th>compacted</th><th>spans dropped</th><th>bytes reclaimed</th><th>commits</th><th>next cadence</th></tr>'+
 (lp?'<tr><td>'+started+capPill+'</td><td>'+fmtS(lp.duration_ms/1000)+'</td><td>'+esc(lp.items_compacted)+'</td><td>'+esc(lp.spans_dropped)+'</td><td>'+esc(lp.bytes_reclaimed)+'</td><td>'+esc(lp.commits)+'</td><td>'+fmtS(inS)+backoff+'</td></tr>':'<tr><td colspan="7" class="dim">no pass recorded yet</td></tr>')+
 '</table>';}
-const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
+const ls=(d.ledger_sources||[]).map(x=>'<code>'+esc(x.path)+'</code>'+(x.unreadable?' <span class="pill bad">unreadable</span>':x.used?' <span class="pill ok">used</span>':(x.exists?'':' <span class="dim">missing</span>'))).join(' · ');
 const lgs=(d.log_sources||[]).map((x,i)=>'file '+i+': '+esc(x.lines_parsed)+' lines, '+esc(x.parse_errors)+' malformed').join(' · ');
 document.getElementById('sources').innerHTML='ledger: '+(ls||'<span class="dim">none discovered</span>')+
 ' <span class="dim">| ledger runs recorded: '+esc((d.ledger_stats||{}).runs_recorded==null?'-':d.ledger_stats.runs_recorded)+'</span><br>'+
@@ -583,7 +600,7 @@ async function loadActivity(){const item=timelineItem;if(!item)return;const mine
    if(!res.ok)throw new Error(data.message||('HTTP '+res.status));
    ended=data.ended;box.innerHTML=callSummary(data.summary)+data.calls.map(activityRow).join('');}}
  catch(e){if(mine!==activityFetch)return;box.textContent='activity fetch failed: '+e.message;}
- if(!ended)activityTimer=setTimeout(loadActivity,2000);}
+ if(!ended&&!pageHidden())activityTimer=setTimeout(loadActivity,2000);}
 function stopActivity(){activityFetch++;clearTimeout(activityTimer);
  document.getElementById('timelineCalls').textContent='';}
 function openTimeline(item){stopStage();stopFailLog();
@@ -926,6 +943,14 @@ const unread=d.entries.filter(function(x){return !x.read;}).map(function(x){retu
 let rows=d.entries.map(function(x){return '<tr'+(x.read?' class="dim"':'')+'><td><code>'+esc(x.item)+'</code></td><td>'+esc(x.kind.replace(/_/g,' '))+(x.detached?' '+pill('dim','detached'):'')+'</td><td>'+relTime(x.since)+'</td><td>'+(x.read?'read':'<button type="button" data-inbox-read="'+esc(x.id)+'">mark read</button>')+'</td></tr>';}).join('');
 document.getElementById('inbox').innerHTML=rows?(unread.length?'<button type="button" data-inbox-read="'+esc(unread.slice(0,500).join(' '))+'">mark all read</button>':'')+'<table>'+rows+'</table>':'<span class="dim">nothing needs attention</span>';}
 function pollInbox(){return latest('inbox',()=>getJson('/api/inbox'),renderInbox,panelFailed('inbox','inbox'));}
+function renderQuestions(d){const rows=d.questions.map(function(x){const open=x.status==='open'&&x.answer==null;
+return '<tr'+(open?'':' class="dim"')+'><td><code>'+esc(x.item)+'</code></td><td>'+esc(x.question)+'<div class="dim">at '+esc(x.position)+'</div>'+(x.answer==null?'':'<div>answer: '+esc(x.answer)+'</div>')+'</td><td>'+esc(x.status==='open'&&x.answer!=null?'answered, waiting to resume':x.status)+'</td><td>'+(open?'<button type="button" data-answer="'+esc(x.token)+'">answer</button>':'')+'</td></tr>';}).join('');
+document.getElementById('questions').innerHTML=rows?'<table>'+rows+'</table>':'<span class="dim">no agent has asked anything</span>';}
+function pollQuestions(){return latest('questions',()=>getJson('/api/questions'),renderQuestions,panelFailed('questions','agent questions'));}
+async function answerQuestion(token){const answer=window.prompt('Answer for the agent');if(!answer)return;
+ try{const res=await fetch('/api/questions/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:token,answer:answer})});
+ if(!res.ok)throw new Error('HTTP '+res.status);await pollQuestions();}
+ catch(e){panelFailed('questions','answer')(e);}}
 async function markInboxRead(ids){try{const res=await fetch('/api/inbox/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
  if(!res.ok)throw new Error('HTTP '+res.status);await pollInbox();}
  catch(e){panelFailed('inbox','mark read')(e);}}
@@ -1053,7 +1078,7 @@ function pollUsage(){const q=new URLSearchParams({from:document.getElementById('
 return latest('usage',()=>getJson('/api/usage?'+q),renderUsage,panelFailed('usage','usage',true));}
 function initUsage(){const day=ago=>new Date(Date.now()-ago*86400000).toISOString().slice(0,10);
 for(const [id,ago] of [['usageFrom',6],['usageTo',0]]){const el=document.getElementById(id);el.value=day(ago);el.addEventListener('change',pollUsage);}
-pollUsage();setInterval(pollUsage,30000);}
+pollUsage();every(pollUsage,30000);}
 function renderForecast(d){const el=document.getElementById('forecast');
 const when=!d.sufficient&&d.exhausted_in_seconds!==0?pill('warn','insufficient data'):d.exhausted_in_seconds===0?pill('bad','cap reached'):d.exhausted_in_seconds==null?pill('ok','not at this rate'):pill('warn','in '+fmtS(d.exhausted_in_seconds));
 el.innerHTML='<table><tr><th>used / allowed this hour</th><th>runs left</th><th>runs per hour now</th><th>cap reached</th></tr><tr><td>'+esc(d.used)+' / '+esc(d.allowance)+'</td><td>'+esc(d.runs_remaining)+'</td><td>'+(d.runs_per_hour_now==null?'-':d.runs_per_hour_now.toFixed(1))+'</td><td>'+when+'</td></tr></table>'+
@@ -1079,7 +1104,7 @@ function pollSkills(){const q=new URLSearchParams();
 for(const [k,id] of Object.entries(SKILL_FILTERS))q.set(k,document.getElementById(id).value);
 return latest('skills',()=>getJson('/api/skills?'+q),renderSkills,panelFailed('skills','skills',true));}
 function initSkills(){for(const id of Object.values(SKILL_FILTERS))document.getElementById(id).addEventListener('change',pollSkills);
-pollSkills();setInterval(pollSkills,30000);}
+pollSkills();every(pollSkills,30000);}
 function renderOutbox(d){const el=document.getElementById('outbox');
 const c=d.counts||{};
 if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
@@ -1098,8 +1123,11 @@ poll();
 // The running-agents poll rides the lifecycle poll's backoff schedule
 // (issue #260/#1709): poll() calls pollRunning() each tick, so one timer
 // arms every read and no second interval runs.
-pollItems();setInterval(pollItems,5000);
-pollInbox();setInterval(pollInbox,5000);
+pollItems();every(pollItems,5000);
+pollInbox();every(pollInbox,5000);
+pollQuestions();every(pollQuestions,5000);
+document.getElementById('questions').addEventListener('click',function(e){
+ const token=e.target&&e.target.getAttribute('data-answer');if(token)answerQuestion(token);});
 document.getElementById('inbox').addEventListener('click',function(e){
  const ids=e.target&&e.target.getAttribute('data-inbox-read');if(ids)markInboxRead(ids.split(' '));});
 initStageEvents();
@@ -1108,17 +1136,17 @@ initRetryEvents();
 initLifecycleEvents();
 initControlEvents();
 initArchiveEvents();
-pollScorecards();setInterval(pollScorecards,5000);
-pollMetrics();setInterval(pollMetrics,5000);
-pollPipelines();setInterval(pollPipelines,5000);
-pollAutomations();setInterval(pollAutomations,5000);
-pollProviders();setInterval(pollProviders,10000);
-pollOutbox();setInterval(pollOutbox,5000);
+pollScorecards();every(pollScorecards,5000);
+pollMetrics();every(pollMetrics,5000);
+pollPipelines();every(pollPipelines,5000);
+pollAutomations();every(pollAutomations,5000);
+pollProviders();every(pollProviders,10000);
+pollOutbox();every(pollOutbox,5000);
 initUsage();
 initSkills();
-pollForecast();setInterval(pollForecast,30000);
-pollAlerts();setInterval(pollAlerts,30000);
-setInterval(tickTimes,5000);
+pollForecast();every(pollForecast,30000);
+pollAlerts();every(pollAlerts,30000);
+every(tickTimes,5000);
 initBuildCheck();
 getJson('/api/health').then(h=>{if(h&&h.state)document.getElementById('state-root').textContent=h.state.mode+' state'+(h.state.root?': '+h.state.root:'');}).catch(()=>{});
 </script></body></html>

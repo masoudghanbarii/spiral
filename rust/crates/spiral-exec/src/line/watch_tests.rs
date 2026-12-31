@@ -34,6 +34,8 @@ struct Service {
     issues: Mutex<Vec<Value>>,
     status: Mutex<u16>,
     asked: Mutex<Vec<(String, u16)>>,
+    /// The answers to `/graphql`, in turn; the last one stays.
+    pages: Mutex<Vec<Value>>,
 }
 
 fn held<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -46,6 +48,28 @@ impl Http for Service {
             return Ok(Response {
                 status: 200,
                 body: json!({ "login": "ada" }).to_string(),
+                ..Response::default()
+            });
+        }
+        let body = request.body.as_deref().unwrap_or_default();
+        if body.contains("viewer") {
+            return Ok(Response {
+                status: 200,
+                body: json!({ "data": { "viewer": { "email": "ada" } } }).to_string(),
+                ..Response::default()
+            });
+        }
+        if request.url.ends_with("/graphql") {
+            let mut pages = held(&self.pages);
+            let page = match pages.len() {
+                0 => Value::Null,
+                1 => pages[0].clone(),
+                _ => pages.remove(0),
+            };
+            held(&self.asked).push((request.url.clone(), 200));
+            return Ok(Response {
+                status: 200,
+                body: page.to_string(),
                 ..Response::default()
             });
         }
@@ -74,6 +98,10 @@ struct Desk {
 }
 
 fn desk(triggers: &str) -> Result<Desk, String> {
+    desk_on("github", "github-issues", triggers)
+}
+
+fn desk_on(source: &str, connector_id: &str, triggers: &str) -> Result<Desk, String> {
     let words = |error: std::io::Error| error.to_string();
     let at = tempfile::tempdir().map_err(words)?;
     let dir = at.path().join("shop");
@@ -88,11 +116,8 @@ fn desk(triggers: &str) -> Result<Desk, String> {
     let service = Arc::new(Service::default());
     let connector = Connector::new(home.clone(), Arc::new(Memory::default()), service.clone());
     let wish = Wish {
-        id: "github-issues".into(),
-        scopes: intake("github")
-            .into_iter()
-            .map(|need| need.scope)
-            .collect(),
+        id: connector_id.into(),
+        scopes: intake(source).into_iter().map(|need| need.scope).collect(),
         reach: Reach::Shared,
         ..Wish::default()
     };
@@ -377,5 +402,66 @@ fn a_second_watcher_is_told_which_process_watches() -> Result<(), String> {
             Err(format!("Another Spiral (process {pid}) watches already."))
         );
     }
+    Ok(())
+}
+
+fn linear(ids: &[&str], more: bool, cursor: Option<&str>) -> Value {
+    let nodes: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({ "identifier": id, "title": id, "description": "" }))
+        .collect();
+    let page = json!({ "hasNextPage": more, "endCursor": cursor });
+    json!({ "data": { "issues": { "nodes": nodes, "pageInfo": page } } })
+}
+
+/// A desk on Linear that has looked once, at an empty list.
+fn linear_desk() -> Result<Desk, String> {
+    let desk = desk_on(
+        "linear",
+        "linear",
+        "{type: issue, source: linear, label: go}",
+    )?;
+    *held(&desk.service.pages) = vec![linear(&[], false, None)];
+    desk.watcher.look(AT, 0);
+    assert_eq!(desk.health()?.why, None);
+    Ok(desk)
+}
+
+#[test]
+fn a_walk_that_cannot_finish_is_an_error_and_starts_nothing() -> Try {
+    let repeated = vec![
+        linear(&["A-1"], true, Some("c1")),
+        linear(&["A-2"], true, Some("c1")),
+    ];
+    let dropped = vec![linear(&["A-1"], true, None)];
+    for (pages, why) in [
+        (repeated, "linear repeated the cursor `c1` after 2 pages."),
+        (
+            dropped,
+            "linear gave no cursor for the rest of its issues, after 1 pages.",
+        ),
+    ] {
+        let desk = linear_desk()?;
+        *held(&desk.service.pages) = pages;
+        desk.watcher.look(AT + 1000, 0);
+        let health = desk.health()?;
+        assert_eq!(health.why.as_deref(), Some(why));
+        assert_eq!(health.known, Some(Default::default()), "nothing is learnt");
+        assert!(desk.runs().is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn cursors_need_no_order_and_an_issue_on_two_pages_starts_once() -> Try {
+    let desk = linear_desk()?;
+    *held(&desk.service.pages) = vec![
+        linear(&["A-1"], true, Some("z")),
+        linear(&["A-1", "A-2"], true, Some("a")),
+        linear(&["A-3"], false, None),
+    ];
+    desk.watcher.look(AT + 1000, 0);
+    assert_eq!(desk.health()?.why, None);
+    assert_eq!(desk.runs().len(), 3);
     Ok(())
 }

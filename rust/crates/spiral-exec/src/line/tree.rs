@@ -403,6 +403,32 @@ impl Tree {
         git(&self.dir, &["rev-parse", "HEAD"])
     }
 
+    /// The run's folder must still be on the run's branch (issue #6256).
+    pub fn on_branch(&self) -> Result<(), String> {
+        let now = git(&self.dir, &["rev-parse", "--symbolic-full-name", "HEAD"])?;
+        let branch = &self.branch;
+        if now.strip_prefix("refs/heads/") == Some(branch) {
+            return Ok(());
+        }
+        let now = now.strip_prefix("refs/heads/").unwrap_or("no branch");
+        Err(format!(
+            "The run's folder left its branch `{branch}` and stands on `{now}`. Nothing was pushed."
+        ))
+    }
+
+    /// The folder must be on the run's branch, at the commit the run recorded.
+    pub fn stands_at(&self, commit: &str) -> Result<(), String> {
+        self.on_branch()?;
+        let head = self.head()?;
+        if head == commit {
+            return Ok(());
+        }
+        Err(format!(
+            "The run's branch `{}` moved from {commit} to {head}. Nothing was pushed.",
+            self.branch
+        ))
+    }
+
     /// Commit what an agent left lying, as the person git is set to.
     pub fn keep(&self, message: &str) -> Result<(), String> {
         git(&self.dir, &["add", "-A"])?;
@@ -434,8 +460,8 @@ impl Tree {
     }
 
     /// Remember what the server has of the branch.
-    pub fn sent(&self) -> Result<(), String> {
-        std::fs::write(self.sent_note(), self.head()?).map_err(|error| error.to_string())
+    pub fn sent(&self, commit: &str) -> Result<(), String> {
+        std::fs::write(self.sent_note(), commit).map_err(|error| error.to_string())
     }
 
     /// A push reported as failed, such as one cut off at its time limit, may
@@ -444,6 +470,7 @@ impl Tree {
     pub fn landed(
         &self,
         pushed: Result<(), String>,
+        commit: &str,
         url: &str,
         config: &[(String, String)],
         stop: &dyn Fn() -> bool,
@@ -451,11 +478,11 @@ impl Tree {
         let Err(why) = pushed else { return Ok(()) };
         let name = format!("refs/heads/{}", self.branch);
         let there = git_far(&self.dir, &["ls-remote", url, &name], config, stop);
-        match (there, self.head()) {
-            (Ok(there), Ok(head))
+        match there {
+            Ok(there)
                 if there
                     .lines()
-                    .any(|line| line.split_once('\t') == Some((&head, &name))) =>
+                    .any(|line| line.split_once('\t') == Some((commit, &name))) =>
             {
                 Ok(())
             }

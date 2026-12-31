@@ -327,6 +327,7 @@ fn base_config() -> RunnerConfig {
         command_deadline_seconds: 60,
         quota_retries: 0,
         hold_resume: Default::default(),
+        relay: Default::default(),
         template: String::new(),
         instructions: Default::default(),
         factory_version: String::new(),

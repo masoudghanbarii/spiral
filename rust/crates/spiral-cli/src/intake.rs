@@ -707,6 +707,7 @@ fn build_runner_wiring<'a>(
         quota_retries: factory.budgets.retries_per_item,
         // Held child results' resume policy (issue #4686).
         hold_resume: factory.holds.resume,
+        relay: factory.relay,
         template,
         instructions: factory.instructions.clone(),
         factory_version: version.to_string(),

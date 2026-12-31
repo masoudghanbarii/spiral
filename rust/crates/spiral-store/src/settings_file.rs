@@ -40,14 +40,16 @@ pub fn update(home: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> io::
     let path = fs::canonicalize(&path)
         .or_else(|_| fs::read_link(&path).map(|target| home.join(target)))
         .unwrap_or(path);
-    let staged = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut file = fs::File::create(&staged)?;
-    if let Ok(old) = fs::metadata(&path) {
-        file.set_permissions(old.permissions())?;
-    }
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&staged, &path)
+    let staged = crate::staged::beside(&path);
+    crate::staged::or_remove(&staged, || {
+        let mut file = fs::File::create(&staged)?;
+        if let Ok(old) = fs::metadata(&path) {
+            file.set_permissions(old.permissions())?;
+        }
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&staged, &path)
+    })
 }
 
 #[cfg(test)]

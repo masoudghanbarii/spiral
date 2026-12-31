@@ -6,6 +6,7 @@
 //! never split a UTF-8 code point, and a render-budget function that
 //! answers which chunks a viewport needs.
 
+use crate::span::ItemRef;
 use serde_json::Value;
 
 /// The largest [`Block::body`] a viewer sees (ADR-0001 A4): 4000
@@ -272,6 +273,19 @@ pub fn cap_body(body: impl Into<String>) -> String {
 /// not run 1 (the dash after `run1` is part of `run11`). Pure.
 pub fn run_log_name_matches(file_name: &str, run: u64, issue: u64) -> bool {
     file_name.contains(&format!("-run{run}-")) && file_name.ends_with(&format!("-i{issue}.log"))
+}
+
+/// Is a run log's header line one of this item's repo and issue? A log's
+/// name carries the repo without its owner, and run and issue numbers
+/// repeat across repos (issue #5329); both writers open the log with
+/// `# run N repo owner/repo issue #M ...`. GitHub names ignore case. Pure.
+pub fn run_log_header_matches(line: &str, item: &ItemRef) -> bool {
+    let words: Vec<&str> = line.split_whitespace().take(7).collect();
+    let ["#", "run", _, "repo", repo, "issue", issue] = words.as_slice() else {
+        return false;
+    };
+    repo.eq_ignore_ascii_case(&format!("{}/{}", item.owner, item.repo))
+        && issue.strip_prefix('#').and_then(|n| n.parse::<u64>().ok()) == Some(item.issue)
 }
 
 #[cfg(test)]

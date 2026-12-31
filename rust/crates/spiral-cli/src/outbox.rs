@@ -15,6 +15,8 @@
 //! - `spiral outbox status [--home <dir>]` - the pending/sent/
 //!   dead-letter counts and the per-item delivery history, in the same
 //!   shape as `GET /api/outbox`.
+//! - `spiral outbox redeliver <post-id> [--home <dir>]` - put one
+//!   dead-lettered message back in line for its recorded destination.
 //! - `spiral outbox pair --owner <email> --channel <channel>
 //!   --destination <dest> [--home <dir>]` - record one owner's
 //!   connection on one channel; re-pairing the same owner on the same
@@ -47,7 +49,7 @@ use spiral_core::factory::{Factory, Mode};
 use spiral_core::outbox::{
     build_message, connector_knows, delivery_history, plan_shadow, post_id, resolve_owner,
     should_send, Connector, FeishuConnector, IMessageConnector, OutboxCounts, OutboxPayload,
-    PairingRecord, TelegramConnector, Transport,
+    OutboxStatus, PairingRecord, TelegramConnector, Transport,
 };
 use spiral_core::owners::AccountDirectory;
 use spiral_core::state::{fold, ItemState};
@@ -69,6 +71,7 @@ spiral outbox - owner notification delivery (issue #1594)
   spiral outbox dispatch [--root <dir>] [--home <dir>]
   spiral outbox notify --item <item> --event <event> [--body <text>] [--home <dir>]
   spiral outbox status [--home <dir>]
+  spiral outbox redeliver <post-id> [--home <dir>]
   spiral outbox pair --owner <email> --channel <channel> --destination <dest> [--home <dir>]
   spiral outbox pairings [--home <dir>]
 
@@ -78,7 +81,9 @@ pairing record, and delivers the pending messages through the connector
 the factory's [outbox] table chose (mode from [modes].outbox: off
 records nothing, shadow records without sending, on sends). `notify`
 enqueues one message explicitly - mode-independent. `status` prints the
-counts and the per-item delivery history. `pair` records one owner's
+counts and the per-item delivery history. `redeliver` puts one
+dead-lettered message back in line, for the destination it was first
+addressed to and no other. `pair` records one owner's
 connection on one channel (feishu/telegram/imessage); re-pairing the
 same owner on the same channel replaces the record. The per-post id is
 derived only from stable inputs (item, event, channel, content hash), so
@@ -99,6 +104,7 @@ pub fn run(argv: &[String]) -> i32 {
         "dispatch" => dispatch(flags),
         "notify" => notify(flags),
         "status" => status(flags),
+        "redeliver" => redeliver(flags),
         "pair" => pair(flags),
         "pairings" => pairings(flags),
         other => {
@@ -322,6 +328,11 @@ fn dispatch(flags: &[String]) -> i32 {
     let mut sent = 0usize;
     let mut failed = 0usize;
     if mode == Mode::On {
+        // Held over the read and the sends (issue #4997).
+        let _delivering = match store.delivery_lock() {
+            Ok(lock) => lock,
+            Err(error) => return fail(&format!("delivery lock: {error}")),
+        };
         let log = match store.read_all() {
             Ok(log) => log,
             Err(error) => return fail(&format!("outbox log: {error}")),
@@ -519,6 +530,56 @@ fn notify(flags: &[String]) -> i32 {
             "duplicate": true,
         })),
         Err(error) => fail(&format!("append: {error}")),
+    }
+}
+
+/// `spiral outbox redeliver <post-id>` (issue #4997) - a dead-lettered
+/// message goes back to pending with a fresh attempt count; the next
+/// `dispatch` sends it. It keeps the destination recorded on it: when
+/// that pairing is gone the request is refused, never re-routed. A sent
+/// message is never sent again.
+fn redeliver(flags: &[String]) -> i32 {
+    let (home_override, _root, rest) = match shared_flags(flags) {
+        Ok(values) => values,
+        Err(code) => return code,
+    };
+    let [id] = rest.as_slice() else {
+        eprintln!("spiral outbox redeliver: one <post-id> is required");
+        return 2;
+    };
+    let store = match OutboxStore::open(home_of(home_override)) {
+        Ok(store) => store,
+        Err(error) => return fail(&format!("outbox store: {error}")),
+    };
+    let _delivering = match store.delivery_lock() {
+        Ok(lock) => lock,
+        Err(error) => return fail(&format!("delivery lock: {error}")),
+    };
+    let log = match store.read_all() {
+        Ok(log) => log,
+        Err(error) => return fail(&format!("outbox log: {error}")),
+    };
+    let Some(message) = log.messages.iter().find(|message| &message.id == id) else {
+        return fail("no message has that post id");
+    };
+    if message.status != OutboxStatus::DeadLetter {
+        return fail("only a dead-lettered message can be redelivered");
+    }
+    if !store
+        .read_pairings()
+        .iter()
+        .any(|record| record.channel_id == message.channel_id)
+    {
+        return fail("the recorded destination is no longer paired; the message is not re-routed");
+    }
+    let mut again = message.clone();
+    again.status = OutboxStatus::Pending;
+    again.attempts = 0;
+    again.last_error = None;
+    match store.update(id, &again) {
+        Ok(true) => emit(&serde_json::json!({"ok": true, "post_id": id})),
+        Ok(false) => fail("the message vanished"),
+        Err(error) => fail(&format!("redeliver: {error}")),
     }
 }
 

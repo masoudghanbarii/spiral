@@ -92,6 +92,7 @@ fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
         // count, one pause over it fails clean.
         quota_retries: 3,
         hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         instructions: Default::default(),
         factory_version: "test-factory".into(),

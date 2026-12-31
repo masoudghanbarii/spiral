@@ -533,6 +533,7 @@ impl Watcher {
         let mut found = Vec::new();
         let mut next: Option<String> = None;
         let mut tag = None;
+        let mut followed = BTreeSet::new();
         let most = if known.is_some() { PAGES } else { FIRST };
         for page in 1..=most {
             let mut request = question(source, &repo, label, page, next.as_deref());
@@ -555,12 +556,23 @@ impl Watcher {
                 return Err(format!("{source}: {why}"));
             }
             let (some, more) = issues(source, &repo, label.is_some(), &answer);
+            // Half a list is not the list: an end has to be said.
+            if more.is_none() && unfinished(source, &answer) {
+                return Err(format!(
+                    "{source} gave no cursor for the rest of its issues, after {page} pages."
+                ));
+            }
             let old = known.is_some_and(|known| some.iter().all(|one| known.contains(&one.item)));
             found.extend(some);
             let full = answer.as_array().is_some_and(|all| all.len() == 100);
             next = more;
             if old || !(full || next.is_some()) {
                 break;
+            }
+            if let Some(cursor) = next.as_ref().filter(|one| !followed.insert((*one).clone())) {
+                return Err(format!(
+                    "{source} repeated the cursor `{cursor}` after {page} pages."
+                ));
             }
             if page == FIRST {
                 return Err(format!(
@@ -765,6 +777,14 @@ fn long(seconds: u64) -> String {
 }
 
 /// What to ask a service for its open issues, newest change first.
+fn unfinished(source: &str, answer: &Value) -> bool {
+    match source {
+        "jira" => answer["isLast"] == false,
+        "linear" => answer["data"]["issues"]["pageInfo"]["hasNextPage"] != false,
+        _ => false,
+    }
+}
+
 fn question(
     source: &str,
     repo: &str,

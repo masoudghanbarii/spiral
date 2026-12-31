@@ -79,6 +79,7 @@ use spiral_store::audit::{self, RemovalError};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
 use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
+use spiral_store::journal_fault;
 use spiral_store::pipeline_store;
 use spiral_store::run_logs;
 use spiral_store::session_cache::SessionCache;
@@ -619,13 +620,16 @@ pub fn discover_sources(options: &Options) -> (Vec<String>, Vec<Value>) {
 /// when a seek happened (Python: seek + readline() + read(max_bytes)).
 /// Missing/unreadable -> "" (never panics).
 pub fn read_text_tail(path: &str, max_bytes: u64) -> String {
+    try_read_text_tail(path, max_bytes).unwrap_or_default()
+}
+
+/// [`read_text_tail`] that says why a file could not be read; a path that
+/// names no file is still "".
+fn try_read_text_tail(path: &str, max_bytes: u64) -> std::io::Result<String> {
     if path.is_empty() || !is_file(path) {
-        return String::new();
+        return Ok(String::new());
     }
-    let size = match std::fs::metadata(path) {
-        Ok(m) => m.len(),
-        Err(_) => return String::new(),
-    };
+    let size = std::fs::metadata(path)?.len();
     let mut data = Vec::new();
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut f = std::fs::File::open(path)?;
@@ -639,7 +643,7 @@ pub fn read_text_tail(path: &str, max_bytes: u64) -> String {
             let mut have = 0usize; // bytes filled into `data` from the buffer
             loop {
                 let mut chunk = [0u8; 1024];
-                let n = f.read(&mut chunk).unwrap_or(0);
+                let n = f.read(&mut chunk)?;
                 if n == 0 {
                     break; // EOF inside the partial line
                 }
@@ -661,8 +665,30 @@ pub fn read_text_tail(path: &str, max_bytes: u64) -> String {
         }
     }));
     match res {
-        Ok(Ok(_)) => String::from_utf8_lossy(&data).to_string(),
-        _ => String::new(),
+        Ok(Ok(_)) => Ok(String::from_utf8_lossy(&data).to_string()),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(std::io::ErrorKind::Other.into()),
+    }
+}
+
+/// The ledger's document, or why it cannot be used. A missing ledger is an
+/// empty one. An array (the legacy shape the ingest takes) reads as empty
+/// here, as before.
+fn load_ledger(path: Option<&str>) -> Result<Value, &'static str> {
+    let empty = serde_json::json!({});
+    let Some(path) = path.filter(|p| !p.is_empty()) else {
+        return Ok(empty);
+    };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty),
+        Err(e) => return Err(journal_fault::io_reason(&e)),
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(doc) if doc.is_object() => Ok(doc),
+        Ok(Value::Array(_)) => Ok(empty),
+        Ok(_) => Err(journal_fault::WRONG_SHAPE),
+        Err(_) => Err(journal_fault::INVALID_JSON),
     }
 }
 
@@ -841,12 +867,35 @@ fn enrich_run_snapshots(payload: &mut Value, stats: &std::collections::HashMap<S
 /// all I/O happens here; the pure core only sees data).
 pub fn collect_payload(options: &Options) -> Value {
     let now = system_now_f64();
-    let (log_paths, ledger_sources) = discover_sources(options);
+    let (log_paths, mut ledger_sources) = discover_sources(options);
+    // A journal that cannot be read gives nothing to the view, which says
+    // so (issue #6057).
+    let mut faults: Vec<Value> = Vec::new();
+    let mut fault = |path: &str, reason: &'static str| {
+        journal_fault::report(Path::new(path), reason);
+        faults.push(json!({"path": path, "reason": reason}));
+    };
     let texts: Vec<String> = log_paths
         .iter()
-        .map(|p| read_text_tail(p, READ_TAIL_BYTES))
+        .map(|p| {
+            try_read_text_tail(p, READ_TAIL_BYTES).unwrap_or_else(|e| {
+                fault(p, journal_fault::io_reason(&e));
+                String::new()
+            })
+        })
         .collect();
-    let ledger_data = load_json_file(ledger_path_from(&ledger_sources));
+    let ledger_path = ledger_path_from(&ledger_sources);
+    let ledger_data = load_ledger(ledger_path.as_deref()).unwrap_or_else(|reason| {
+        let path = ledger_path.as_deref().unwrap_or_default();
+        fault(path, reason);
+        for source in &mut ledger_sources {
+            if source["path"] == path {
+                source["used"] = json!(false);
+                source["unreadable"] = json!(reason);
+            }
+        }
+        json!({})
+    });
     let mut payload = lifecycle::build_lifecycle(
         &texts,
         if ledger_data.is_object() {
@@ -863,6 +912,9 @@ pub fn collect_payload(options: &Options) -> Value {
             "log_paths".into(),
             Value::Array(log_paths.iter().map(|p| serde_json::json!(p)).collect()),
         );
+        if !faults.is_empty() {
+            o.insert("journal_errors".into(), Value::Array(faults));
+        }
     }
     let stats = daemon_run_stats(options);
     enrich_run_log_stats(&mut payload, &stats);
@@ -3407,6 +3459,66 @@ fn api_memory(options: &Options, query: &str) -> Vec<u8> {
     )
 }
 
+/// GET /api/memory/search?q=&budget= (issue #5220): the canon and the cards
+/// of the items this caller may read the runs of, under a token budget.
+/// Cards quote runs, so an item outside the allow-list is not searched at
+/// all: not even counted among the dropped.
+fn api_memory_search(
+    options: &Options,
+    query: &str,
+    credential: Option<&RequestCredential>,
+) -> Vec<u8> {
+    use spiral_core::memory_tiers as tiers;
+    let answer = |status: u16, payload: Value| {
+        send(
+            status,
+            payload.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let Some(words) = query_text(query, "q").map(|q| q.replace('+', " ")) else {
+        return answer(
+            400,
+            serde_json::json!({"error": "bad_request",
+                "message": "the memory search requires a 'q' query parameter"}),
+        );
+    };
+    let budget = query_text(query, "budget")
+        .and_then(|b| b.parse::<usize>().ok())
+        .unwrap_or(tiers::DEFAULT_BUDGET)
+        .min(tiers::MAX_BUDGET);
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let read = || -> std::io::Result<_> {
+        let canon = spiral_store::canon_store::read(&home)?;
+        let batch = TraceStore::open(&home)?.read_all_items()?;
+        Ok((canon, batch.into_spans().0))
+    };
+    let (canon, spans_by_item) = match read() {
+        Ok(read) => read,
+        // The cause (a path, an OS error) goes to the log, never the payload.
+        Err(e) => {
+            eprintln!("memory search: {e}");
+            return answer(500, serde_json::json!({"error": "memory_unreadable"}));
+        }
+    };
+    let cards: Vec<tiers::Card> = spans_by_item
+        .iter()
+        .filter(|(item, _)| {
+            credential.is_some_and(|caller| {
+                caller.allows("read", "runs")
+                    && caller.resource_allowed("runs", Some(&item.to_string()))
+            })
+        })
+        .filter_map(|(item, spans)| tiers::card(item, spans))
+        .collect();
+    let results = tiers::search(&canon, &cards, &words, budget);
+    answer(200, serde_json::to_value(&results).unwrap_or_default())
+}
+
 /// GET /api/experiments (ADR-0001 D8 H3, issue #38) - never crash the
 /// server on bad data; the list `spiral experiment list` prints.
 fn api_experiments(options: &Options) -> Vec<u8> {
@@ -5595,7 +5707,7 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
             serde_json::json!({"error": "no_run", "message": format!("{item_text}: no run to serve a log for")}),
         );
     };
-    let Some(log) = run_logs::find_run_log(store.home(), run, item.issue) else {
+    let Some(log) = run_logs::find_run_log(store.home(), run, &item) else {
         return json(
             404,
             serde_json::json!({"error": "no_log",
@@ -5744,7 +5856,7 @@ fn run_transcript(
     .into_iter()
     .flatten()
     .collect();
-    let Some(log) = run_logs::newest_run_log(&dirs, run, item.issue) else {
+    let Some(log) = run_logs::newest_run_log(&dirs, run, item) else {
         return Ok(None);
     };
     let window = run_logs::anchored_tail(&log, None, READ_TAIL_BYTES)
@@ -6013,7 +6125,9 @@ fn api_item_failure_log(options: &Options, item_text: &str, query: &str) -> Vec<
     // named, resolved through the store's `logs/runs/` area only.
     let mut truncated = trace_truncated;
     let mut missing = Vec::new();
-    match run_logs::find_log_by_name(store.home(), &name) {
+    match run_logs::find_log_by_name(store.home(), &name)
+        .filter(|log| run_logs::log_belongs(log, &item))
+    {
         Some(log) => match run_logs::anchored_tail(&log, end, FAILURE_LOG_CAP_BYTES) {
             Ok(window) => {
                 let window_truncated = window.before || window.end < window.size;
@@ -7238,6 +7352,172 @@ fn api_activity(options: &Options, query: &str) -> Vec<u8> {
         200,
         serde_json::json!({"schema": 1, "entries": entries, "truncated": truncated}),
     )
+}
+
+/// The closed pauses the archive lists, newest first (issue #4982).
+const QUESTION_ARCHIVE: usize = 100;
+/// The longest answer one request may record.
+const ANSWER_CHARS: usize = 8000;
+
+/// Refuses a question request a web page elsewhere could have made: the
+/// dashboard credential needs no key, so the request itself must show it
+/// is local (issue #4982). A write must also be JSON, which a foreign
+/// page cannot send without a preflight this server never grants.
+fn refuse_foreign_page(request: &Request) -> Option<Vec<u8>> {
+    let loopback = |host: &str| {
+        let name = match host.strip_prefix('[') {
+            Some(rest) => rest.split(']').next().unwrap_or_default(),
+            None => host.split(':').next().unwrap_or_default(),
+        };
+        name.eq_ignore_ascii_case("localhost")
+            || name
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    };
+    let hosts = request.header_all("host");
+    let [host] = hosts.as_slice() else {
+        return Some(inbox_json(403, serde_json::json!({"error": "bad_host"})));
+    };
+    if !loopback(host) {
+        return Some(inbox_json(403, serde_json::json!({"error": "bad_host"})));
+    }
+    let own = [format!("http://{host}"), format!("https://{host}")];
+    if request
+        .header_all("origin")
+        .iter()
+        .any(|origin| !own.iter().any(|o| o == origin))
+    {
+        return Some(inbox_json(403, serde_json::json!({"error": "bad_origin"})));
+    }
+    let json = request.header("content-type").is_some_and(|value| {
+        let media = value.split(';').next().unwrap_or_default();
+        media.trim().eq_ignore_ascii_case("application/json")
+    });
+    if request.method == "POST" && !json {
+        return Some(inbox_json(
+            415,
+            serde_json::json!({"error": "json_required"}),
+        ));
+    }
+    None
+}
+
+/// Whether the caller may read what `item`'s agent asked.
+fn reads_question(credential: Option<&RequestCredential>, item: &str) -> bool {
+    credential.is_some_and(|caller| {
+        caller.allows("read", "runs") && caller.resource_allowed("runs", Some(item))
+    })
+}
+
+/// GET /api/questions (issue #4982): the checkpoint questions this caller
+/// may read, every open one and then the newest closed ones.
+fn api_questions(
+    options: &Options,
+    credential: Option<&RequestCredential>,
+    request: &Request,
+) -> Vec<u8> {
+    use spiral_core::checkpoint::CheckpointStatus;
+    if let Some(refusal) = refuse_foreign_page(request) {
+        return refusal;
+    }
+    let records = spiral_store::checkpoint_store::CheckpointStore::open(resolve_home(options))
+        .map_err(|error| error.to_string())
+        .and_then(|store| store.list().map_err(|error| error.to_string()));
+    let mut records = match records {
+        Ok(records) => records,
+        Err(message) => {
+            return inbox_json(
+                500,
+                serde_json::json!({"error": "questions", "message": message}),
+            )
+        }
+    };
+    records.retain(|record| reads_question(credential, &record.item));
+    let closed = |status| status != CheckpointStatus::Open;
+    records.sort_by(|a, b| {
+        closed(a.status)
+            .cmp(&closed(b.status))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    let open = records.iter().filter(|r| !closed(r.status)).count();
+    records.truncate(open + QUESTION_ARCHIVE);
+    let rows: Vec<Value> = records
+        .iter()
+        .map(|record| {
+            serde_json::json!({
+                "token": record.token,
+                "item": record.item,
+                "run": record.run,
+                "question": record.question_spelling(),
+                "position": record.position_spelling(),
+                "status": record.status,
+                "answer": record.answer,
+                "created_at": record.created_at,
+                "deadline": record.deadline,
+                "ended_at": record.ended_at,
+            })
+        })
+        .collect();
+    inbox_json(200, serde_json::json!({"questions": rows}))
+}
+
+/// POST /api/questions/answer `{"token", "answer"}` (issue #4982): records
+/// the answer on an open pause. The token alone picks the item. A pause
+/// the caller may not read answers like an unknown one.
+fn api_question_answer(
+    options: &Options,
+    credential: Option<&RequestCredential>,
+    request: &Request,
+) -> Vec<u8> {
+    if let Some(refusal) = refuse_foreign_page(request) {
+        return refusal;
+    }
+    let body = serde_json::from_slice::<Value>(&request.body).unwrap_or_default();
+    let field = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim);
+    let token = field("token").filter(|token| {
+        token
+            .strip_prefix("cp-")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    });
+    let answer = field("answer")
+        .filter(|answer| !answer.is_empty() && answer.chars().count() <= ANSWER_CHARS);
+    let (Some(token), Some(answer)) = (token, answer) else {
+        return inbox_json(
+            400,
+            serde_json::json!({"error": "bad_body", "message": format!(
+                "token and an answer of at most {ANSWER_CHARS} characters are required")}),
+        );
+    };
+    let failed = |message: String| {
+        inbox_json(
+            500,
+            serde_json::json!({"error": "questions", "message": message}),
+        )
+    };
+    let store = match spiral_store::checkpoint_store::CheckpointStore::open(resolve_home(options)) {
+        Ok(store) => store,
+        Err(error) => return failed(error.to_string()),
+    };
+    let record = match store.load(token) {
+        Ok(record) => record.filter(|record| reads_question(credential, &record.item)),
+        Err(error) => return failed(error.to_string()),
+    };
+    if record.is_none() {
+        return inbox_json(404, serde_json::json!({"error": "unknown_question"}));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs_f64())
+        .unwrap_or_default();
+    match store.record_answer(token, answer, now) {
+        Ok(true) => inbox_json(200, serde_json::json!({"ok": true, "token": token})),
+        Ok(false) => inbox_json(
+            409,
+            serde_json::json!({"error": "not_open",
+                "message": "the pause is closed, expired or already answered"}),
+        ),
+        Err(error) => failed(error.to_string()),
+    }
 }
 
 /// The user-state namespace of the inbox's read marks (issue #5049).
@@ -13501,7 +13781,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 61] = [
+pub const DASHBOARD_SCOPES: [&str; 63] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -13639,6 +13919,9 @@ pub const DASHBOARD_SCOPES: [&str; 61] = [
     // The unread activity feed and its read marks (issue #5049).
     "read:inbox",
     "write:inbox",
+    // The agents' checkpoint questions and their answers (issue #4982).
+    "read:questions",
+    "write:questions",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -13705,6 +13988,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/stage_history") => resource_route("stage_history"),
         ("GET", "/api/hooks") => resource_route("hooks"),
         ("GET", "/api/memory") => resource_route("memory"), // issue #342
+        ("GET", "/api/memory/search") => resource_route("memory"), // issue #5220
         ("GET", "/api/actions") => resource_route("actions"), // issue #207
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
         // The automations panel's read (issue #1650): the `automation/`
@@ -13748,6 +14032,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/notifications") => resource_route("notifications"), // issue #298
         // The unread activity feed and its badge count (issue #5049).
         ("GET", "/api/inbox") => resource_route("inbox"),
+        // The agents' checkpoint questions and their archive (#4982).
+        ("GET", "/api/questions") => resource_route("questions"),
         // The desktop-control channel's poll (issue #1695): a read of
         // the queued commands.
         ("GET", "/api/desktop/commands") => resource_route("desktop"),
@@ -13802,6 +14088,16 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     return Some(RoutePermission {
                         action: "write",
                         resource: "user_state",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // A person's answer to a checkpoint (issue #4982).
+                if path == "/api/questions/answer" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "questions",
                         item: None,
                         stream: false,
                         field_scope: false,
@@ -15834,7 +16130,9 @@ fn handle_conn(
         // compare-and-swap write inside the caller's own namespace -
         // the identity names the user, the body names the key, value
         // and the CAS token.
-        else if path == "/api/inbox/read" {
+        else if path == "/api/questions/answer" {
+            api_question_answer(options, credential.as_ref(), &request)
+        } else if path == "/api/inbox/read" {
             api_inbox_read(options, credential.as_ref(), &request)
         } else if path == "/api/user_state" {
             match credential {
@@ -15974,8 +16272,12 @@ fn handle_conn(
         api_hooks(options, &query)
     } else if path == "/api/memory" {
         api_memory(options, &query) // issue #342
+    } else if path == "/api/memory/search" {
+        api_memory_search(options, &query, credential.as_ref()) // issue #5220
     } else if path == "/api/notifications" {
         api_notifications(options, &query, credential.as_ref()) // issue #298
+    } else if path == "/api/questions" {
+        api_questions(options, credential.as_ref(), &request) // issue #4982
     } else if path == "/api/inbox" {
         api_inbox(options, credential.as_ref()) // issue #5049
     } else if path == "/api/activity" {

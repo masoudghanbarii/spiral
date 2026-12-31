@@ -140,7 +140,7 @@ fn rewrite_file(path: &Path, pass: fn(&str) -> LineMigration) -> io::Result<(usi
             .and_then(|name| name.to_str())
             .unwrap_or("trace")
     ));
-    {
+    crate::staged::or_remove(&temp, || {
         let mut file = fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -152,8 +152,8 @@ fn rewrite_file(path: &Path, pass: fn(&str) -> LineMigration) -> io::Result<(usi
             })?;
         file.write_all(rewritten.as_bytes())?;
         file.flush()?;
-    }
-    fs::rename(&temp, path)?;
+        fs::rename(&temp, path)
+    })?;
     Ok((spans, changed, parse_errors))
 }
 
@@ -293,11 +293,12 @@ fn write_marker(path: &Path) -> io::Result<()> {
         fs::create_dir_all(parent)?;
         enforce_dir_mode(parent, 0o700)?;
     }
-    fs::write(&temp, &text)?;
-    let mut permissions = fs::metadata(&temp)?.permissions();
-    use std::os::unix::fs::PermissionsExt;
-    permissions.set_mode(0o600);
-    fs::set_permissions(&temp, permissions)?;
-    fs::rename(&temp, path)?;
-    Ok(())
+    crate::staged::or_remove(&temp, || {
+        fs::write(&temp, &text)?;
+        let mut permissions = fs::metadata(&temp)?.permissions();
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o600);
+        fs::set_permissions(&temp, permissions)?;
+        fs::rename(&temp, path)
+    })
 }

@@ -20,8 +20,8 @@ use spiral_exec::agent::{AgentError, AgentExit, AgentRunner, FakeAgentRunner, St
 use spiral_exec::github::{FakeGitHub, GitHub, Issue};
 use spiral_exec::runner::{
     queue_ack_message, queued_ack_comment, reconcile_manual_runs, reconcile_retries, run_one,
-    serve, sweep_expired_checkpoints, sweep_quota_retries, Current, JobQueue, RunOutcome,
-    RunnerConfig,
+    serve, sweep_answered_checkpoints, sweep_expired_checkpoints, sweep_quota_retries, Current,
+    JobQueue, RunOutcome, RunnerConfig,
 };
 use spiral_store::trace::TraceStore;
 use spiral_test_timing::{check_headroom, Readiness, ReadinessGate};
@@ -172,6 +172,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         // count, one pause over it fails clean.
         quota_retries: 3,
         hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
         instructions: Default::default(),
         factory_version: "test-factory".into(),
@@ -6103,6 +6104,174 @@ fn a_checkpoint_mark_pauses_the_run_and_releases_the_slot() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One span on `item()`'s trail, `second` seconds after the epoch.
+fn trail_span(store: &TraceStore, kind: &str, second: u32) {
+    let ts = format!("1970-01-01T00:00:{second:02}Z");
+    let span = Span::new(
+        span_id("spiral", &format!("{kind}-{second}")),
+        ts,
+        Some(item()),
+        Some(29),
+        Stage::Run,
+        kind,
+        "spiral",
+        "v",
+        Default::default(),
+    );
+    assert!(store.append(&span).is_ok());
+}
+
+/// An open pause of `item()` as the runner records one, deadline in the past.
+fn open_pause(
+    store: &TraceStore,
+    token: &str,
+) -> Result<spiral_store::checkpoint_store::CheckpointStore, Box<dyn std::error::Error>> {
+    use spiral_core::checkpoint::{CheckpointRecord, CheckpointRequest};
+    let checkpoints = spiral_store::checkpoint_store::CheckpointStore::open(store.home())?;
+    let request = CheckpointRequest {
+        question: "Which branch?".into(),
+        position: "the fold".into(),
+        timeout_s: Some(60),
+    };
+    trail_span(store, "run_started", 1);
+    store.append(&spiral_core::runner::checkpoint_span(
+        &item(),
+        29,
+        token,
+        &request,
+        None,
+        None,
+        "1970-01-01T00:00:02Z",
+        "v",
+    ))?;
+    checkpoints.save(&CheckpointRecord::open(
+        &item(),
+        29,
+        token.into(),
+        &request,
+        "1970-01-01T00:00:00Z",
+        None,
+        Some(("1970-01-01T00:01:00Z".into(), 60.0)),
+    ))?;
+    Ok(checkpoints)
+}
+
+/// Issue #4982: an answer recorded on a pause is queued for the item
+/// that asked, once, and an answered pause never expires afterwards.
+#[test]
+fn an_answered_pause_is_queued_once_for_the_item_that_asked(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let store = store("checkpoint-answered");
+    let cfg = config(&["alpha"]);
+    let gh = FakeGitHub::new().with_issue(REPO, 41, issue());
+    let queue = JobQueue::new();
+    let checkpoints = open_pause(&store, "cp-asked")?;
+
+    assert_eq!(sweep_answered_checkpoints(&queue, &gh, &store, 10.0), 0);
+    assert!(!checkpoints.record_answer("cp-asked", "late", 61.0)?);
+    assert!(checkpoints.record_answer("cp-asked", "main", 10.0)?);
+    assert!(!checkpoints.record_answer("cp-asked", "other", 10.0)?);
+
+    assert_eq!(sweep_expired_checkpoints(&gh, &store, &cfg, 500.0), 0);
+    assert_eq!(sweep_answered_checkpoints(&queue, &gh, &store, 500.0), 1);
+    assert_eq!(sweep_answered_checkpoints(&queue, &gh, &store, 501.0), 0);
+    let (job, run) = queue.try_pop().ok_or("no job")?;
+    assert_eq!(job.item, item());
+    let payload = job.payload.clone().ok_or("no payload")?;
+    assert_eq!(
+        payload["resume"],
+        json!({"token": "cp-asked", "answer": "main"})
+    );
+    assert_eq!(payload["issue"]["number"], 41);
+
+    // The queued job resumes the pause with the answer in its prompt.
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1);
+    let mut now = clock(&[502.0, 503.0]);
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &job, run, None, &mut now,
+    );
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run,
+            status: "success".into()
+        }
+    );
+    assert!(agent.builder_calls()[0].prompt.contains("main"));
+    let ended = checkpoints.load("cp-asked")?.ok_or("no record")?;
+    assert_eq!(
+        ended.status,
+        spiral_core::checkpoint::CheckpointStatus::Resumed
+    );
+    Ok(())
+}
+
+/// Issue #4982: an answer to a pause the item has moved past is not
+/// queued: denied, cancelled, closed, run again, or a closed issue.
+#[test]
+fn a_stale_answer_is_never_queued() -> Result<(), Box<dyn std::error::Error>> {
+    let cases: [(&str, &[&str]); 5] = [
+        ("denied", &["run_denied"]),
+        ("cancelled", &["checkpoint_cancelled"]),
+        ("closed", &["issue_closed"]),
+        ("rerun", &["run_started", "checkpoint"]),
+        ("shut", &[]),
+    ];
+    for (name, later) in cases {
+        let store = store(&format!("checkpoint-stale-{name}"));
+        let mut issue = issue();
+        if name == "shut" {
+            issue.state = "closed".into();
+        }
+        let gh = FakeGitHub::new().with_issue(REPO, 41, issue);
+        let queue = JobQueue::new();
+        let checkpoints = open_pause(&store, "cp-old")?;
+        assert!(checkpoints.record_answer("cp-old", "main", 10.0)?);
+        for (kind, second) in later.iter().zip(3..) {
+            trail_span(&store, kind, second);
+        }
+        assert_eq!(
+            sweep_answered_checkpoints(&queue, &gh, &store, 500.0),
+            0,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+/// Issue #4982: a resume naming another item's token is refused, and the
+/// pause stays open for the item that asked.
+#[test]
+fn an_answer_for_another_item_resumes_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let store = store("checkpoint-crossed");
+    let cfg = config(&["alpha"]);
+    let checkpoints = open_pause(&store, "cp-theirs")?;
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let gh = FakeGitHub::new();
+    let mut crossed = job(10.0);
+    crossed.item = "masoudghanbarii/spiral#42".parse()?;
+    crossed.payload = Some(json!({"resume": {"token": "cp-theirs", "answer": "main"}}));
+    let mut now = clock(&[10.0, 11.0]);
+
+    let outcome = run_one(
+        &gh, &agent, &store, &cfg, None, None, &crossed, 30, None, &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Denied {
+            repo: REPO.into(),
+            reason: "checkpoint_unknown".into()
+        }
+    );
+    assert_eq!(agent.build_calls(), 0);
+    let kept = checkpoints.load("cp-theirs")?.ok_or("no record")?;
+    assert_eq!(kept.status, spiral_core::checkpoint::CheckpointStatus::Open);
+    Ok(())
+}
+
 /// The resume (test 4 of issue #160): a job whose payload names an
 /// open record's token and the human's answer resumes the pause from
 /// the recorded position - the same worktree, the prompt riding the
@@ -9390,4 +9559,372 @@ fn a_refused_teardown_step_is_recorded_and_leaves_the_run_successful() {
         .map(|failure| (failure.run, failure.step.as_str()))
         .collect();
     assert_eq!(steps, [(7, "in-flight label")]);
+}
+
+// ------------------------------------------------- relay handoff (#5230)
+
+/// A checkout on `main` with a task worktree one commit ahead of it, and the
+/// config that points the runner at it.
+type Checked = Result<(), Box<dyn std::error::Error>>;
+
+fn relay_checkout() -> std::io::Result<(RunnerConfig, std::path::PathBuf)> {
+    let root = temp_dir("relay-checkout");
+    let repo = root.join("repo");
+    let work = root.join("work");
+    std::fs::create_dir_all(&repo)?;
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ran = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output();
+        assert!(ran.is_ok_and(|ran| ran.status.success()), "git {args:?}");
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    let path = work.to_string_lossy().into_owned();
+    git(&repo, &["worktree", "add", "-q", "-b", "task", &path]);
+    std::fs::write(work.join("feature.txt"), "half done\n")?;
+    git(&work, &["add", "feature.txt"]);
+    git(&work, &["commit", "-q", "-m", "first half"]);
+    let mut cfg = config(&["alpha"]);
+    cfg.home
+        .repos
+        .insert(REPO.to_string(), repo.to_string_lossy().into_owned());
+    cfg.relay.enabled = true;
+    Ok((cfg, work))
+}
+
+fn leave_note(work: &std::path::Path) -> std::io::Result<()> {
+    std::fs::write(
+        work.join(spiral_core::relay::NOTE_FILE),
+        r#"{"remaining":"wire the second half","open_questions":["which flag?"]}"#,
+    )
+}
+
+/// The fake agent, leaving the relay note during its first build only.
+struct NotingAgent {
+    inner: FakeAgentRunner,
+    work: std::path::PathBuf,
+    noted: std::cell::Cell<bool>,
+}
+
+impl AgentRunner for NotingAgent {
+    fn complete(&self, prompt: &str, model: &str, timeout_s: u64) -> Result<String, AgentError> {
+        self.inner.complete(prompt, model, timeout_s)
+    }
+
+    fn run_build(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+        model: &str,
+        prompt: &str,
+        timeout_s: u64,
+        tuning: StepTuning<'_>,
+    ) -> Result<AgentExit, AgentError> {
+        if !self.noted.replace(true) {
+            leave_note(&self.work).map_err(|e| AgentError::Spawn(e.to_string()))?;
+        }
+        self.inner
+            .run_build(repo_dir, worktree, model, prompt, timeout_s, tuning)
+    }
+
+    fn worktree_path(
+        &self,
+        repo_dir: &std::path::Path,
+        worktree: &str,
+    ) -> Option<std::path::PathBuf> {
+        self.inner.worktree_path(repo_dir, worktree)
+    }
+
+    fn worktree_commit_count(&self, repo_dir: &std::path::Path, worktree: &str) -> Option<u64> {
+        self.inner.worktree_commit_count(repo_dir, worktree)
+    }
+}
+
+#[test]
+fn an_unfinished_slice_hands_over_and_the_next_one_finishes() -> Checked {
+    let (cfg, work) = relay_checkout()?;
+    let gh = FakeGitHub::new();
+    let agent = NotingAgent {
+        inner: FakeAgentRunner::new()
+            .with_build_exit("alpha", 0)
+            .with_worktree_commits(1)
+            .with_worktree_path(&work),
+        work: work.clone(),
+        noted: Default::default(),
+    };
+    let store = store("relay-two-slices");
+    let queue = JobQueue::new();
+    queue.push(job(0.0));
+    let loops = Rc::new(RefCell::new(0u64));
+    let counter = Rc::clone(&loops);
+    let mut stop = move || {
+        *counter.borrow_mut() += 1;
+        *counter.borrow() > 2
+    };
+    let mut now = clock(&[]);
+
+    let served = serve(
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+    );
+
+    assert_eq!(
+        served, 2,
+        "the handed-off slice continues, then the last ends"
+    );
+    let calls = agent.inner.builder_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].worktree, calls[1].worktree);
+    assert!(calls[0].prompt.contains("Relay slice 1 of at most 5"));
+    assert!(calls[1].prompt.contains("Handoff from slice 1"));
+    assert!(calls[1].prompt.contains("wire the second half"));
+
+    let fleet = store.fleet_spans();
+    let statuses: BTreeMap<_, _> = fleet
+        .iter()
+        .filter(|span| span.kind == "run_finished")
+        .map(|span| (span.run, attr(span, "status").clone()))
+        .collect();
+    assert_eq!(
+        statuses.into_values().collect::<Vec<_>>(),
+        ["split", "success"]
+    );
+
+    let spans = store.read_item(&item()).spans;
+    let handoff = spans
+        .iter()
+        .find(|span| span.kind == spiral_core::relay::HANDOFF_KIND)
+        .ok_or("no handoff span")?;
+    let path = attr(handoff, "artifact").as_str().ok_or("no path")?;
+    let artifact = spiral_core::relay::parse(&std::fs::read_to_string(path)?, &item())?;
+    assert!(artifact.patch.contains("+half done"));
+    assert_eq!(artifact.open_questions, ["which flag?"]);
+    Ok(())
+}
+
+#[test]
+fn a_handoff_with_no_readable_artifact_stops_the_next_slice() -> Checked {
+    let (cfg, work) = relay_checkout()?;
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_worktree_path(&work);
+    let store = store("relay-lost-artifact");
+    store.append(&spiral_core::relay::handoff_span(
+        &item(),
+        3,
+        1,
+        "gone",
+        "2000-01-01T00:00:00+00:00",
+        "test-factory",
+    ))?;
+    let mut now = clock(&[]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert!(
+        matches!(&outcome, RunOutcome::Denied { reason, .. } if reason == "relay_artifact_invalid"),
+        "{outcome:?}"
+    );
+    assert_eq!(agent.build_calls(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_note_changes_nothing_while_relay_is_off() -> Checked {
+    let (mut cfg, work) = relay_checkout()?;
+    cfg.relay.enabled = false;
+    leave_note(&work)?;
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_path(&work);
+    let store = store("relay-off");
+    let mut now = clock(&[]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "success".into()
+        }
+    );
+    assert!(!agent.builder_calls()[0].prompt.contains("Relay slice"));
+    Ok(())
+}
+
+#[test]
+fn a_resumed_slice_keeps_its_count_and_its_handoff() -> Checked {
+    use spiral_core::checkpoint::{CheckpointRecord, CheckpointRequest};
+    use spiral_store::checkpoint_store::CheckpointStore;
+
+    let (mut cfg, work) = relay_checkout()?;
+    cfg.relay.max_slices = 2;
+    let store = store("relay-resume");
+    // Run 3 was slice 1; run 8 picked it up as slice 2, then paused.
+    let artifact = spiral_core::relay::Artifact {
+        schema: spiral_core::relay::SCHEMA,
+        item: ITEM.to_string(),
+        factory_version: "test-factory".into(),
+        slice: 1,
+        worktree: "wt".into(),
+        patch: String::new(),
+        commands: Vec::new(),
+        open_questions: Vec::new(),
+        remaining: "the second half".into(),
+    };
+    let path = spiral_exec::relay::artifact_path(&store, &item(), 3);
+    std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+    std::fs::write(&path, serde_json::to_string(&artifact)?)?;
+    store.append(&span_at(
+        "run_started",
+        "8",
+        Some("2026-12-10T20:00:00+00:00"),
+        json!({"relay_slice": 2, "relay_from_run": 3}),
+    ))?;
+    let paused = CheckpointRecord::open(
+        &item(),
+        8,
+        "cp-relay".into(),
+        &CheckpointRequest {
+            question: "Which?".into(),
+            position: "half way".into(),
+            timeout_s: None,
+        },
+        "2026-12-10T21:00:00Z",
+        Some("wt".into()),
+        None,
+    );
+    CheckpointStore::open(store.home())?.save(&paused)?;
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_path(&work);
+    let mut resume = job(998.0);
+    resume.payload = Some(json!({"resume": {"token": "cp-relay", "answer": "that one"}}));
+    let mut now = clock(&[]);
+
+    run_one(
+        &gh, &agent, &store, &cfg, None, None, &resume, 12, None, &mut now,
+    );
+
+    let prompt = &agent.builder_calls()[0].prompt;
+    assert!(prompt.contains("Relay slice 2 of at most 2"), "{prompt}");
+    assert!(prompt.contains("the second half"));
+    Ok(())
+}
+
+#[test]
+fn a_note_that_is_a_link_or_tracked_is_not_handed_off() -> Checked {
+    let (_, work) = relay_checkout()?;
+    let agent = FakeAgentRunner::new().with_worktree_path(&work);
+    let note = work.join(spiral_core::relay::NOTE_FILE);
+    let elsewhere = work.with_file_name("secret");
+    std::fs::write(&elsewhere, r#"{"remaining":"s","open_questions":[]}"#)?;
+    std::os::unix::fs::symlink(&elsewhere, &note)?;
+    let read = spiral_exec::relay::note(&agent, &work, "wt");
+    assert!(matches!(&read, Some(Err(why)) if why.contains("not a regular file")));
+
+    std::fs::remove_file(&note)?;
+    std::fs::write(&note, "x".repeat(70_000))?;
+    let read = spiral_exec::relay::note(&agent, &work, "wt");
+    assert!(matches!(&read, Some(Err(why)) if why.contains("64 KiB")));
+
+    // Excluded and removed before a run.
+    leave_note(&work)?;
+    spiral_exec::relay::prepare(&agent, &work, "wt")?;
+    assert!(!note.exists());
+    leave_note(&work)?;
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&work)
+        .args(["status", "--porcelain"])
+        .output()?;
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+    Ok(())
+}
+
+#[test]
+fn a_committed_note_stops_the_handoff() -> Checked {
+    let (cfg, work) = relay_checkout()?;
+    leave_note(&work)?;
+    for args in [
+        &["add", "-f", spiral_core::relay::NOTE_FILE][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "note",
+        ][..],
+    ] {
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(&work)
+            .args(args)
+            .status()?
+            .success());
+    }
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 0)
+        .with_worktree_commits(1)
+        .with_worktree_path(&work);
+    let store = store("relay-tracked");
+    let mut now = clock(&[]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        7,
+        None,
+        &mut now,
+    );
+
+    assert_eq!(
+        outcome,
+        RunOutcome::Finished {
+            run: 7,
+            status: "split".into()
+        }
+    );
+    assert!(gh
+        .comments()
+        .iter()
+        .any(|c| c.body.contains("is tracked by git")));
+    Ok(())
 }

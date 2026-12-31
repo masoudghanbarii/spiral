@@ -14,7 +14,8 @@
 //! `transcript` module.
 
 use spiral_core::run_summary;
-use spiral_core::transcript::run_log_name_matches;
+use spiral_core::span::ItemRef;
+use spiral_core::transcript::{run_log_header_matches, run_log_name_matches};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -29,19 +30,35 @@ pub const RUNS: &str = "logs/runs";
 /// is the newest, ties cut by the greater name (the daemon's names start
 /// with a timestamp, so an even tie still prefers the newer run log).
 /// `None` - also when the runs directory does not exist, or when
-/// nothing matches - reads as "no transcript for this run".
-pub fn find_run_log(root: &Path, run: u64, issue: u64) -> Option<PathBuf> {
-    newest_run_log(&[root.join(RUNS)], run, issue)
+/// nothing matches - reads as "no transcript for this run". Only a log
+/// of the item's own repo matches ([`log_belongs`]).
+pub fn find_run_log(root: &Path, run: u64, item: &ItemRef) -> Option<PathBuf> {
+    newest_run_log(&[root.join(RUNS)], run, item)
+}
+
+/// The most of a log's first line read to tell whose it is.
+const HEADER_BYTES: u64 = 4096;
+
+/// Whether a run log's header line names this item's repo and issue
+/// (issue #5329). A log that cannot be read, or has no whole header
+/// line, belongs to nobody.
+pub fn log_belongs(path: &Path, item: &ItemRef) -> bool {
+    let mut head = Vec::new();
+    let read = fs::File::open(path).and_then(|f| f.take(HEADER_BYTES).read_to_end(&mut head));
+    let end = head.iter().position(|&byte| byte == b'\n');
+    read.is_ok()
+        && end
+            .is_some_and(|end| run_log_header_matches(&String::from_utf8_lossy(&head[..end]), item))
 }
 
 /// [`find_run_log`] across the directories that hold logs themselves: the
 /// newest match of them all, whichever directory it is in.
-pub fn newest_run_log(dirs: &[PathBuf], run: u64, issue: u64) -> Option<PathBuf> {
+pub fn newest_run_log(dirs: &[PathBuf], run: u64, item: &ItemRef) -> Option<PathBuf> {
     let entries = dirs.iter().filter_map(|dir| fs::read_dir(dir).ok());
     let mut best: Option<(fs::Metadata, PathBuf)> = None;
     for entry in entries.flat_map(|entries| entries.flatten()) {
         let name = entry.file_name().to_string_lossy().to_string();
-        if !run_log_name_matches(&name, run, issue) {
+        if !run_log_name_matches(&name, run, item.issue) {
             continue;
         }
         let Ok(metadata) = entry.metadata() else {
@@ -62,7 +79,7 @@ pub fn newest_run_log(dirs: &[PathBuf], run: u64, issue: u64) -> Option<PathBuf>
                 }
             }
         };
-        if newer {
+        if newer && log_belongs(&path, item) {
             best = Some((metadata, path));
         }
     }
@@ -157,8 +174,8 @@ pub fn snapshot_for_log(home: &Path, name: &str) -> run_summary::Snapshot {
 /// The newest archived snapshot of one run of one work item (issue
 /// #117), as the Run tab's gate reads it: the log [`find_run_log`]
 /// names, observed for stamp and presence.
-pub fn snapshot_for_run(home: &Path, run: u64, issue: u64) -> run_summary::Snapshot {
-    let Some(log) = find_run_log(home, run, issue) else {
+pub fn snapshot_for_run(home: &Path, run: u64, item: &ItemRef) -> run_summary::Snapshot {
+    let Some(log) = find_run_log(home, run, item) else {
         return run_summary::Snapshot::absent();
     };
     let name = log
