@@ -1479,59 +1479,73 @@ pub fn run_one(
     let native_resume =
         release.filter(|block| run_control::field(block, "action") == Some("resume"));
     // The relay handoff this run picks up (issue #5230). A person's retry
-    // starts over; a resume has its own record.
-    let handoff = if config.relay.enabled
-        && release.is_none()
-        && spiral_core::checkpoint::resume_request(job.payload.as_ref()).is_none()
-        && spiral_core::quota::resume_request(job.payload.as_ref()).is_none()
-        && job
-            .payload
-            .as_ref()
-            .and_then(|payload| payload.get("action"))
-            .and_then(Value::as_str)
-            != Some("retry")
+    // starts over. A resume (issue #4678, #158, #160) carries on the interrupted run's
+    // slice, so `max_slices` still counts.
+    let resumed_run = release
+        .and_then(|block| block.get("run").and_then(Value::as_u64))
+        .or_else(|| {
+            let token = spiral_core::checkpoint::resume_request(job.payload.as_ref())?.token;
+            let records =
+                spiral_store::checkpoint_store::CheckpointStore::open(store.home()).ok()?;
+            records.load(&token).ok().flatten().map(|record| record.run)
+        })
+        .or_else(|| {
+            let token = spiral_core::quota::resume_request(job.payload.as_ref())?;
+            let records = spiral_store::retry_store::RetryStore::open(store.home()).ok()?;
+            records.load(token).ok().flatten().map(|record| record.run)
+        });
+    let picked = if !config.relay.enabled {
+        Ok((1, None))
+    } else if let Some(run) = resumed_run {
+        crate::relay::resumed(agent, store, item, std::path::Path::new(repo_dir), run)
+    } else if job
+        .payload
+        .as_ref()
+        .and_then(|payload| payload.get("action"))
+        .and_then(Value::as_str)
+        == Some("retry")
     {
-        match crate::relay::pickup(agent, store, item, std::path::Path::new(repo_dir)) {
-            Ok(handoff) => handoff,
-            Err(why) => {
-                let ts = iso(Some(now())).unwrap_or_default();
-                append(
-                    store,
-                    &run_denied_span(
-                        item,
-                        run,
-                        &ts,
-                        &config.factory_version,
-                        RELAY_ARTIFACT_INVALID,
-                        job.owner.as_deref(),
-                        &why,
-                    ),
-                );
-                let _ = github.comment(
-                    &repo_full,
-                    item.issue,
-                    &report_comment(
-                        Phase::Fail,
-                        run,
-                        "none",
-                        &format!(
-                            "The relay handoff cannot be used, so this slice did not \
-                             start: {why}. Retry the item to start the task over."
-                        ),
-                        &config.home.marker,
-                    ),
-                );
-                return RunOutcome::Denied {
-                    repo: repo_full,
-                    reason: RELAY_ARTIFACT_INVALID.to_string(),
-                };
-            }
-        }
+        Ok((1, None))
     } else {
-        None
+        crate::relay::pickup(agent, store, item, std::path::Path::new(repo_dir))
+            .map(|found| (found.as_ref().map_or(1, |h| h.artifact.slice + 1), found))
     };
-    let slice = handoff.as_ref().map_or(1, |h| h.artifact.slice + 1);
-
+    let (slice, handoff) = match picked {
+        Ok(picked) => picked,
+        Err(why) => {
+            let ts = iso(Some(now())).unwrap_or_default();
+            append(
+                store,
+                &run_denied_span(
+                    item,
+                    run,
+                    &ts,
+                    &config.factory_version,
+                    RELAY_ARTIFACT_INVALID,
+                    job.owner.as_deref(),
+                    &why,
+                ),
+            );
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    "none",
+                    &format!(
+                        "The relay handoff cannot be used, so this slice did not \
+                         start: {why}. Retry the item to start the task over."
+                    ),
+                    &config.home.marker,
+                ),
+            );
+            return RunOutcome::Denied {
+                repo: repo_full,
+                reason: RELAY_ARTIFACT_INVALID.to_string(),
+            };
+        }
+    };
     // The subscription-runner flag gate (issue #162): the dispatch
     // layer resolves the canonical flag itself. When the job's resolved
     // fleet dispatches through the owner's subscription and the flag is
@@ -2138,15 +2152,16 @@ pub fn run_one(
         // The next relay slice stands on the last one's commits.
         .or_else(|| handoff.as_ref().map(|h| h.artifact.worktree.clone()))
         .unwrap_or_else(|| worktree_name(item, &ts0));
-    // The last slice's note and mark do not speak for this one.
+    // No earlier run's note or mark speaks for this one.
+    if config.relay.enabled {
+        if let Err(why) = crate::relay::prepare(agent, std::path::Path::new(repo_dir), &wt) {
+            // `save` still refuses a tracked note.
+            eprintln!("spiral runner: run {run} relay: {why}");
+        }
+    }
     if handoff.is_some() {
         if let Some(dir) = agent.worktree_path(std::path::Path::new(repo_dir), &wt) {
-            for file in [
-                spiral_core::relay::NOTE_FILE,
-                spiral_core::runner::STATUS_FILE,
-            ] {
-                let _ = std::fs::remove_file(dir.join(file));
-            }
+            let _ = std::fs::remove_file(dir.join(spiral_core::runner::STATUS_FILE));
         }
     }
     // The Rust runner's transcript path, in the comment and the span.
@@ -4278,19 +4293,21 @@ pub fn run_one(
     let relayed: Option<Result<PathBuf, String>> =
         relay_note.filter(|_| status == "split").map(|note| {
             let note = note?;
+            let scrub = |text: &str| match lease.as_ref() {
+                Some(ticket) => ticket.redact_output(text),
+                None => text.to_string(),
+            };
             if slice >= config.relay.max_slices {
+                let left = spiral_core::redact::redact(&scrub(&note.remaining));
                 return Err(format!(
                     "the task used all {} relay slices; still left: {}",
                     config.relay.max_slices,
-                    spiral_core::redact::redact(&note.remaining)
+                    left.chars().take(RELAY_COMMENT_CHARS).collect::<String>()
                 ));
             }
             let transcript = std::fs::read_to_string(store.home().join("runs").join(&log_name))
                 .unwrap_or_default();
-            let transcript = match lease.as_ref() {
-                Some(ticket) => ticket.redact_output(&transcript),
-                None => transcript,
-            };
+            let transcript = scrub(&transcript);
             crate::relay::save(
                 agent,
                 store,
@@ -4305,6 +4322,7 @@ pub fn run_one(
                     transcript: &transcript,
                     note: &note,
                     previous: handoff.as_ref().map(|h| &h.artifact),
+                    scrub: &scrub,
                 },
             )
         });
@@ -7309,6 +7327,9 @@ pub fn serve(
 /// The denial of a run whose waiting handoff cannot be used.
 const RELAY_ARTIFACT_INVALID: &str = "relay_artifact_invalid";
 
+/// The most of the note a public comment quotes.
+const RELAY_COMMENT_CHARS: usize = 500;
+
 /// The job of the next relay slice.
 fn relay_job(job: &IntakeJob) -> IntakeJob {
     let mut next = job.clone();
@@ -7317,6 +7338,7 @@ fn relay_job(job: &IntakeJob) -> IntakeJob {
         payload.insert("action".into(), json!("relay"));
         payload.remove("resume");
         payload.remove("quota_resume");
+        payload.remove(run_control::PAYLOAD_KEY);
     }
     next
 }

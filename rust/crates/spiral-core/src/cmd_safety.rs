@@ -127,6 +127,11 @@ pub fn inspect(command: &str) -> CommandVerdict {
     if trimmed.is_empty() {
         return CommandVerdict::Allow;
     }
+    if writes_canon(trimmed) {
+        return CommandVerdict::Reject {
+            reason: CANON_REFUSAL.to_string(),
+        };
+    }
     let mut current = trimmed.to_string();
     let mut reasons: Vec<String> = Vec::new();
     for _ in 0..MAX_REWRITE_PASSES {
@@ -153,6 +158,43 @@ pub fn inspect(command: &str) -> CommandVerdict {
         Some(reasons.join("; "))
     };
     with_deadline(&current, DEFAULT_COMMAND_DEADLINE_SECS, reason)
+}
+
+/// Why a canon write is refused (issue #5220).
+const CANON_REFUSAL: &str = "the canon is written by people: an agent run never runs \
+     `spiral canon add` or writes `memory/canon.jsonl`";
+
+/// Whether a command adds to the canon, by the CLI or through its file. A
+/// deterrent read off the command's text, not a boundary.
+fn writes_canon(command: &str) -> bool {
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')'))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let adds = words.windows(2).any(|pair| pair == ["canon", "add"]) && command.contains("spiral");
+    let names_file = command.contains("canon.jsonl");
+    let writes = command.contains('>')
+        || words.iter().any(|word| {
+            let name = word.rsplit('/').next().unwrap_or(word);
+            matches!(
+                name,
+                "tee"
+                    | "cp"
+                    | "mv"
+                    | "rm"
+                    | "ln"
+                    | "dd"
+                    | "sed"
+                    | "truncate"
+                    | "install"
+                    | "python"
+                    | "python3"
+                    | "perl"
+                    | "ruby"
+                    | "node"
+            )
+        });
+    adds || (names_file && writes)
 }
 
 /// The deadline half of [`inspect`], on any command: an already-`timeout`
@@ -875,6 +917,8 @@ pub fn contract_block(deadline_secs: u64) -> String {
          most the command deadline.",
         "- Never re-run work whose completion handle, sentinel file or the \
          run's recorded exit shows it already finished.",
+        "- The canon is written by people: never run `spiral canon add` or write \
+         `memory/canon.jsonl`.",
         "- Every violation the transcript shows becomes a \
          `command_safety_intervention` span on the run's trail.",
     ]
@@ -886,6 +930,24 @@ pub fn contract_block(deadline_secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_canon_write_is_refused_and_a_read_is_not() {
+        for command in [
+            "spiral canon add --subject s --author a x",
+            "sh -c '/usr/bin/spiral canon add x'",
+            "echo '{}' >> ~/.spiral/memory/canon.jsonl",
+            "cp other ~/.spiral/memory/canon.jsonl",
+        ] {
+            assert!(
+                matches!(inspect(command), CommandVerdict::Reject { .. }),
+                "{command}"
+            );
+        }
+        for command in ["spiral canon list", "grep canon.jsonl src/lib.rs"] {
+            assert_eq!(inspect(command), CommandVerdict::Allow, "{command}");
+        }
+    }
 
     /// The reference item the span tests route to: the issue this layer
     /// ships for.

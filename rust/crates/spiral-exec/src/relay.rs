@@ -43,6 +43,49 @@ pub fn pickup(
     let Some((from_run, slice)) = relay::pending(&store.read_item(item).spans) else {
         return Ok(None);
     };
+    load(agent, store, item, repo_dir, from_run, slice).map(Some)
+}
+
+/// Where the interrupted run `run` stood (issue #5230): its slice, and the
+/// handoff it had picked up. A resume carries on that slice, so it must not
+/// count from 1 again.
+pub fn resumed(
+    agent: &dyn AgentRunner,
+    store: &TraceStore,
+    item: &ItemRef,
+    repo_dir: &Path,
+    run: u64,
+) -> Result<(u64, Option<Pickup>), String> {
+    let spans = store.read_item(item).spans;
+    let started = spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == "run_started" && span.run == Some(run));
+    let number = |key: &str| started.and_then(|span| span.attrs.get(key)?.as_u64());
+    let slice = number(relay::ATTR_SLICE).unwrap_or(1);
+    let Some(from_run) = number(relay::ATTR_FROM_RUN) else {
+        return Ok((slice, None));
+    };
+    let pickup = load(
+        agent,
+        store,
+        item,
+        repo_dir,
+        from_run,
+        slice.saturating_sub(1),
+    )?;
+    Ok((slice, Some(pickup)))
+}
+
+/// The artifact run `from_run` wrote at the end of slice `slice`.
+fn load(
+    agent: &dyn AgentRunner,
+    store: &TraceStore,
+    item: &ItemRef,
+    repo_dir: &Path,
+    from_run: u64,
+    slice: u64,
+) -> Result<Pickup, String> {
     let path = artifact_path(store, item, from_run);
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("relay artifact {}: {e}", path.display()))?;
@@ -59,14 +102,19 @@ pub fn pickup(
             artifact.worktree
         ));
     }
-    Ok(Some(Pickup {
+    Ok(Pickup {
         from_run,
         artifact,
         path,
-    }))
+    })
 }
 
-/// The note in the run's worktree, `None` when there is none.
+/// The most bytes of a note that are read.
+pub const MAX_NOTE_BYTES: u64 = 64 * 1024;
+
+/// The note in the run's worktree, `None` when there is none. The agent owns
+/// that path: only a small regular file is read, so a link cannot lead the
+/// read elsewhere, and no error quotes the content.
 pub fn note(
     agent: &dyn AgentRunner,
     repo_dir: &Path,
@@ -75,11 +123,81 @@ pub fn note(
     let path = agent
         .worktree_path(repo_dir, worktree)?
         .join(relay::NOTE_FILE);
-    match std::fs::read_to_string(path) {
-        Ok(text) => Some(relay::parse_note(&text)),
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() => Some(Err("relay note: not a regular file".to_string())),
+        Ok(meta) if meta.len() > MAX_NOTE_BYTES => Some(Err("relay note: over 64 KiB".to_string())),
+        Ok(_) => Some(read_note(&path)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => Some(Err(format!("relay note: {e}"))),
+        Err(_) => Some(Err("relay note: cannot be read".to_string())),
     }
+}
+
+fn read_note(path: &Path) -> Result<Note, String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    // Bounded again: the file may have grown since it was measured.
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_NOTE_BYTES).read_to_string(&mut text))
+        .map_err(|_| "relay note: cannot be read".to_string())?;
+    relay::parse_note(&text)
+}
+
+/// Before a relay run: keep git from picking the note up, and drop one an
+/// earlier run left. A tracked note is left for [`save`] to refuse.
+pub fn prepare(agent: &dyn AgentRunner, repo_dir: &Path, worktree: &str) -> Result<(), String> {
+    exclude(repo_dir)?;
+    let Some(dir) = agent.worktree_path(repo_dir, worktree) else {
+        return Ok(());
+    };
+    if tracked(&dir)? {
+        return Ok(());
+    }
+    match std::fs::remove_file(dir.join(relay::NOTE_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("relay: an old note cannot be removed: {e}")),
+    }
+}
+
+/// Name the note in the checkout's `info/exclude`, which its worktrees share.
+fn exclude(repo_dir: &Path) -> Result<(), String> {
+    let found = git(repo_dir, &["rev-parse", "--git-path", "info/exclude"])?;
+    if !found.status.success() {
+        return Err("relay: the checkout has no info/exclude".to_string());
+    }
+    let path = repo_dir.join(String::from_utf8_lossy(&found.stdout).trim_end());
+    let old = match std::fs::read_to_string(&path) {
+        Ok(old) => old,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("relay: info/exclude: {e}")),
+    };
+    let line = format!("/{}", relay::NOTE_FILE);
+    if old.lines().any(|have| have == line) {
+        return Ok(());
+    }
+    let gap = if old.is_empty() || old.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, format!("{old}{gap}{line}\n")))
+        .map_err(|e| format!("relay: info/exclude: {e}"))
+}
+
+/// Whether the branch or index holds the note.
+fn tracked(dir: &Path) -> Result<bool, String> {
+    Ok(!git(dir, &["ls-files", "-z", "--", relay::NOTE_FILE])?
+        .stdout
+        .is_empty())
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    crate::branch_status::output_within(
+        Command::new("git").arg("-C").arg(dir).args(args),
+        Duration::from_secs(60),
+    )
 }
 
 /// What one finished slice hands over.
@@ -94,6 +212,8 @@ pub struct Slice<'a> {
     pub transcript: &'a str,
     pub note: &'a Note,
     pub previous: Option<&'a Artifact>,
+    /// Removes the run's own credential from a text.
+    pub scrub: &'a dyn Fn(&str) -> String,
 }
 
 /// Write the slice's artifact and return its path.
@@ -109,6 +229,12 @@ pub fn save(
     let base = slice
         .base
         .ok_or("relay: the checkout has no base branch to diff against")?;
+    if tracked(&dir)? {
+        return Err(format!(
+            "relay: `{}` is tracked by git; remove it from the branch",
+            relay::NOTE_FILE
+        ));
+    }
     let patch = patch(&dir, base)?;
     let mut commands = slice
         .previous
@@ -131,15 +257,15 @@ pub fn save(
         factory_version: slice.factory_version.to_string(),
         slice: slice.slice,
         worktree: slice.worktree.to_string(),
-        patch: redact(&patch),
+        patch: redact(&(slice.scrub)(&patch)),
         commands,
         open_questions: slice
             .note
             .open_questions
             .iter()
-            .map(|q| redact(q))
+            .map(|q| redact(&(slice.scrub)(q)))
             .collect(),
-        remaining: redact(&slice.note.remaining),
+        remaining: redact(&(slice.scrub)(&slice.note.remaining)),
     };
     let text = serde_json::to_string_pretty(&artifact).map_err(|e| format!("relay: {e}"))?;
     let path = artifact_path(store, slice.item, slice.run);
