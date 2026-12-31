@@ -9151,14 +9151,15 @@ fn a_cli_park_is_retried_into_a_new_run() {
         None,
         None,
         &job(998.0),
-        7,
+        // Far past the queue's own counter, which other tests advance.
+        7_000,
         None,
         &mut now,
     );
 
     let spans = store.read_item(&item()).spans;
     let plan = spiral_core::retry::plan(&spans);
-    assert_eq!(plan.map(|plan| plan.of_run), Ok(7));
+    assert_eq!(plan.map(|plan| plan.of_run), Ok(7_000));
     let ticket = Span::new(
         span_id("test", "cli-retry"),
         iso(Some(2000.0)).unwrap_or_default(),
