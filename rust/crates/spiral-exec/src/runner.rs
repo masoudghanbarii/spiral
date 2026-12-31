@@ -3533,26 +3533,29 @@ pub fn run_one(
                 })
         });
         let answered = spiral_core::throughput::answering_model(&turns);
-        append(
-            store,
-            &attribute_model(
-                agent_exit_span(
-                    item,
-                    attempts - 1,
-                    &display,
-                    code,
-                    duration_s,
-                    session.as_deref(),
-                    effort_text,
-                    advisor_text,
-                    terminating_signal,
-                    terminator.as_deref(),
-                    &ts,
-                    version,
-                ),
-                answered,
-            ),
+        let mut exit = agent_exit_span(
+            item,
+            attempts - 1,
+            &display,
+            code,
+            duration_s,
+            session.as_deref(),
+            effort_text,
+            advisor_text,
+            terminating_signal,
+            terminator.as_deref(),
+            &ts,
+            version,
         );
+        // What was asked for, so a level that was changed or dropped is
+        // on the record beside the one that was sent (issue #5259).
+        if let Some(level) = requested_effort {
+            exit.attrs.insert(
+                spiral_core::runner::ATTR_REQUESTED_EFFORT.into(),
+                serde_json::json!(level.as_str()),
+            );
+        }
+        append(store, &attribute_model(exit, answered));
         if !turns.is_empty() {
             let span = model_turns_span(item, run, attempts - 1, &display, &turns, &ts, version);
             append(store, &attribute_model(span, answered));

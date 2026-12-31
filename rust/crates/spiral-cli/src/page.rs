@@ -153,7 +153,8 @@ if(r.started_iso)parts.push('<b>started</b> '+relTime(r.started_iso));
 // named by its token and its window - visibly apart from a model retry.
 (r.quota_retries||[]).forEach(w=>parts.push('quota '+esc(w.token||'?')+' waited '+esc(w.wait_seconds!=null?w.wait_seconds+'s':'?')));
 (r.exits||[]).forEach(x=>parts.push('agent_exit '+relTime(x.ts)+' code '+esc(x.exit_code)
- +(x.effort?' effort '+esc(x.effort):'')+(x.advisor?' advisor '+esc(x.advisor):'')));
+ +(x.effort?' effort '+esc(x.effort):'')
+ +(x.requested_effort&&x.requested_effort!==x.effort?' (asked '+esc(x.requested_effort)+')':'')+(x.advisor?' advisor '+esc(x.advisor):'')));
 if(r.finished_iso)parts.push('<b>finished</b> '+relTime(r.finished_iso)+' '+fmtS(r.duration_s)
  +(r.effort||r.advisor?' <span class="dim">'+(r.effort?'effort '+esc(r.effort):'')
  +(r.effort&&r.advisor?' ':'')+(r.advisor?'advisor '+esc(r.advisor):'')+'</span>':''));

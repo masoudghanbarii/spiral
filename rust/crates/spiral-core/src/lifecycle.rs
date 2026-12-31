@@ -1118,7 +1118,7 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                     && r.get("issue").cloned().unwrap_or(Value::Null) == want_issue
                     && r.get("status").map(|v| v.is_null()).unwrap_or(true)
             }) {
-                let exit_line = serde_json::json!({
+                let mut exit_line = serde_json::json!({
                     "model": entry.get("model").cloned().unwrap_or(Value::Null),
                     "exit_code": entry.get("exit_code").cloned().unwrap_or(Value::Null),
                     "duration_s": entry.get("duration_s").cloned().unwrap_or(Value::Null),
@@ -1127,6 +1127,10 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
                     "advisor": entry.get("advisor").cloned().unwrap_or(Value::Null),
                     "ts": entry.get("ts").cloned().unwrap_or(Value::Null),
                 });
+                // Only where a level was asked for (issue #5259).
+                if let Some(asked) = entry.get(crate::runner::ATTR_REQUESTED_EFFORT) {
+                    exit_line[crate::runner::ATTR_REQUESTED_EFFORT] = asked.clone();
+                }
                 let o = runs[ri].as_object_mut().unwrap();
                 o.entry("exits".to_string())
                     .or_insert_with(|| Value::Array(vec![]))

@@ -175,8 +175,9 @@ impl Services {
                 if path.contains("/check-runs") && self.vanishes.load(Ordering::Relaxed) =>
             {
                 let first = self.looks.fetch_add(1, Ordering::Relaxed) == 0;
-                let mut runs =
-                    vec![json!({ "name": "tests", "status": "completed", "conclusion": "success" })];
+                let mut runs = vec![
+                    json!({ "name": "tests", "status": "completed", "conclusion": "success" }),
+                ];
                 if first {
                     runs.push(json!({ "name": "slow", "status": "in_progress" }));
                 }

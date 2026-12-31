@@ -784,7 +784,9 @@ impl Desk<'_> {
         let mut wait = 10;
         let mut again: Option<Rerun> = None;
         let kept = |error: std::io::Error| {
-            Trouble::for_good(format!("What was seen of the checks cannot be kept: {error}"))
+            Trouble::for_good(format!(
+                "What was seen of the checks cannot be kept: {error}"
+            ))
         };
         let mut watch = Watch::load(self.work.folder, &commit).map_err(kept)?;
         let mut unread = 0;
