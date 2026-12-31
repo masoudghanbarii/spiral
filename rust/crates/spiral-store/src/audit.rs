@@ -65,11 +65,13 @@ pub fn audited_removal<E>(
     let Some(remaining) = remove().map_err(RemovalError::Remove)? else {
         return Ok(false);
     };
-    record(home, removal, remaining.map_err(RemovalError::Audit)?).map_err(RemovalError::Audit)?;
+    // The removal is saved: an uncountable remainder is left null, never a
+    // reason to drop the record.
+    record(home, removal, remaining.ok()).map_err(RemovalError::Audit)?;
     Ok(true)
 }
 
-fn record(home: &Path, removal: &Removal<'_>, remaining: usize) -> io::Result<()> {
+fn record(home: &Path, removal: &Removal<'_>, remaining: Option<usize>) -> io::Result<()> {
     let mut attrs = serde_json::Map::new();
     attrs.insert("action".into(), removal.action.into());
     attrs.insert("target".into(), removal.target.into());
@@ -153,6 +155,19 @@ mod tests {
         let missing = audited_removal(home.path(), &removal(), || Ok::<_, io::Error>(None));
         assert!(matches!(missing, Ok(false)));
         assert!(records(home.path())?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_uncountable_remainder_still_leaves_a_record() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let done = audited_removal(home.path(), &removal(), || {
+            Ok::<_, io::Error>(Some(Err(io::Error::other("unreadable"))))
+        });
+        assert!(matches!(done, Ok(true)));
+        let spans = records(home.path())?;
+        assert_eq!(spans.len(), 1);
+        assert!(spans[0].attrs["remaining"].is_null());
         Ok(())
     }
 

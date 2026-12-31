@@ -68,3 +68,33 @@ fn marks_follow_the_transition_and_detached_items_stay_clearable() -> Tested {
     assert_eq!(feed(&board, &ids).unread, 1);
     Ok(())
 }
+
+#[test]
+fn a_hold_to_confirm_and_an_untimed_block_are_listed_but_a_timed_wait_is_not() -> Tested {
+    let item = ItemRef::parse("o/r#1")?;
+    let with = |id: &str, kind: &str, minute: u8, attrs: serde_json::Value| {
+        let mut span = span(&item, id, kind, minute);
+        span.attrs = attrs.as_object().cloned().unwrap_or_default();
+        span
+    };
+    let kinds = |spans: Vec<Span>| -> Vec<&'static str> {
+        let board = Board::from([(item.clone(), spans)]);
+        feed(&board, &[]).entries.iter().map(|e| e.kind).collect()
+    };
+    let start = with("a", "run_started", 1, json!({}));
+    let wait = with("b", "quota_wait", 2, json!({"token": "t"}));
+    assert!(kinds(vec![start.clone(), wait.clone()]).is_empty());
+    let confirm = with("c", "hold_awaiting_confirmation", 3, json!({"token": "t"}));
+    assert_eq!(
+        kinds(vec![start.clone(), wait, confirm]),
+        ["awaiting_input"]
+    );
+    let refused = with(
+        "d",
+        "run_finished",
+        2,
+        json!({"status": "failed", "blocked": "provider_refusal"}),
+    );
+    assert_eq!(kinds(vec![start, refused]), ["blocked"]);
+    Ok(())
+}

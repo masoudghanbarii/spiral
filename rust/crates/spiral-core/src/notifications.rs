@@ -342,6 +342,15 @@ pub fn detect(spans: &[Span], watch: &mut Watch) -> Vec<AttentionEvent> {
             continue;
         };
         let kind = match to {
+            // A stop no timed wait ends (issue #5188) alerts as a failure;
+            // a usage limit's wait ends by itself.
+            ItemState::Blocked
+                if by_id
+                    .get(transition.span_id.as_str())
+                    .is_some_and(|span| span.kind != crate::quota::WAIT_KIND) =>
+            {
+                RUN_FAILED
+            }
             ItemState::Failed => RUN_FAILED,
             ItemState::Parked => ITEM_PARKED,
             ItemState::Merged => ITEM_MERGED,
@@ -523,6 +532,22 @@ mod tests {
         // without seeding is a replays story, and seeding is the fix.
         let mut fresh = Watch::new();
         assert_eq!(detect(&spans, &mut fresh).len(), 1);
+    }
+
+    #[test]
+    fn a_refused_run_alerts_and_a_timed_wait_does_not() {
+        let start = sp("2026-12-18T09:00:00Z", Some(11), "run_started", json!({}));
+        let refused = sp(
+            "2026-12-18T09:30:00Z",
+            Some(11),
+            "run_finished",
+            json!({"status": "failed", "blocked": "provider_refusal"}),
+        );
+        let events = detect(&[start.clone(), refused], &mut Watch::new());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, RUN_FAILED);
+        let wait = sp("2026-12-18T09:30:00Z", Some(11), "quota_wait", json!({}));
+        assert!(detect(&[start, wait], &mut Watch::new()).is_empty());
     }
 
     #[test]
