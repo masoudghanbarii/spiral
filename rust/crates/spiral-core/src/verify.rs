@@ -202,6 +202,43 @@ pub fn parse_criteria(body: &str) -> Vec<Criterion> {
     criteria
 }
 
+/// The span kind of an item's frozen criteria (issue #5071).
+pub const FROZEN_CRITERIA_KIND: &str = "criteria_frozen";
+
+/// The `criteria_frozen` span: the checklist as the issue body carried it
+/// before an agent first ran on the item. The id names the item alone, so
+/// the store keeps the first one and no later run can replace it.
+pub fn criteria_frozen_span(
+    item: &ItemRef,
+    run: u64,
+    criteria: &[Criterion],
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let attrs = [("criteria".to_string(), serde_json::json!(criteria))]
+        .into_iter()
+        .collect();
+    Span::new(
+        span_id("spiral", &format!("{FROZEN_CRITERIA_KIND}:{item}")),
+        ts.to_string(),
+        Some(item.clone()),
+        Some(run),
+        Stage::Build,
+        FROZEN_CRITERIA_KIND,
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The frozen criteria on an item's trail; `None` when no run froze any.
+pub fn frozen_criteria(spans: &[Span]) -> Option<Vec<Criterion>> {
+    spans
+        .iter()
+        .find(|span| span.kind == FROZEN_CRITERIA_KIND)
+        .map(criteria_from_span)
+}
+
 // ----------------------------------------------------------------- verdict
 
 /// The default character budget of the rendered verifier prompt (issue

@@ -6880,6 +6880,104 @@ fn a_quota_exhaustion_pauses_the_walk_on_a_durable_record() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The freeze (issue #5071): a run records the checklist off the whole
+/// queued body - past the prompt's clip - and a later run of the item
+/// cannot replace it.
+#[test]
+fn a_run_freezes_the_criteria_it_started_with() {
+    let store = store("criteria-freeze");
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new();
+    let cfg = config(&["alpha"]);
+    let bodies = [
+        format!(
+            "{}\n## Acceptance criteria\n\n- [ ] the ask\n",
+            "context ".repeat(2_000)
+        ),
+        "## Acceptance criteria\n\n- [x] something easier\n".to_string(),
+    ];
+    let mut now = clock(&[]);
+    for body in bodies {
+        let mut queued = job(1.0);
+        queued.payload = Some(json!({ "issue": { "body": body } }));
+        let queue = JobQueue::new();
+        let (run, _) = queue.push(queued.clone());
+        run_one(
+            &gh,
+            &agent,
+            &store,
+            &cfg,
+            Some(&queue),
+            None,
+            &queued,
+            run,
+            None,
+            &mut now,
+        );
+    }
+    let frozen =
+        spiral_core::verify::frozen_criteria(&store.read_item(&item()).spans).expect("the freeze");
+    assert_eq!(frozen.len(), 1);
+    assert_eq!(frozen[0].text, "the ask");
+}
+
+/// One account, one window (issue #5051): a pause whose words name no
+/// reset waits for the one another open wait of the provider knows.
+#[test]
+fn a_quota_pause_takes_the_window_another_run_knows() {
+    use spiral_core::quota::RetryStatus;
+    use spiral_store::retry_store::RetryStore;
+
+    let dir = temp_dir("quota-shared-attempts");
+    std::fs::create_dir_all(&dir).expect("the transcripts dir");
+    let agent = FakeAgentRunner::new()
+        .with_build_exit("alpha", 1)
+        .with_attempt_transcript("alpha", "the step failed: insufficient_quota")
+        .with_runs_dir(&dir);
+    let store = store("quota-shared");
+    let mut sibling = quota_record(
+        &ItemRef {
+            owner: "masoudghanbarii".into(),
+            repo: "spiral".into(),
+            issue: 77,
+        },
+        7,
+        "qr-sibling",
+        1,
+        7_200,
+        (7_200.0, 9_000.0),
+        RetryStatus::Open,
+    );
+    sibling.reset_known = true;
+    RetryStore::open(store.home())
+        .expect("the retry store")
+        .save(&sibling)
+        .expect("the sibling wait");
+
+    let cfg = config(&["alpha"]);
+    let queue = JobQueue::new();
+    let queued = job(1.0);
+    let (run, _) = queue.push(queued.clone());
+    let mut now = clock(&[]);
+    let outcome = run_one(
+        &FakeGitHub::new(),
+        &agent,
+        &store,
+        &cfg,
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    match outcome {
+        RunOutcome::QuotaPaused { wait_seconds, .. } => assert_eq!(wait_seconds, 7_200),
+        other => panic!("expected a quota pause, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The resume (test 2 of issue #158): a job whose payload names an
 /// open record's token resumes the wait from the recorded position -
 /// the same worktree, the prompt carrying the window's story, the

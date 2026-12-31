@@ -2488,6 +2488,24 @@ pub fn run_one(
         Ok(_) => {}
         Err(e) => eprintln!("spiral runner: trace store append failed: {e}"),
     }
+    // The acceptance criteria are frozen before the agent starts (issue
+    // #5071): the verifier judges this list, not a body edited later.
+    // Read off the raw payload - the prompt material clips long bodies.
+    if let Some(body) = payload
+        .pointer("/issue/body")
+        .and_then(serde_json::Value::as_str)
+    {
+        append(
+            store,
+            &spiral_core::verify::criteria_frozen_span(
+                item,
+                run,
+                &spiral_core::verify::parse_criteria(body),
+                &ts0,
+                version,
+            ),
+        );
+    }
     if !config.paused_models.is_empty() {
         append(
             store,
@@ -3768,6 +3786,20 @@ pub fn run_one(
         record.hold_resume = config.hold_resume;
         record.resumed_from = quota_resume.as_ref().map(|from| from.token.clone());
         record.job = spiral_core::quota::JobPins::of(job);
+        record.account = pinned
+            .map(|p| p.credential.clone())
+            .or_else(|| config.proxy.as_ref().map(|p| p.credential_id.clone()));
+        // One account, one window (issue #5051). Fail-open: an unreadable
+        // store leaves this run its own window.
+        match spiral_store::retry_store::RetryStore::open(store.home())
+            .map_err(|e| e.to_string())
+            .and_then(|retries| retries.list().map_err(|e| e.to_string()))
+        {
+            Ok(waits) => record.join_window(&waits, t_end),
+            Err(error) => {
+                eprintln!("spiral runner: run {run} quota pause: no shared window ({error})");
+            }
+        }
         record
     });
     // The empty-run gate (issue #177): a run whose agent exited zero
