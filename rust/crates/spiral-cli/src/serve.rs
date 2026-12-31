@@ -7305,6 +7305,49 @@ const QUESTION_ARCHIVE: usize = 100;
 /// The longest answer one request may record.
 const ANSWER_CHARS: usize = 8000;
 
+/// Refuses a question request a web page elsewhere could have made: the
+/// dashboard credential needs no key, so the request itself must show it
+/// is local (issue #4982). A write must also be JSON, which a foreign
+/// page cannot send without a preflight this server never grants.
+fn refuse_foreign_page(request: &Request) -> Option<Vec<u8>> {
+    let loopback = |host: &str| {
+        let name = match host.strip_prefix('[') {
+            Some(rest) => rest.split(']').next().unwrap_or_default(),
+            None => host.split(':').next().unwrap_or_default(),
+        };
+        name.eq_ignore_ascii_case("localhost")
+            || name
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    };
+    let hosts = request.header_all("host");
+    let [host] = hosts.as_slice() else {
+        return Some(inbox_json(403, serde_json::json!({"error": "bad_host"})));
+    };
+    if !loopback(host) {
+        return Some(inbox_json(403, serde_json::json!({"error": "bad_host"})));
+    }
+    let own = [format!("http://{host}"), format!("https://{host}")];
+    if request
+        .header_all("origin")
+        .iter()
+        .any(|origin| !own.iter().any(|o| o == origin))
+    {
+        return Some(inbox_json(403, serde_json::json!({"error": "bad_origin"})));
+    }
+    let json = request.header("content-type").is_some_and(|value| {
+        let media = value.split(';').next().unwrap_or_default();
+        media.trim().eq_ignore_ascii_case("application/json")
+    });
+    if request.method == "POST" && !json {
+        return Some(inbox_json(
+            415,
+            serde_json::json!({"error": "json_required"}),
+        ));
+    }
+    None
+}
+
 /// Whether the caller may read what `item`'s agent asked.
 fn reads_question(credential: Option<&RequestCredential>, item: &str) -> bool {
     credential.is_some_and(|caller| {
@@ -7314,8 +7357,15 @@ fn reads_question(credential: Option<&RequestCredential>, item: &str) -> bool {
 
 /// GET /api/questions (issue #4982): the checkpoint questions this caller
 /// may read, every open one and then the newest closed ones.
-fn api_questions(options: &Options, credential: Option<&RequestCredential>) -> Vec<u8> {
+fn api_questions(
+    options: &Options,
+    credential: Option<&RequestCredential>,
+    request: &Request,
+) -> Vec<u8> {
     use spiral_core::checkpoint::CheckpointStatus;
+    if let Some(refusal) = refuse_foreign_page(request) {
+        return refusal;
+    }
     let records = spiral_store::checkpoint_store::CheckpointStore::open(resolve_home(options))
         .map_err(|error| error.to_string())
         .and_then(|store| store.list().map_err(|error| error.to_string()));
@@ -7365,6 +7415,9 @@ fn api_question_answer(
     credential: Option<&RequestCredential>,
     request: &Request,
 ) -> Vec<u8> {
+    if let Some(refusal) = refuse_foreign_page(request) {
+        return refusal;
+    }
     let body = serde_json::from_slice::<Value>(&request.body).unwrap_or_default();
     let field = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim);
     let token = field("token").filter(|token| {
@@ -16170,7 +16223,7 @@ fn handle_conn(
     } else if path == "/api/notifications" {
         api_notifications(options, &query, credential.as_ref()) // issue #298
     } else if path == "/api/questions" {
-        api_questions(options, credential.as_ref()) // issue #4982
+        api_questions(options, credential.as_ref(), &request) // issue #4982
     } else if path == "/api/inbox" {
         api_inbox(options, credential.as_ref()) // issue #5049
     } else if path == "/api/activity" {

@@ -6338,8 +6338,9 @@ pub fn sweep_expired_checkpoints(
 
 /// Queue the resume of every open pause a person has answered (issue
 /// #4982). The job is for the item the record names, never one the
-/// request chose. A failed issue read leaves the record for the next
-/// pass. Returns how many resumes it queued.
+/// request chose. Nothing is queued unless the item still waits on this
+/// very pause and its issue is open. A failed issue read leaves the
+/// record for the next pass. Returns how many resumes it queued.
 pub fn sweep_answered_checkpoints(
     queue: &JobQueue,
     github: &dyn GitHub,
@@ -6364,6 +6365,26 @@ pub fn sweep_answered_checkpoints(
         if !due_to_requeue(queue, &item) {
             continue;
         }
+        // Denied, cancelled, closed or run again since: the answer is stale.
+        let spans = store.read_item(&item).spans;
+        let paused_at = spans
+            .iter()
+            .find(|span| {
+                span.kind == "checkpoint"
+                    && span.attrs.get("token").and_then(serde_json::Value::as_str)
+                        == Some(record.token.as_str())
+            })
+            .map(|span| &span.ts);
+        if spiral_core::state::fold(&spans).state
+            != Some(spiral_core::state::ItemState::AwaitingInput)
+            || paused_at.is_none_or(|paused| {
+                spans
+                    .iter()
+                    .any(|span| span.kind == "run_started" && &span.ts > paused)
+            })
+        {
+            continue;
+        }
         let repo_full = format!("{}/{}", item.owner, item.repo);
         let issue = match github.issue(&repo_full, item.issue) {
             Ok(issue) => issue,
@@ -6374,10 +6395,12 @@ pub fn sweep_answered_checkpoints(
                 continue;
             }
         };
+        if issue.state != "open" {
+            continue;
+        }
         let mut payload = retry_payload(&issue, &repo_full, None);
         payload["resume"] = serde_json::json!({"token": record.token, "answer": answer});
         // A run id already on the trail would dedup the new spans away.
-        let spans = store.read_item(&item).spans;
         bump_run_ids(spans.iter().filter_map(|span| span.run).max().unwrap_or(0));
         queue.push_elevated(IntakeJob {
             item,

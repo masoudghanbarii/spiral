@@ -6104,6 +6104,23 @@ fn a_checkpoint_mark_pauses_the_run_and_releases_the_slot() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One span on `item()`'s trail, `second` seconds after the epoch.
+fn trail_span(store: &TraceStore, kind: &str, second: u32) {
+    let ts = format!("1970-01-01T00:00:{second:02}Z");
+    let span = Span::new(
+        span_id("spiral", &format!("{kind}-{second}")),
+        ts,
+        Some(item()),
+        Some(29),
+        Stage::Run,
+        kind,
+        "spiral",
+        "v",
+        Default::default(),
+    );
+    assert!(store.append(&span).is_ok());
+}
+
 /// An open pause of `item()` as the runner records one, deadline in the past.
 fn open_pause(
     store: &TraceStore,
@@ -6111,15 +6128,27 @@ fn open_pause(
 ) -> Result<spiral_store::checkpoint_store::CheckpointStore, Box<dyn std::error::Error>> {
     use spiral_core::checkpoint::{CheckpointRecord, CheckpointRequest};
     let checkpoints = spiral_store::checkpoint_store::CheckpointStore::open(store.home())?;
+    let request = CheckpointRequest {
+        question: "Which branch?".into(),
+        position: "the fold".into(),
+        timeout_s: Some(60),
+    };
+    trail_span(store, "run_started", 1);
+    store.append(&spiral_core::runner::checkpoint_span(
+        &item(),
+        29,
+        token,
+        &request,
+        None,
+        None,
+        "1970-01-01T00:00:02Z",
+        "v",
+    ))?;
     checkpoints.save(&CheckpointRecord::open(
         &item(),
         29,
         token.into(),
-        &CheckpointRequest {
-            question: "Which branch?".into(),
-            position: "the fold".into(),
-            timeout_s: Some(60),
-        },
+        &request,
         "1970-01-01T00:00:00Z",
         None,
         Some(("1970-01-01T00:01:00Z".into(), 60.0)),
@@ -6176,6 +6205,39 @@ fn an_answered_pause_is_queued_once_for_the_item_that_asked(
         ended.status,
         spiral_core::checkpoint::CheckpointStatus::Resumed
     );
+    Ok(())
+}
+
+/// Issue #4982: an answer to a pause the item has moved past is not
+/// queued: denied, cancelled, closed, run again, or a closed issue.
+#[test]
+fn a_stale_answer_is_never_queued() -> Result<(), Box<dyn std::error::Error>> {
+    let cases: [(&str, &[&str]); 5] = [
+        ("denied", &["run_denied"]),
+        ("cancelled", &["checkpoint_cancelled"]),
+        ("closed", &["issue_closed"]),
+        ("rerun", &["run_started", "checkpoint"]),
+        ("shut", &[]),
+    ];
+    for (name, later) in cases {
+        let store = store(&format!("checkpoint-stale-{name}"));
+        let mut issue = issue();
+        if name == "shut" {
+            issue.state = "closed".into();
+        }
+        let gh = FakeGitHub::new().with_issue(REPO, 41, issue);
+        let queue = JobQueue::new();
+        let checkpoints = open_pause(&store, "cp-old")?;
+        assert!(checkpoints.record_answer("cp-old", "main", 10.0)?);
+        for (kind, second) in later.iter().zip(3..) {
+            trail_span(&store, kind, second);
+        }
+        assert_eq!(
+            sweep_answered_checkpoints(&queue, &gh, &store, 500.0),
+            0,
+            "{name}"
+        );
+    }
     Ok(())
 }
 

@@ -14,7 +14,7 @@ fn call(port: u16, head: &str, body: &str) -> Result<(u16, Value), Box<dyn std::
     let mut stream = TcpStream::connect(("127.0.0.1", port))?;
     write!(
         stream,
-        "{head}\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}",
+        "{head}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )?;
     let mut answer = String::new();
@@ -63,14 +63,15 @@ fn a_question_is_listed_and_answered_once_within_the_read_scope() -> Tested {
     std::thread::spawn(move || server.serve_forever());
     let asked = |scopes: &str, resources: &str| {
         format!(
-            "GET /api/questions HTTP/1.0\r\nX-Spiral-Scopes: {scopes}\r\n\
+            "GET /api/questions HTTP/1.0\r\nHost: localhost:8321\r\nX-Spiral-Scopes: {scopes}\r\n\
              X-Spiral-Resources: {resources}"
         )
     };
-    let answered = |head: &str| format!("POST /api/questions/answer HTTP/1.0{head}");
+    const JSON: &str = "\r\nHost: 127.0.0.1\r\nContent-Type: application/json";
+    let answered = |head: &str| format!("POST /api/questions/answer HTTP/1.0{JSON}{head}");
     let answer = |token: &str| json!({"token": token, "answer": "main"}).to_string();
 
-    let (status, all) = call(port, "GET /api/questions HTTP/1.0", "")?;
+    let (status, all) = call(port, "GET /api/questions HTTP/1.0\r\nHost: [::1]:8321", "")?;
     assert_eq!(status, 200, "{all}");
     assert_eq!(all["questions"].as_array().map(Vec::len), Some(2), "{all}");
 
@@ -88,9 +89,31 @@ fn a_question_is_listed_and_answered_once_within_the_read_scope() -> Tested {
     let reader = "\r\nX-Spiral-Scopes: read:questions,read:runs";
     assert_eq!(call(port, &answered(reader), &answer("cp-one"))?.0, 403);
 
+    // What a page on another site can send is refused, reads included.
+    for (head, status) in [
+        ("Host: 127.0.0.1\r\nContent-Type: text/plain", 415),
+        ("Host: 127.0.0.1", 415),
+        ("Host: evil.example\r\nContent-Type: application/json", 403),
+        ("Content-Type: application/json", 403),
+        (
+            "Host: 127.0.0.1\r\nOrigin: http://evil.example\r\nContent-Type: application/json",
+            403,
+        ),
+        (
+            "Host: 127.0.0.1\r\nOrigin: null\r\nContent-Type: application/json",
+            403,
+        ),
+    ] {
+        let head = format!("POST /api/questions/answer HTTP/1.0\r\n{head}");
+        assert_eq!(call(port, &head, &answer("cp-one"))?.0, status, "{head}");
+    }
+    let rebound = "GET /api/questions HTTP/1.0\r\nHost: 127.0.0.1.evil.example";
+    assert_eq!(call(port, rebound, "")?.0, 403);
     assert_eq!(call(port, &answered(""), &answer("../x"))?.0, 400);
     assert_eq!(call(port, &answered(""), &answer("cp-gone"))?.0, 404);
-    assert_eq!(call(port, &answered(&limited), &answer("cp-one"))?.0, 200);
+    // The dashboard's own page sends its origin.
+    let own = format!("{limited}\r\nOrigin: http://127.0.0.1");
+    assert_eq!(call(port, &answered(&own), &answer("cp-one"))?.0, 200);
     assert_eq!(call(port, &answered(""), &answer("cp-one"))?.0, 409);
     assert_eq!(
         checkpoints.load("cp-one")?.and_then(|record| record.answer),
