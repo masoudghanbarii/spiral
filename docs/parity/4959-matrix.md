@@ -2,7 +2,7 @@
 
 Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings frames are `SF` (were `S`).
 
-**A row is "works" only after a click-through.** `unverified` means code handles it. `missing` includes menu lines the app does not show. TKEE = tooltip, keyboard path, error state, empty state, each proven per row (`----` none). A row is `works` only with handler, real state, persistence after restart, all four of TKEE, a test and click-through.
+**A row is "works" only after a click-through.** `unverified` means code handles it. `missing` includes menu lines the app does not show. TKEE = tooltip, keyboard path, error state, empty state, each proven per row (`----` none). A row is `works` only with handler, real state, persistence after restart, all four of TKEE, a test and click-through. Owner, 2026-12-31: a control that has no possible empty state (a toggle or a button) needs no empty state; write `n` in that place (`TKEn`). Lists and content that can be empty still need it.
 
 ## Rules (owner, binding)
 
