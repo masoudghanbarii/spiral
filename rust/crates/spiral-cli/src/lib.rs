@@ -15,6 +15,7 @@ pub mod assignment;
 pub mod automation;
 pub mod batch;
 pub mod ci;
+pub mod classify;
 pub mod client_bundle;
 pub mod config_diff;
 pub mod connect;

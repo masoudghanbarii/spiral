@@ -29,7 +29,7 @@ use crate::run_recheck::{self, Recheck};
 use serde_json::{json, Value};
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
-use spiral_core::cleanup::{CleanupPhase, CleanupRunner};
+use spiral_core::cleanup::{CleanupPhase, CleanupRunner, StepOutcome};
 use spiral_core::context::ContextPropagationConfig;
 use spiral_core::credential_resolution::{
     resolve as resolve_credential, CredentialCandidate, CredentialSourceKind,
@@ -2314,6 +2314,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_resume,
             );
             if holds.cancel_requested(&record.token) {
@@ -2893,6 +2894,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_end,
             );
             eprintln!(
@@ -3033,6 +3035,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_end,
             );
             eprintln!(
@@ -3126,6 +3129,8 @@ pub fn run_one(
     let mut started: Option<(String, Option<String>)> = None;
     // The newest attempt's last words (issue #5100), for the finish.
     let mut last_reply: Option<String> = None;
+    // What its notification will say (issue #5007).
+    let mut notice = None;
     // The model that answered the successful attempt (issue #4935).
     let mut started_answered: Option<String> = None;
     let mut started_effort: Option<EffortLevel> = None;
@@ -3371,6 +3376,7 @@ pub fn run_one(
                 &mut lease,
                 rotation.as_ref(),
                 "failed",
+                run,
                 t_end,
             );
             eprintln!(
@@ -3604,10 +3610,12 @@ pub fn run_one(
         // - a missing log is never a failure, it is nothing to judge.
         let transcript =
             std::fs::read_to_string(store.home().join("runs").join(&log_name)).unwrap_or_default();
-        last_reply = spiral_core::failure_reason::excerpt(&match lease.as_ref() {
+        let said = match lease.as_ref() {
             Some(ticket) => ticket.redact_output(&transcript),
             None => transcript.clone(),
-        });
+        };
+        last_reply = spiral_core::failure_reason::excerpt(&said);
+        notice = Some(spiral_core::notification_content::build(&said));
         for span in spiral_core::cmd_safety::guard_spans_for_attempt(
             &transcript,
             item,
@@ -4727,6 +4735,12 @@ pub fn run_one(
                     serde_json::json!(words),
                 );
             }
+            if let Some(notice) = notice.filter(|_| status != "success") {
+                finished.attrs.insert(
+                    spiral_core::notification_content::NOTICE_ATTR.into(),
+                    serde_json::json!(notice),
+                );
+            }
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
                 append(store, &finished);
                 // An operational stop is not a failure of the work (issue
@@ -4897,6 +4911,7 @@ pub fn run_one(
         &mut lease,
         rotation.as_ref(),
         &status,
+        run,
         t_end,
     );
 
@@ -5182,6 +5197,7 @@ fn finish_run_teardown(
     lease: &mut Option<crate::credproxy::LeaseTicket>,
     rotation: Option<&crate::rotation::RotationTicket>,
     status: &str,
+    run: u64,
     t_end: f64,
 ) {
     let mut teardown = CleanupRunner::new();
@@ -5193,13 +5209,15 @@ fn finish_run_teardown(
     }
     if status != "checkpoint" {
         teardown.named(CleanupPhase::Stream, "in-flight label", || {
-            let _ = github.remove_label(repo_full, item.issue, &config.home.label);
-            Ok(())
+            github
+                .remove_label(repo_full, item.issue, &config.home.label)
+                .map_err(|e| e.to_string())
         });
         if !config.home.login.is_empty() {
             teardown.named(CleanupPhase::Stream, "assignee", || {
-                let _ = github.remove_assignee(repo_full, item.issue, &config.home.login);
-                Ok(())
+                github
+                    .remove_assignee(repo_full, item.issue, &config.home.login)
+                    .map_err(|e| e.to_string())
             });
         }
     }
@@ -5252,13 +5270,28 @@ fn finish_run_teardown(
             Ok(())
         });
     }
-    // The steps' outcomes are advisory (issue #3916): the walk already
-    // logged one record per failed step; nothing here propagates into
-    // run state.
+    // The steps' outcomes are advisory (issue #3916): nothing here
+    // changes run state; a failed step is recorded so the operator sees
+    // it (issue #4905).
     let mut log = |name: &str, text: &str| {
         eprintln!("spiral runner: cleanup step '{name}' failed: {text}");
     };
-    let _ = teardown.run(&mut log);
+    for failed in teardown
+        .run(&mut log)
+        .iter()
+        .filter(|step| matches!(step.outcome, StepOutcome::Failed(_)))
+    {
+        append(
+            store,
+            &spiral_core::background_failure::failed_span(
+                item,
+                run,
+                &failed.name,
+                &spiral_core::lifecycle::iso(Some(t_end)).unwrap_or_default(),
+                &config.factory_version,
+            ),
+        );
+    }
 }
 
 /// Whether the agent posted its `· summary` comment for this run (the

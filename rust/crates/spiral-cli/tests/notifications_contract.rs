@@ -100,10 +100,15 @@ fn cleanup(home: &std::path::Path) {
 
 /// One loopback GET; the response head parsed just enough to route on.
 fn get(port: u16, path: &str) -> (u16, Vec<u8>, HashMap<String, String>) {
+    get_with(port, path, "")
+}
+
+/// [`get`] with more request header lines, each ended by CRLF.
+fn get_with(port: u16, path: &str, more: &str) -> (u16, Vec<u8>, HashMap<String, String>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{more}Connection: close\r\n\r\n")
                 .as_bytes(),
         )
         .unwrap();
@@ -333,4 +338,38 @@ fn the_log_file_lives_where_the_contract_says() {
     assert_eq!(text.lines().count(), 1, "one line per event");
     cleanup(&home);
     cleanup(&other);
+}
+
+/// Issue #5007: an agent's words reach only a reader of that item's runs.
+#[test]
+fn a_runs_words_need_the_right_to_read_its_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let home = temp_dir("run-words");
+    let event = serde_json::json!({
+        "v": 1, "kind": "run_failed", "item": ITEM, "ts": "2026-12-31T09:00:00Z",
+        "span_id": "words1", "detail": "I could not build it.", "factory": "f",
+        "source": "daemon", "origin": "assistant", "tool_output": false
+    });
+    append_events(&home, &[serde_json::from_value(event)?])?;
+    let port = start_server(&home);
+    let detail = |headers: &str| {
+        let (status, body, _) = get_with(port, "/api/notifications", headers);
+        assert_eq!(status, 200);
+        let payload = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+        payload["notifications"]["events"][0]["detail"].clone()
+    };
+    assert_eq!(detail(""), "I could not build it.");
+    assert_eq!(
+        detail("X-Spiral-Scopes: read:notifications\r\n"),
+        "the run failed"
+    );
+    assert_eq!(
+        detail(
+            "X-Spiral-Scopes: read:notifications,read:runs\r\n\
+             X-Spiral-Resources: notifications\r\n"
+        ),
+        "the run failed",
+        "the item is outside the allow-list"
+    );
+    cleanup(&home);
+    Ok(())
 }

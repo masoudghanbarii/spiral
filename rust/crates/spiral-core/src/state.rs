@@ -391,6 +391,13 @@ pub struct ItemView {
     /// The newest span in one line (`app::summary`), the row's preview.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub preview: String,
+    /// What kind of work this is (issue #4972); `None` while unclassified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_type: Option<crate::work_type::WorkType>,
+    /// Steps beside the newest run that failed without stopping it
+    /// (issue #4905).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background_failures: Vec<crate::background_failure::BackgroundFailure>,
     /// Count of `verdict` spans with `attrs.overall == "fail"`.
     pub retries: usize,
     /// The pull request of the latest `pr_opened` (`attrs.pr`).
@@ -904,7 +911,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         // (issue #5069).
         let quiet = matches!(
             span.kind.as_str(),
-            crate::reconcile::PR_OBSERVED | "verdict_score" | "verdict_aggregated"
+            crate::reconcile::PR_OBSERVED
+                | "verdict_score"
+                | "verdict_aggregated"
+                | crate::work_type::WORK_CLASSIFIED
         );
         view.activity.0 += usize::from(!quiet);
         // A conversation is never quoted on a row.
@@ -2099,6 +2109,8 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // The subagent lifecycle (issue #4682): the children's folded
     // states, in identity order.
     view.subagents = subagents.into_values().collect();
+    view.work_type = crate::work_type::current(spans);
+    view.background_failures = crate::background_failure::open(spans);
     view.preview = newest.map(crate::app::preview_line).unwrap_or_default();
     view
 }

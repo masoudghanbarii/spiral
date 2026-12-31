@@ -113,7 +113,7 @@ impl<'a> Code<'a> {
             "gitlab" => Home::GitLab,
             _ => {
                 return Err(Trouble::for_good(
-                    "The project has no code home: its `origin` is at neither GitHub nor a connected GitLab.",
+                    "The project has no code home: its remote (the one `spiral.remote` names, `origin`, or the only one) is at neither GitHub nor a connected GitLab.",
                 ))
             }
         };

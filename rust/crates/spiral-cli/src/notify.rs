@@ -176,6 +176,8 @@ pub fn alert_tick(
             detail: format!("still waiting since {}: {}", wait.since, wait.reason),
             factory: String::new(),
             source: "spiral".to_string(),
+            origin: None,
+            tool_output: None,
         };
         // Logged before it is shown: an unwritable log must not turn
         // into a popup every tick.

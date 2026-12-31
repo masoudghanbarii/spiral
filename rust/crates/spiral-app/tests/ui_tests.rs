@@ -1693,6 +1693,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         factory: factory_version.to_string(),
         model: None,
         agent: None,
+        work_type: None,
         turn: None,
         fallbacks: 0,
         ci_runs: 0,

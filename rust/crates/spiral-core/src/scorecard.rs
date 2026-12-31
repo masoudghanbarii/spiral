@@ -180,6 +180,9 @@ pub struct Scorecard {
     /// unconfigured rotation serialise exactly as before).
     #[serde(default)]
     pub agent: Option<String>,
+    /// The item's work type (issue #4972); `None` while unclassified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_type: Option<crate::work_type::WorkType>,
     /// `attrs.turn` of the run's `run_started` span (issue #210): the
     /// rotation turn the pinned run rode - the sequence position the
     /// alternation reads. `None` on an unpinned run.
@@ -496,6 +499,7 @@ pub fn scorecards(spans: &[Span]) -> Vec<Scorecard> {
             )
         })
         .map(|mut card| {
+            card.work_type = crate::work_type::current(spans);
             card.source_identity = crate::attribution::first_in(spans).source_identity;
             // Capture the principal from the run_started span (issue #1818).
             let start_span = spans
@@ -553,6 +557,7 @@ fn score_run(
         factory: String::new(),
         model: None,
         agent: None,
+        work_type: None,
         turn: None,
         fallbacks: 0,
         ci_runs: 0,

@@ -138,6 +138,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "raise the needs-you flag on a work item; its next prompt or action clears it",
             ),
             e(
+                "classify",
+                "spiral classify <owner/repo#n> <type|none>",
+                "set or remove a work item's work type (feature, fix, refactor, docs, test, chore)",
+            ),
+            e(
                 "owner",
                 "spiral owner add|remove|show [...]",
                 "the account directory of the owner identity resolution",
@@ -352,6 +357,7 @@ mod tests {
             "intake",
             "retry",
             "needs-you",
+            "classify",
             "factory",
             "holds",
             "hooks",
