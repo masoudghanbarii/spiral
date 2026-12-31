@@ -5,6 +5,7 @@ pub mod dashboard;
 pub mod factory;
 pub mod factory_controls;
 pub mod factory_overview;
+pub mod factory_proposals;
 pub mod factory_start;
 pub mod factory_yaml;
 pub mod find_bar;

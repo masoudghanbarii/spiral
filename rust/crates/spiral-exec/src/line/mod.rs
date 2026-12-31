@@ -36,6 +36,7 @@ mod guard;
 pub mod hands;
 mod local;
 pub mod overview;
+pub mod proposals;
 pub mod shown;
 mod tree;
 pub mod watch;
