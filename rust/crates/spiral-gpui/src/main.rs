@@ -6,6 +6,8 @@
 //! core's to decide.
 
 #[cfg(test)]
+mod sessions_tests;
+#[cfg(test)]
 mod shell_gap_tests;
 mod shell_history;
 mod shell_library;
@@ -5405,6 +5407,13 @@ impl Shell {
             Act::AddFolder => self.add_project(cx),
             Act::PickBranch(branch) => self.switch_branch(branch, cx),
             Act::PickAgent(name) => self.pick_agent(name, cx),
+            Act::PickThinking(level) => self.pick_thinking(&level, cx),
+            Act::DismissNotice => self.conversation_notice = None,
+            Act::FoldProject => {
+                if let Some(place) = self.state.desk.place.clone() {
+                    self.send(Msg::Desk(core_desk::DeskMsg::ToggleProject(place)), cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -5417,6 +5426,7 @@ impl Shell {
             Menu::Folder => self.folder_picker(),
             Menu::Branch => self.branch_picker(),
             Menu::Agent => self.agent_picker(),
+            Menu::Thinking => self.thinking_picker(),
         };
         self.picker = Some(picker);
         self.field = None;
@@ -5537,20 +5547,8 @@ impl Shell {
     }
 
     fn agent_picker(&mut self) -> Picker {
-        let (names, mut said): (Vec<String>, Option<SharedString>) = match self.work_dir() {
-            None => (
-                Vec::new(),
-                Some("Add a folder to choose a coding agent.".into()),
-            ),
-            Some(dir) => match agent::choices(&self.home, &dir) {
-                Ok(names) if names.is_empty() => (
-                    Vec::new(),
-                    Some("No other coding agent is on this Mac.".into()),
-                ),
-                Ok(names) => (names.into_iter().map(|one| one.0).collect(), None),
-                Err(why) => (Vec::new(), Some(why.into())),
-            },
-        };
+        let read = self.work_dir().map(|dir| agent::choices(&self.home, &dir));
+        let (names, mut said) = agents_to_offer(read);
         let replying: Option<SharedString> = self
             .talk
             .replying()
@@ -5574,6 +5572,59 @@ impl Shell {
             selected: rows.iter().position(|row| row.current).unwrap_or(0),
             rows,
             said,
+        }
+    }
+
+    /// The levels the conversation's agent takes, or why there are none.
+    fn thinking_picker(&mut self) -> Picker {
+        let able = self
+            .work_dir()
+            .is_some_and(|dir| agent::can_think(&spiral_home(), self.talk.agent(), &dir));
+        let levels = self.talk.program().efforts();
+        let why = if !able && self.talk.program() == Program::OpenCode {
+            Some("Set `model` in OpenCode's config to choose how hard it thinks.")
+        } else if levels.is_empty() {
+            Some("This agent has no levels to choose from.")
+        } else {
+            None
+        };
+        let chosen = self.talk.effort();
+        let rows: Vec<Row> = levels
+            .iter()
+            .filter(|_| why.is_none())
+            .map(|level| Row {
+                label: level.as_str().into(),
+                note: SharedString::default(),
+                current: chosen == Some(*level),
+                act: Ok(Act::PickThinking(level.as_str().into())),
+            })
+            .collect();
+        Picker {
+            menu: Menu::Thinking,
+            selected: rows.iter().position(|row| row.current).unwrap_or(0),
+            rows,
+            said: why.map(Into::into),
+        }
+    }
+
+    /// Step the conversation's level until it is the one picked.
+    fn pick_thinking(&mut self, level: &str, cx: &mut Context<Self>) {
+        let levels = self.talk.program().efforts();
+        let at = |word: &str| levels.iter().position(|one| one.as_str() == word);
+        let Some(wanted) = at(level) else {
+            return;
+        };
+        for _ in 0..=levels.len() {
+            let now = self.talk.effort().and_then(|now| at(now.as_str()));
+            if now == Some(wanted) {
+                break;
+            }
+            // With none asked yet, a step up starts at high and one down at low.
+            let up = match now {
+                Some(now) => now < wanted,
+                None => at("high").is_some_and(|high| wanted >= high),
+            };
+            self.step_thinking(up, cx);
         }
     }
 
@@ -5825,6 +5876,13 @@ impl Shell {
         ];
         if self.screen == Screen::NewConversation {
             entries.push(("Choose coding agent", "", act(Act::Open(Menu::Agent))));
+            entries.push(("Choose thinking level", "", act(Act::Open(Menu::Thinking))));
+        }
+        if self.screen == Screen::NewConversation && self.conversation_notice.is_some() {
+            entries.push(("Dismiss the notice", "", act(Act::DismissNotice)));
+        }
+        if self.state.desk.place.is_some() {
+            entries.push(("Fold or unfold this project", "", act(Act::FoldProject)));
         }
         entries
     }
@@ -6795,6 +6853,20 @@ fn open_settings(tab: Option<SettingsTab>, cx: &mut App) {
         })
         .detach();
     });
+}
+
+/// The agents besides the Spiral Agent that the picker lists, and what it
+/// says when there are none. `read` is `None` with no folder to work in.
+fn agents_to_offer(
+    read: Option<Result<Vec<(String, Program)>, String>>,
+) -> (Vec<String>, Option<SharedString>) {
+    let said = |words: &'static str| (Vec::new(), Some(words.into()));
+    match read {
+        None => said("Add a folder to choose a coding agent."),
+        Some(Ok(all)) if all.is_empty() => said("No other coding agent is on this Mac."),
+        Some(Ok(all)) => (all.into_iter().map(|one| one.0).collect(), None),
+        Some(Err(why)) => (Vec::new(), Some(why.into())),
+    }
 }
 
 /// Run a command the Settings window got but does not own.

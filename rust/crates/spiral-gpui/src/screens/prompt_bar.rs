@@ -28,6 +28,10 @@ pub(super) fn prompt_bar(
 ) -> impl IntoElement {
     let hinted = agent_prefs::current().hints;
     let placeholder = if hinted { placeholder } else { "" };
+    let tip = match field {
+        Field::Command => "Return runs it in your shell; ↑ and ⌃R bring back earlier commands",
+        _ => "Return sends it to the agent",
+    };
     div()
         .flex()
         .flex_col()
@@ -53,22 +57,26 @@ pub(super) fn prompt_bar(
             )
         })
         .child(
-            middle_pastes(field, on).child(acts(
-                "prompt",
-                on,
-                ShellAction::Edit(field),
-                Feel::Field,
-                div()
-                    .debug_selector(|| "prompt-line".into())
-                    .w_full()
-                    .border_l_2()
-                    .border_color(rgb(GOLD400))
-                    .pl(px(10.0))
-                    .font_family(FONT_MONO)
-                    .text_size(px(CODE_SIZE))
-                    .line_height(px(17.0))
-                    .text_color(rgb(TEXT))
-                    .child(prompt.element(placeholder, false)),
+            middle_pastes(field, on).child(tipped(
+                "prompt-tip",
+                tip,
+                acts(
+                    "prompt",
+                    on,
+                    ShellAction::Edit(field),
+                    Feel::Field,
+                    div()
+                        .debug_selector(|| "prompt-line".into())
+                        .w_full()
+                        .border_l_2()
+                        .border_color(rgb(GOLD400))
+                        .pl(px(10.0))
+                        .font_family(FONT_MONO)
+                        .text_size(px(CODE_SIZE))
+                        .line_height(px(17.0))
+                        .text_color(rgb(TEXT))
+                        .child(prompt.element(placeholder, false)),
+                ),
             )),
         )
         .child(chips)

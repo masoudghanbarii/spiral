@@ -192,32 +192,40 @@ fn start(view: &View, on: &OnAction) -> impl IntoElement {
                     .text_color(rgb(TEXT_SOFT))
                     // The frame's "› Latest updates" opens them, which the
                     // app holds in the changelog (issue #3953).
-                    .child(acts(
-                        "latest-updates",
-                        on,
-                        ShellAction::OpenChangelog,
-                        Feel::Words,
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(3.0))
-                            .child("›")
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                                    .text_color(rgb(TEXT))
-                                    .child("Latest updates"),
-                            )
-                            .when_some(view.updates, |line, updates| {
-                                line.child(format!("{updates} updates"))
-                            }),
+                    .child(tipped(
+                        "latest-updates-tip",
+                        "Open the release notes in your browser",
+                        acts(
+                            "latest-updates",
+                            on,
+                            ShellAction::OpenChangelog,
+                            Feel::Words,
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(3.0))
+                                .child("›")
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                                        .text_color(rgb(TEXT))
+                                        .child("Latest updates"),
+                                )
+                                .when_some(view.updates, |line, updates| {
+                                    line.child(format!("{updates} updates"))
+                                }),
+                        ),
                     ))
-                    .child(acts(
-                        "changelog",
-                        on,
-                        ShellAction::OpenChangelog,
-                        Feel::Words,
-                        "View changelog ↗",
+                    .child(tipped(
+                        "changelog-tip",
+                        "The same release notes (Help > View Latest Changelog)",
+                        acts(
+                            "changelog",
+                            on,
+                            ShellAction::OpenChangelog,
+                            Feel::Words,
+                            "View changelog ↗",
+                        ),
                     )),
             )
         })
@@ -315,10 +323,12 @@ fn composer(view: &View, on: &OnAction) -> impl IntoElement {
         ))
         // How hard it thinks, once the person has said.
         .when_some(view.thinking.clone(), |chips, level| {
-            chips.child(tipped(
+            chips.child(chip_button(
                 "thinking-chip",
-                "How hard the agent thinks (⇧↑ ⇧↓)",
+                "How hard the agent thinks: choose (⇧↑ ⇧↓)",
+                Act::Open(Menu::Thinking),
                 mono_chip(format!("Thinking: {level}").into()),
+                on,
             ))
         })
         .when(view.replying, |chips| {

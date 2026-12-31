@@ -30,6 +30,12 @@ pub enum Act {
     PickBranch(String),
     /// Go on with this agent; `None` is the Spiral Agent.
     PickAgent(Option<String>),
+    /// Ask the agent for this thinking level.
+    PickThinking(String),
+    /// Fold or unfold the card of the project the window is in.
+    FoldProject,
+    /// Put away the conversation's notice.
+    DismissNotice,
 }
 
 /// A chip that opens a picker.
@@ -38,6 +44,7 @@ pub enum Menu {
     Folder,
     Branch,
     Agent,
+    Thinking,
 }
 
 /// A local branch.

@@ -84,12 +84,16 @@ pub fn projects_sidebar(view: &View, width: f32, on: &OnAction) -> impl IntoElem
                 .child(if project.open {
                     open_project(at, project, view, on).into_any_element()
                 } else {
-                    acts(
-                        ("project", at),
-                        on,
-                        ShellAction::ToggleProject(project.key.clone()),
-                        Feel::Fitted(RADIUS_MD),
-                        project_line(project.name.clone().into(), sessions_of(project)),
+                    said(
+                        ("project-tip", at),
+                        format!("Unfold {}", project.name),
+                        acts(
+                            ("project", at),
+                            on,
+                            ShellAction::ToggleProject(project.key.clone()),
+                            Feel::Fitted(RADIUS_MD),
+                            project_line(project.name.clone().into(), sessions_of(project)),
+                        ),
                     )
                     .into_any_element()
                 })
@@ -128,6 +132,7 @@ pub fn projects_sidebar(view: &View, width: f32, on: &OnAction) -> impl IntoElem
                     };
                     list.child(
                         div()
+                            .debug_selector(|| "no-projects".into())
                             .px(px(10.0))
                             .text_size(px(LABEL_SIZE))
                             .text_color(rgb(TEXT_MUTED))
@@ -246,24 +251,28 @@ fn remove_row(at: usize, key: String, on: &OnAction) -> impl IntoElement {
 }
 
 fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
-    div().flex_shrink_0().mb(px(8.0)).child(acts(
-        "search-projects",
-        on,
-        ShellAction::Edit(Field::Projects),
-        Feel::Field,
-        div()
-            .py(px(6.0))
-            .px(px(10.0))
-            .rounded(px(RADIUS_MD))
-            .border_1()
-            .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
-            .bg(rgb(SURFACE2))
-            .text_size(px(LABEL_SIZE))
-            .line_height(px(15.0))
-            .text_color(rgb(TEXT))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(search.element("⌕ Search projects", true)),
+    div().flex_shrink_0().mb(px(8.0)).child(said(
+        "search-projects-tip",
+        "Filter the projects by name (Esc clears it)",
+        acts(
+            "search-projects",
+            on,
+            ShellAction::Edit(Field::Projects),
+            Feel::Field,
+            div()
+                .py(px(6.0))
+                .px(px(10.0))
+                .rounded(px(RADIUS_MD))
+                .border_1()
+                .border_color(rgb(if search.active { GOLD400 } else { BORDER }))
+                .bg(rgb(SURFACE2))
+                .text_size(px(LABEL_SIZE))
+                .line_height(px(15.0))
+                .text_color(rgb(TEXT))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(search.element("⌕ Search projects", true)),
+        ),
     ))
 }
 
@@ -385,14 +394,18 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
         ))
         .child(remove_row(at, project.key.clone(), on));
     project_card(
-        acts(
-            ("project", at),
-            on,
-            ShellAction::ToggleProject(project.key.clone()),
-            Feel::Fitted(CARD_RADIUS - 6.0),
-            project_header(
-                project.name.clone().into(),
-                project.branch.clone().map(Into::into),
+        said(
+            ("project-tip", at),
+            format!("Fold {}", project.name),
+            acts(
+                ("project", at),
+                on,
+                ShellAction::ToggleProject(project.key.clone()),
+                Feel::Fitted(CARD_RADIUS - 6.0),
+                project_header(
+                    project.name.clone().into(),
+                    project.branch.clone().map(Into::into),
+                ),
             ),
         ),
         rows,
