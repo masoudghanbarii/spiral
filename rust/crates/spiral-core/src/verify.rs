@@ -206,11 +206,13 @@ pub fn parse_criteria(body: &str) -> Vec<Criterion> {
 pub const FROZEN_CRITERIA_KIND: &str = "criteria_frozen";
 
 /// The `criteria_frozen` span: the checklist as the issue body carried it
-/// before an agent first ran on the item. The id names the item alone, so
-/// the store keeps the first one and no later run can replace it.
+/// before an agent ran. The id of an item's first freeze names the item
+/// alone, so the store keeps it whatever later runs read. A person's retry
+/// (`refresh`) writes a newer one under its own id.
 pub fn criteria_frozen_span(
     item: &ItemRef,
     run: u64,
+    refresh: bool,
     criteria: &[Criterion],
     ts: &str,
     factory_version: &str,
@@ -218,8 +220,13 @@ pub fn criteria_frozen_span(
     let attrs = [("criteria".to_string(), serde_json::json!(criteria))]
         .into_iter()
         .collect();
+    let key = if refresh {
+        format!("{FROZEN_CRITERIA_KIND}:{item}:{run}:{ts}")
+    } else {
+        format!("{FROZEN_CRITERIA_KIND}:{item}")
+    };
     Span::new(
-        span_id("spiral", &format!("{FROZEN_CRITERIA_KIND}:{item}")),
+        span_id("spiral", &key),
         ts.to_string(),
         Some(item.clone()),
         Some(run),
@@ -231,11 +238,13 @@ pub fn criteria_frozen_span(
     )
 }
 
-/// The frozen criteria on an item's trail; `None` when no run froze any.
+/// The newest frozen criteria on an item's trail; `None` when no run froze
+/// any.
 pub fn frozen_criteria(spans: &[Span]) -> Option<Vec<Criterion>> {
     spans
         .iter()
-        .find(|span| span.kind == FROZEN_CRITERIA_KIND)
+        .filter(|span| span.kind == FROZEN_CRITERIA_KIND)
+        .max_by_key(|span| (span.ts.as_str(), span.run))
         .map(criteria_from_span)
 }
 

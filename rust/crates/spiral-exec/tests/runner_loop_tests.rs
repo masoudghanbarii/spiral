@@ -6880,45 +6880,67 @@ fn a_quota_exhaustion_pauses_the_walk_on_a_durable_record() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The freeze (issue #5071): a run records the checklist off the whole
-/// queued body - past the prompt's clip - and a later run of the item
-/// cannot replace it.
+/// Runs the item once on a payload of `action` carrying `body`, a second
+/// after the run before it, and answers the list the verifier would judge.
+fn frozen_after(store: &TraceStore, action: &str, body: &str, at: f64) -> Option<Vec<String>> {
+    let mut queued = job(at);
+    queued.payload = Some(json!({ "action": action, "issue": { "body": body } }));
+    let queue = JobQueue::new();
+    let (run, _) = queue.push(queued.clone());
+    let ticks = [at; 200];
+    let mut now = clock(&ticks);
+    run_one(
+        &FakeGitHub::new(),
+        &FakeAgentRunner::new(),
+        store,
+        &config(&["alpha"]),
+        Some(&queue),
+        None,
+        &queued,
+        run,
+        None,
+        &mut now,
+    );
+    spiral_core::verify::frozen_criteria(&store.read_item(&item()).spans)
+        .map(|criteria| criteria.into_iter().map(|c| c.text).collect())
+}
+
+/// The freeze (issue #5071): the checklist off the whole queued body - past
+/// the prompt's clip - stands through later runs, until a person's retry
+/// reads an edited one. A body with no list removes nothing.
 #[test]
-fn a_run_freezes_the_criteria_it_started_with() {
+fn a_frozen_checklist_stands_until_a_retry_reads_a_new_one() {
     let store = store("criteria-freeze");
-    let gh = FakeGitHub::new();
-    let agent = FakeAgentRunner::new();
-    let cfg = config(&["alpha"]);
-    let bodies = [
-        format!(
-            "{}\n## Acceptance criteria\n\n- [ ] the ask\n",
-            "context ".repeat(2_000)
-        ),
-        "## Acceptance criteria\n\n- [x] something easier\n".to_string(),
-    ];
-    let mut now = clock(&[]);
-    for body in bodies {
-        let mut queued = job(1.0);
-        queued.payload = Some(json!({ "issue": { "body": body } }));
-        let queue = JobQueue::new();
-        let (run, _) = queue.push(queued.clone());
-        run_one(
-            &gh,
-            &agent,
+    let first = format!(
+        "{}\n## Acceptance criteria\n\n- [ ] the ask\n",
+        "context ".repeat(2_000)
+    );
+    let edited = "## Acceptance criteria\n\n- [x] the new ask\n";
+    let asked = Some(vec!["the ask".to_string()]);
+    assert_eq!(frozen_after(&store, "opened", &first, 10.0), asked);
+    assert_eq!(frozen_after(&store, "edited", edited, 20.0), asked);
+    assert_eq!(frozen_after(&store, "retry", "", 30.0), asked);
+    let renewed = Some(vec!["the new ask".to_string()]);
+    assert_eq!(frozen_after(&store, "retry", edited, 40.0), renewed);
+    assert_eq!(frozen_after(&store, "opened", &first, 50.0), renewed);
+}
+
+/// A first run with no checklist freezes nothing (issue #5071), so criteria
+/// added afterwards are judged instead of skipped for good.
+#[test]
+fn a_run_without_criteria_freezes_nothing() {
+    let store = store("criteria-none");
+    assert_eq!(frozen_after(&store, "opened", "no list here", 10.0), None);
+    assert_eq!(frozen_after(&store, "opened", "", 20.0), None);
+    assert_eq!(
+        frozen_after(
             &store,
-            &cfg,
-            Some(&queue),
-            None,
-            &queued,
-            run,
-            None,
-            &mut now,
-        );
-    }
-    let frozen =
-        spiral_core::verify::frozen_criteria(&store.read_item(&item()).spans).expect("the freeze");
-    assert_eq!(frozen.len(), 1);
-    assert_eq!(frozen[0].text, "the ask");
+            "opened",
+            "## Acceptance criteria\n\n- [ ] added later\n",
+            30.0
+        ),
+        Some(vec!["added later".to_string()])
+    );
 }
 
 /// One account, one window (issue #5051): a pause whose words name no

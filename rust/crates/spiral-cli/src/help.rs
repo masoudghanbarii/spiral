@@ -130,7 +130,7 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
             e(
                 "retry",
                 "spiral retry (--retry-of <ref> | <ref>) [--home <dir>] [--root <dir>]",
-                "the command line's retry-of surface: re-queue a traced failed run or work item",
+                "the command line's retry-of surface: re-queue a traced failed run or work item, re-reading the issue body and its acceptance criteria",
             ),
             e(
                 "needs-you",

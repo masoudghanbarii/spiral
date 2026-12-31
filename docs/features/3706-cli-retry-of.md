@@ -21,3 +21,7 @@ reference" refusal that starts nothing; a fleet that dispatches through
 the subscription while the flag is off refuses with the named denial.
 The grouped help carries the verb; the store is untouched by every
 refusal.
+
+A retry reads the issue body again (issue #5071), as a resume or a
+continue does: acceptance criteria listed there replace the ones frozen
+when the item first ran. A body that lists none keeps the old ones.

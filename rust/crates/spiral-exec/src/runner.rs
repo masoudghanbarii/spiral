@@ -2491,18 +2491,25 @@ pub fn run_one(
     // The acceptance criteria are frozen before the agent starts (issue
     // #5071): the verifier judges this list, not a body edited later.
     // Read off the raw payload - the prompt material clips long bodies.
-    if let Some(body) = payload
+    // A person's retry, resume or continue (`retry_payload`) reads the
+    // body again and its list replaces the old one; the runner's own
+    // requeues of that payload do not. An empty list is never frozen: it
+    // would skip verification for good.
+    let criteria = payload
         .pointer("/issue/body")
         .and_then(serde_json::Value::as_str)
+        .map(spiral_core::verify::parse_criteria)
+        .unwrap_or_default();
+    let refresh = quota_resume.is_none()
+        && resume.is_none()
+        && payload.get("action").and_then(serde_json::Value::as_str) == Some("retry");
+    if !criteria.is_empty()
+        && (refresh || spiral_core::verify::frozen_criteria(&store.read_item(item).spans).is_none())
     {
         append(
             store,
             &spiral_core::verify::criteria_frozen_span(
-                item,
-                run,
-                &spiral_core::verify::parse_criteria(body),
-                &ts0,
-                version,
+                item, run, refresh, &criteria, &ts0, version,
             ),
         );
     }

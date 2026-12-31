@@ -863,10 +863,10 @@ fn an_edited_issue_body_does_not_change_the_frozen_criteria() {
     let asked = spiral_core::verify::parse_criteria(
         "## Acceptance criteria\n\n- [ ] the first ask\n- [ ] the second ask\n",
     );
-    let frozen = spiral_core::verify::criteria_frozen_span(&item, 1, &asked, NOW, FACTORY);
+    let frozen = spiral_core::verify::criteria_frozen_span(&item, 1, false, &asked, NOW, FACTORY);
     h.store.append(&frozen).expect("the freeze lands");
     // A later freeze of another list is the same span id: the first stands.
-    let edited = spiral_core::verify::criteria_frozen_span(&item, 2, &[], NOW, FACTORY);
+    let edited = spiral_core::verify::criteria_frozen_span(&item, 2, false, &[], NOW, FACTORY);
     h.store.append(&edited).expect("the duplicate is accepted");
 
     assert_eq!(h.exec(&run_verifier_action(), Mode::On), Outcome::Done);
