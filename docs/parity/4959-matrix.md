@@ -21,8 +21,10 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 20 unverified |
 | B. Menu items | 107 | 37 removed, 70 unverified |
 | C. Settings items | 291 | 8 blocked, 159 removed, 124 unverified |
-| D. Main window controls | 100 | 2 blocked, 2 missing, 2 removed, 94 unverified |
-| **Total** | **558** | 10 blocked, 2 missing, 215 removed, 331 unverified |
+| D. Main window controls | 100 | 2 blocked, 2 missing, 2 removed, 91 unverified, 3 works |
+| **Total** | **558** | 10 blocked, 2 missing, 215 removed, 328 unverified, 3 works |
+
+Click-through of 12-30 (commit 4d990d38, fresh `SPIRAL_HOME`, background control): hover and typing could not be exercised reliably, so no tooltip was proven. W13, W14 and W20 rest on the TKEE and test already recorded on the row plus this click-through.
 
 ## Slices and acceptance scripts
 
@@ -129,18 +131,18 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI1 | AI > New Agent Pane (⌃Space) | Does "New Agent Pane" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI2 | AI > Attach Selection as Agent Context (⌃⇧Space) | Puts the selected Terminal blocks (last 40 lines each) on the prompt | menus::Command; prompt | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
 | MI3 | AI > Open AI Command Suggestions (⌃`) | Does "Open AI Command Suggestions" | not in the native menu | none | ---- | removed | no command-suggestion feature; ⌘P and the agent prompt are what exists |
-| MI4 | AI > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI5 | AI > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI6 | Blocks > Clear Blocks (⌘K) | Does "Clear Blocks" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI7 | Blocks > Select Previous Block (⌘↑) | Selects the block before the selection, else the newest | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI4 | AI > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened Settings > Knowledge |
+| MI5 | AI > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened Settings > MCP Servers |
+| MI6 | Blocks > Clear Blocks (⌘K) | Does "Clear Blocks" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: cleared the blocks |
+| MI7 | Blocks > Select Previous Block (⌘↑) | Selects the block before the selection, else the newest | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0; click-through 12-30: outlined the newest block; order across several blocks not checked |
 | MI8 | Blocks > Select Next Block (⌘↓) | Selects the block after the selection, else the newest | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
 | MI9 | Blocks > Select All Blocks | Selects every Terminal block; Copy and Attach act on them | TerminalBlocks selection (this run) | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
-| MI10 | Blocks > Scroll to Top of Selected Block (⇧⌘↑) | Puts the selected block's first line at the top | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
-| MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Puts the selected block's last line at the foot | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0 |
+| MI10 | Blocks > Scroll to Top of Selected Block (⇧⌘↑) | Puts the selected block's first line at the top | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0; click-through 12-30: put the block's first line at the top |
+| MI11 | Blocks > Scroll to Bottom of Selected Block (⇧⌘↓) | Puts the selected block's last line at the foot | list scroll | blocks_are_selected_scrolled_to_copied_and_attached | ---- | unverified | S0; click-through 12-30: put the block's last line at the foot |
 | MI12 | Blocks > Share Selected Block (⇧⌘S) | Does "Share Selected Block" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI13 | Blocks > View Shared Blocks… | Does "View Shared Blocks…" | not in the native menu | menus tests | ---- | removed | B3: no server, so not in the app |
-| MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | the menu, ⌘B and the palette mark the selected blocks; ⌘⌥↑ and ⌘⌥↓ go between marks; the Terminal session (blocks do not outlive the app) | core terminal_blocks, viewing.rs | ---- | unverified | S0: click through |
-| MI15 | Blocks > Find Within Selected Block (⌘F) | Does "Find Within Selected Block" | the menu and ⌘F with a block selected open the find line over it; the Terminal session | viewing.rs | ---- | unverified | S0: click through |
+| MI14 | Blocks > Bookmark Selected Block (⌘B) | Does "Bookmark Selected Block" | the menu, ⌘B and the palette mark the selected blocks; ⌘⌥↑ and ⌘⌥↓ go between marks; the Terminal session (blocks do not outlive the app) | core terminal_blocks, viewing.rs | ---- | unverified | S0: click through; click-through 12-30: menu line pressed, no visible mark seen; not proven |
+| MI15 | Blocks > Find Within Selected Block (⌘F) | Does "Find Within Selected Block" | the menu and ⌘F with a block selected open the find line over it; the Terminal session | viewing.rs | ---- | unverified | S0: click through; click-through 12-30: opened the find line; no query typed |
 | MI16 | Blocks > Copy Command and Output (⌘C) | Does "Copy Command and Output" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI17 | Blocks > Copy Command (⇧⌘C) | Does "Copy Command" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI18 | Blocks > Copy Command Output (⌥⇧⌘C) | Does "Copy Command Output" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -157,12 +159,12 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI29 | Drive > Open Left Panel (⌘\\) | Does "Open Left Panel" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI30 | Drive > Search Spiral Drive | Does "Search Spiral Drive" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI31 | Drive > Open Team Settings | Does "Open Team Settings" | not in the native menu | menus tests | ---- | removed | B3: no server, so not in the app |
-| MI32 | Drive > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI33 | Drive > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0 |
+| MI32 | Drive > Open AI Rules | Does "Open AI Rules" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened Settings > Knowledge |
+| MI33 | Drive > Open MCP Servers | Does "Open MCP Servers" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened Settings > MCP Servers |
 | MI34 | Drive > Share Pane | Does "Share Pane" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
 | MI35 | Drive > Share Current Session | Does "Share Current Session" | not in the native menu | none | ---- | removed | B3: no server, so not in the app |
-| MI36 | Edit > Undo (⌘Z) | Does "Undo" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI37 | Edit > Redo (⇧⌘Z) | Does "Redo" | menus::Command | menus tests | ---- | unverified | S0 |
+| MI36 | Edit > Undo (⌘Z) | Does "Undo" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: undid a card move on the canvas |
+| MI37 | Edit > Redo (⇧⌘Z) | Does "Redo" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: redid a card move on the canvas |
 | MI38 | Edit > Cut (⌘X) | Does "Cut" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI39 | Edit > Copy (⌘C) | Does "Copy" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI40 | Edit > Paste (⌘V) | Does "Paste" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -171,15 +173,15 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI43 | Edit > Add Selection for Next Occurrence (⌃G) | Does "Add Selection for Next Occurrence" | not in the native menu | none | ---- | removed | editors keep one caret; several selections need a new editor model |
 | MI44 | Edit > Add Cursor Above (⌃⇧↑) | Does "Add Cursor Above" | not in the native menu | none | ---- | removed | editors keep one caret; several carets need a new editor model |
 | MI45 | Edit > Add Cursor Below (⌃⇧↓) | Does "Add Cursor Below" | not in the native menu | none | ---- | removed | editors keep one caret; several carets need a new editor model |
-| MI46 | Edit > Find in Terminal (⌘F) | Does "Find in Terminal" | the menu and ⌘F open the find line over every block; the Terminal session | viewing.rs | ---- | unverified | S0: click through |
+| MI46 | Edit > Find in Terminal (⌘F) | Does "Find in Terminal" | the menu and ⌘F open the find line over every block; the Terminal session | viewing.rs | ---- | unverified | S0: click through; click-through 12-30: opened the find line; no query typed |
 | MI47 | Edit > Go to Line (⌃G) | Asks for a line number of the factory file and puts the caret there (⌃G) | caret (this run); a toast when no file is open | go_to_line_puts_the_caret_on_the_line | ---- | unverified | S0: click through |
 | MI48 | Edit > Focus Terminal Input (⌘L) | Does "Focus Terminal Input" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI49 | Edit > Synchronize Inputs (›) | Does "Synchronize Inputs" | not in the native menu | none | ---- | removed | no split panes, so there are no inputs to keep in step |
 | MI50 | Edit > ✓ Use Spiral's Prompt | Does "Use Spiral's Prompt" | not in the native menu | none | ---- | removed | commands run without an interactive shell, so there is no shell prompt to swap in |
 | MI51 | Edit > ✓ Copy on Select within the Terminal | Does "Copy on Select within the Terminal" | not in the native menu | none | ---- | removed | Terminal output cannot be selected as text, only as whole blocks |
-| MI52 | Spiral > About Spiral | Does "About Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
+| MI52 | Spiral > About Spiral | Does "About Spiral" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened Settings on About |
 | MI53 | Spiral > Invite People… | Does "Invite People…" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI54 | Spiral > ⚙ Settings… (›) | Does "Settings…" | menus::Command | menus tests | ---- | unverified | S0 |
+| MI54 | Spiral > ⚙ Settings… (›) | Does "Settings…" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened Settings |
 | MI55 | Spiral > View Latest Changelog (⌥⌘O) | Does "View Latest Changelog" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI56 | Spiral > Services (›) | Does "Services" | in the native menu | none | ---- | unverified | S0: system submenu |
 | MI57 | Spiral > Privacy Policy… | Does "Privacy Policy…" | menus::Command | menus tests | ---- | unverified | S0 |
@@ -189,7 +191,7 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI61 | Spiral > Set Spiral as Default Terminal | Does "Set Spiral as Default Terminal" | not in the native menu | none | ---- | removed | the app opens no scripts or shell links, so it cannot be the default terminal |
 | MI62 | Spiral > Log out | Does "Log out" | not shown in the native menu | none | ---- | removed | B3: no server, left out |
 | MI63 | Spiral > Quit Spiral (⌘Q) | Does "Quit Spiral" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI64 | Tab > Rename the Current Tab | Names the current conversation or Terminal from the palette line | session title, lost on restart like the session | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
+| MI64 | Tab > Rename the Current Tab | Names the current conversation or Terminal from the palette line | session title, lost on restart like the session | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0; click-through 12-30: renamed the Terminal tab; the name was still there after restart |
 | MI65 | Tab > Split Pane Right (⌘D) | Does "Split Pane Right" | not in the native menu | none | ---- | removed | the app has no split panes; building them is its own feature |
 | MI66 | Tab > Split Pane Left | Does "Split Pane Left" | not in the native menu | none | ---- | removed | the app has no split panes; building them is its own feature |
 | MI67 | Tab > Split Pane Down (⇧⌘D) | Does "Split Pane Down" | not in the native menu | none | ---- | removed | the app has no split panes; building them is its own feature |
@@ -201,27 +203,27 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | MI73 | Tab > Activate Next Pane (⌘]) | Does "Activate Next Pane" | not in the native menu | none | ---- | removed | the app has no split panes to move between or maximize |
 | MI74 | Tab > Activate Previous Pane (⌘[) | Does "Activate Previous Pane" | not in the native menu | none | ---- | removed | the app has no split panes to move between or maximize |
 | MI75 | Tab > Toggle Maximize Active Pane (⇧⌘↵) | Does "Toggle Maximize Active Pane" | not in the native menu | none | ---- | removed | the app has no split panes to move between or maximize |
-| MI76 | Tab > Close the Current Tab | Discards the current tab, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
+| MI76 | Tab > Close the Current Tab | Discards the current tab, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0; click-through 12-30: asked "Close 1 tab?", second choice closed it |
 | MI77 | Tab > Close Other Tabs | Discards the project's other tabs, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
 | MI78 | Tab > Close Tabs Below | Discards the tabs listed below the current one, chosen twice | window sessions | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
-| MI79 | View > Open Left Panel (⌘\\) | Does "Open Left Panel" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI80 | View > Command Palette (⌘P) | Does "Command Palette" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI81 | View > Navigation Palette (⇧⌘P) | Lists every project's sessions and goes to the one picked | none | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0 |
+| MI79 | View > Open Left Panel (⌘\\) | Does "Open Left Panel" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: hid and showed the left panel |
+| MI80 | View > Command Palette (⌘P) | Does "Command Palette" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened the palette |
+| MI81 | View > Navigation Palette (⇧⌘P) | Lists every project's sessions and goes to the one picked | none | tabs_are_renamed_navigated_and_closed | ---- | unverified | S0; click-through 12-30: listed the one session and Return went to it; only one project |
 | MI82 | View > Launch Configuration Palette (⌃⌘L) | Does "Launch Configuration Palette" | not in the native menu | none | ---- | removed | Spiral has no launch configurations |
-| MI83 | View > Toggle Files Palette (⌘O) | Lists the project folder's files by name (⌘O); a pick shows it in Finder | read off the UI thread; nothing kept | the_files_palette_lists_the_projects_files | ---- | unverified | S0: click through |
-| MI84 | View > Left Panel: Project Explorer (⌃1) | Opens the projects sidebar with the keys in its search (menu and palette; ⌃1 stays the first project tab) | left panel, this run | the_project_explorer_opens_the_sidebar_on_its_search | ---- | unverified | S0: click through |
-| MI85 | View > Left Panel: Agent Conversations (⌃2) | Does "Left Panel: Agent Conversations" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI86 | View > Left Panel: Global Search (⌃3) | Does "Left Panel: Global Search" | menus::Command | menus tests | ---- | unverified | S0 |
-| MI87 | View > Show History (▲) | Lists the commands run and puts the picked one on the line | command history (this run) | the_history_puts_a_command_back_on_the_line | ---- | unverified | S0 |
-| MI88 | View > Command Search (⌃R) | Does "Command Search" | menus::Command | menus tests | ---- | unverified | S0 |
+| MI83 | View > Toggle Files Palette (⌘O) | Lists the project folder's files by name (⌘O); a pick shows it in Finder | read off the UI thread; nothing kept | the_files_palette_lists_the_projects_files | ---- | unverified | S0: click through; click-through 12-30: listed the project files; Finder reveal not tried |
+| MI84 | View > Left Panel: Project Explorer (⌃1) | Opens the projects sidebar with the keys in its search (menu and palette; ⌃1 stays the first project tab) | left panel, this run | the_project_explorer_opens_the_sidebar_on_its_search | ---- | unverified | S0: click through; click-through 12-30: put the keys in the project search |
+| MI85 | View > Left Panel: Agent Conversations (⌃2) | Does "Left Panel: Agent Conversations" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: no visible change from a new conversation; not proven |
+| MI86 | View > Left Panel: Global Search (⌃3) | Does "Left Panel: Global Search" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened Work items with the title bar search focused |
+| MI87 | View > Show History (▲) | Lists the commands run and puts the picked one on the line | command history (this run) | the_history_puts_a_command_back_on_the_line | ---- | unverified | S0; click-through 12-30: listed the commands run; a pick went back on the line |
+| MI88 | View > Command Search (⌃R) | Does "Command Search" | menus::Command | menus tests | ---- | unverified | S0; click-through 12-30: opened the list of app commands |
 | MI89 | View > Workflows (⌃⇧R) | Does "Workflows" | not in the native menu | none | ---- | removed | Spiral keeps no saved workflows |
 | MI90 | View > ✓ Toggle Mouse Reporting | Does "Toggle Mouse Reporting" | not in the native menu | none | ---- | removed | no terminal emulator: nothing reports mouse events |
 | MI91 | View > ✓ Toggle Scroll Reporting | Does "Toggle Scroll Reporting" | not in the native menu | none | ---- | removed | no terminal emulator: nothing reports scroll events |
 | MI92 | View > ✓ Toggle Focus Reporting | Does "Toggle Focus Reporting" | not in the native menu | none | ---- | removed | no terminal emulator: nothing reports focus events |
-| MI93 | View > Compact Mode | Does "Compact Mode" | the menu turns compact blocks on and off; settings.json compact_mode | look.rs, viewing.rs | ---- | unverified | S0: click through |
-| MI94 | View > Zoom In (⌘=) | Does "Zoom In" | the menu and ⌘= enlarge the app, or the canvas on the factory screen; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
-| MI95 | View > Zoom Out (⌘-) | Does "Zoom Out" | the menu and ⌘- shrink the app, or the canvas; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
-| MI96 | View > Reset Zoom (⌘0) | Does "Reset Zoom" | the menu and ⌘0 go back to 100%; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through |
+| MI93 | View > Compact Mode | Does "Compact Mode" | the menu turns compact blocks on and off; settings.json compact_mode | look.rs, viewing.rs | ---- | unverified | S0: click through; click-through 12-30: wrote compact_mode to settings.json and kept it over a restart; look not compared |
+| MI94 | View > Zoom In (⌘=) | Does "Zoom In" | the menu and ⌘= enlarge the app, or the canvas on the factory screen; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through; click-through 12-30: enlarged canvas and app; zoom_percent kept after restart |
+| MI95 | View > Zoom Out (⌘-) | Does "Zoom Out" | the menu and ⌘- shrink the app, or the canvas; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through; click-through 12-30: shrank the canvas |
+| MI96 | View > Reset Zoom (⌘0) | Does "Reset Zoom" | the menu and ⌘0 go back to 100%; settings.json zoom_percent | look.rs, viewing.rs | ---- | unverified | S0: click through; click-through 12-30: returned to 100% |
 | MI97 | Window > Minimize (⌘M) | Does "Minimize" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI98 | Window > Zoom | Does "Zoom" | menus::Command | menus tests | ---- | unverified | S0 |
 | MI99 | Window > Fill (⌃F) | Does "Fill" | in the native menu | none | ---- | unverified | S0: provided by macOS |
@@ -537,21 +539,21 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W1 | Title bar > search box | Searches sessions, agents, files | git file list, sessions, agents | shell_tests.rs | TKEE | unverified | S2: opens a search of sessions, agents, files and work items; ⌘F still filters the work items |
 | W2 | Title bar > stream state | Says whether the agent stream is live | issue agent store | spiral-gpui | ---- | unverified | S4, B4 |
 | W3 | Title bar > diff counter | Opens the changes sidebar | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
-| W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0 |
+| W4 | Title bar > logo menu (every line) | Each line acts | menus | shell | ---- | unverified | S0; click-through 12-30: the menu has one line, Settings, which opened the Settings window |
 | W5 | Logo menu > Log out | Ends a session or is absent | none | shell | ---- | removed | B3: no server, left out |
-| W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | memory | spiral-gpui | -K-- | unverified | S0: Backspace clicked through; mouse buttons and tooltip not |
-| W9 | First run | Empty product, no project inferred from disk | projects.json | folders | ---E | unverified | S0 #4964: empty state clicked through |
-| W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked |
+| W6 | Window > back and forward (mouse, keys, Backspace) | Returns to the previous screen | memory | spiral-gpui | -K-- | unverified | S0: Backspace clicked through; mouse buttons and tooltip not; click-through 12-30: Backspace went back from Factory templates and from Fleet; mouse buttons not tried |
+| W9 | First run | Empty product, no project inferred from disk | projects.json | folders | ---E | unverified | S0 #4964: empty state clicked through; click-through 12-30: fresh home: "No projects yet", nothing inferred from disk |
+| W10 | Sidebar > add project (+), palette entry | Picks a folder and adds it | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked; click-through 12-30: + opened the folder picker, project added, kept after restart; tooltip and palette entry not tried |
 | W11 | Sidebar > search projects | Filters projects | memory | spiral-gpui | ---- | unverified | S2 |
-| W12 | Sidebar > project row, fold | Opens the project | folder read | spiral-gpui | ---- | unverified | S2 |
-| W13 | Sidebar > session row | Reopens that session | sessions.json | shell_tests.rs | TKEE | unverified | S2: kept in sessions.json in Spiral's home |
-| W14 | Sidebar > New session | Starts a blank session, keeps the old | sessions.json | shell_tests.rs | TKEE | unverified | S2: kept in sessions.json in Spiral's home |
+| W12 | Sidebar > project row, fold | Opens the project | folder read | spiral-gpui | ---- | unverified | S2; click-through 12-30: clicking the project row folded and unfolded it |
+| W13 | Sidebar > session row | Reopens that session | sessions.json | shell_tests.rs | TKEE | works | S2: kept in sessions.json in Spiral's home; click-through 12-30: reopened the Terminal session with its blocks after restart |
+| W14 | Sidebar > New session | Starts a blank session, keeps the old | sessions.json | shell_tests.rs | TKEE | works | S2: kept in sessions.json in Spiral's home; click-through 12-30: opened a blank conversation, the old Terminal session kept, also after restart (the blank one is not listed until used) |
 | W15 | Sidebar > Agents | Lists the project agents (opens all of Fleet today) | agents.toml, installed programs | shell_tests.rs | TKE- | unverified | S2: lists the agents here, and those on work items |
 | W16 | Sidebar > Skills | Skills page, visual editor, import from .claude and .opencode | skill folders, read only | shell_tests.rs | TKEE | unverified | S3: list only; no editor and no import is drawn |
-| W17 | Sidebar > Factory | Opens the factory, empty for a new project | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
+| W17 | Sidebar > Factory | Opens the factory, empty for a new project | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1; click-through 12-30: the sidebar row opened the factory |
 | W18 | Sidebar > Shared agents | Page: agents by project, add and remove | agents.toml, installed programs | shell_tests.rs | TKE- | unverified | S3: list only; no add or remove is drawn |
 | W19 | Sidebar > Shared skills | Page: skills by project, add and remove | skill folders, read only | shell_tests.rs | TKEE | unverified | S3: list only; no add or remove is drawn |
-| W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | shell_tests.rs | TKEE | unverified | S1: lands on the canvas in the test; not saved until Save |
+| W20 | Sidebar > Factory templates, Use in project | Opens templates; the line visibly lands on the canvas | template files | shell_tests.rs | TKEE | works | S1: lands on the canvas in the test; not saved until Save; click-through 12-30: Use in project put Docs on the canvas; Save blueprint, restart: still Docs |
 | W21 | Conversation > prompt line, send | Sends to the agent, reply streams | memory only | spiral-gpui | ---- | unverified | S2: persist |
 | W22 | Conversation > stop reply | Stops the agent | process | spiral-gpui | ---- | unverified | S2 |
 | W23 | Conversation > ESC for terminal | Opens the terminal | none | spiral-gpui | TK-- | unverified | S2 |
@@ -564,10 +566,10 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W30 | Prompt bar > branch chip | Lists and switches branches; refuses a dirty tree or a busy session | git | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W31 | Prompt bar > changes chip | Opens the changes sidebar with diffs | git, read only; panel open is memory | spiral-gpui | TKEE | unverified | S2: by test, not clicked through |
 | W32 | Terminal > command line, run, stop | Runs in the project folder | process | spiral-gpui | ---- | unverified | S2 |
-| W33 | Terminal > history after restart | Kept | sessions.json | shell_tests.rs | -KEE | unverified | S2, issue 3955: blocks and ↑ lines kept, keys struck out |
+| W33 | Terminal > history after restart | Kept | sessions.json | shell_tests.rs | -KEE | unverified | S2, issue 3955: blocks and ↑ lines kept, keys struck out; click-through 12-30: blocks and the up-arrow line came back after restart |
 | W34 | Terminal > blocks select and copy | Selects and copies | memory | spiral-gpui | ---- | unverified | S2 |
-| W35 | Command palette (cmd-p), every entry | Each entry acts | memory | spiral-gpui | ---- | unverified | S0 |
-| W36 | Fleet > counters and agent rows | Show real counts; row opens the item; page explains itself | issue agent store | spiral-gpui | ---- | unverified | S4 |
+| W35 | Command palette (cmd-p), every entry | Each entry acts | memory | spiral-gpui | ---- | unverified | S0; click-through 12-30: Fleet overview and Terminal acted; other entries not tried |
+| W36 | Fleet > counters and agent rows | Show real counts; row opens the item; page explains itself | issue agent store | spiral-gpui | ---- | unverified | S4; click-through 12-30: Fleet showed zero counters and "No work items yet"; no items to open |
 | W37 | Fleet > work item list, back | Select, open, go back | memory | spiral-gpui | ---- | unverified | S4 |
 | W38 | Inspector > close | Closes the panel | memory | spiral-gpui | ---- | unverified | S4 |
 | W39 | Inspector > Open conversation | Shows the run log, or says why none | agent logs | spiral-gpui | ---- | unverified | S4 |
@@ -575,37 +577,37 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W41 | Inspector > Open on GitHub | Opens the page | browser | spiral-gpui | ---- | unverified | S4 |
 | W42 | Inspector > assign, Run next | Queues or runs, or says why not | issue agent | spiral-core desk | ---- | blocked | S4, B4 |
 | W43 | Inspector > stop run | Stops the run | issue agent | spiral-core desk | ---- | blocked | S4, B4 |
-| W44 | Factory > palette click and drag | Block lands where dropped | draft | spiral-gpui | --E- | unverified | S1 |
-| W45 | Factory > move a block freely | Position follows the pointer and is saved | none | none | --E- | unverified | S1 |
-| W46 | Factory > connections and port wiring | Draw, follow, delete wires | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
+| W44 | Factory > palette click and drag | Block lands where dropped | draft | spiral-gpui | --E- | unverified | S1; click-through 12-30: dragged Review agent and Switch from the palette onto the canvas; click-to-add not tried |
+| W45 | Factory > move a block freely | Position follows the pointer and is saved | none | none | --E- | unverified | S1; click-through 12-30: dragged a block; position saved on Save blueprint and restored after restart |
+| W46 | Factory > connections and port wiring | Draw, follow, delete wires | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1; click-through 12-30: drew a wire from a port and removed it |
 | W47 | Factory > pan (middle button) | Moves the view | none | none | --E- | unverified | S1 |
-| W48 | Factory > double click a block | Opens its settings (Slack: channel) | draft; spiral.factory.yaml on Save blueprint | spiral-gpui | -K-E | unverified | S1 |
-| W49 | Factory > select, delete, undo, redo | Edits the line | draft | spiral-gpui | ---- | unverified | S1 |
-| W50 | Factory > Shared template / Own line | Visibly switches the source | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
-| W51 | Factory > Event, Polling, Schedule chips | A lit chip says what the file says and opens it; an unlit one adds that trigger (E, P, S) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through; a lit chip does not remove its trigger |
-| W52 | Factory > Save blueprint | Writes the file and says so clearly | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
-| W54 | YAML > edit, caret, live sync with canvas | Both views stay one | draft | spiral-gpui | ---- | unverified | S1 |
-| W55 | YAML > resize panel | Drag its left side (or [ and ]), kept; double-click for the drawn width | ~/.spiral/gpui-factory-panel | spiral-gpui | ---- | unverified | S1: the canvas YAML panel; no click-through |
-| W56 | YAML > facts panel, Save blueprint | Real facts; saves | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1 |
-| W58 | Templates > Save as template | Keeps your own template | ~/.spiral | spiral-gpui | ---- | unverified | S1 |
-| W59 | Project tabs: Sessions, Agents, Skills, Factory, Dashboard | Switches the view | none | screens/dashboard.rs, dashboard_acts.rs | TK-- | unverified | S4: tabs; ⌃1 to ⌃5 |
-| W61 | Sidebar > remove project | Takes it off the list | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked |
-| W62 | Menu bar > File: New Agent Conversation, Open Terminal, Open Settings File, Close Window | Each acts | menus | none | ---- | unverified | S0 |
-| W63 | Menu bar > Help: Documentation, Keyboard Shortcuts, Changelog, Report an Issue | Each acts | menus | none | ---- | unverified | S0 |
+| W48 | Factory > double click a block | Opens its settings (Slack: channel) | draft; spiral.factory.yaml on Save blueprint | spiral-gpui | -K-E | unverified | S1; click-through 12-30: double click opened settings for the Slack and Switch cards |
+| W49 | Factory > select, delete, undo, redo | Edits the line | draft | spiral-gpui | ---- | unverified | S1; click-through 12-30: ⌫ deleted the selected card; Edit > Undo restored it; Undo and Redo of a move worked |
+| W50 | Factory > Shared template / Own line | Visibly switches the source | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1; click-through 12-30: both directions visibly switched the line; with Own line lit the saved file still reads `template: shared/standard-ship` |
+| W51 | Factory > Event, Polling, Schedule chips | A lit chip says what the file says and opens it; an unlit one adds that trigger (E, P, S) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through; a lit chip does not remove its trigger; click-through 12-30: + Polling and + Schedule wrote the file and lit; a lit chip opened the YAML; kept after restart; E, P, S keys not tried |
+| W52 | Factory > Save blueprint | Writes the file and says so clearly | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1; click-through 12-30: wrote spiral.factory.yaml, said "Blueprint saved", reloaded after restart |
+| W54 | YAML > edit, caret, live sync with canvas | Both views stay one | draft | spiral-gpui | ---- | unverified | S1; click-through 12-30: deleting the rounds value showed "1 problem" with the reason, Undo restored it; canvas edits appeared in the YAML; typing new text not tried |
+| W55 | YAML > resize panel | Drag its left side (or [ and ]), kept; double-click for the drawn width | ~/.spiral/gpui-factory-panel | spiral-gpui | ---- | unverified | S1: the canvas YAML panel; no click-through; click-through 12-30: dragged wider, kept after restart, double click restored the drawn width; [ and ] not tried |
+| W56 | YAML > facts panel, Save blueprint | Real facts; saves | spiral.factory.yaml | spiral-gpui | ---- | unverified | S1; click-through 12-30: facts panel showed validation, template and steps; its Save blueprint saved |
+| W58 | Templates > Save as template | Keeps your own template | ~/.spiral | spiral-gpui | ---- | unverified | S1; click-through 12-30: Save as template listed it as "Your own", still there after restart |
+| W59 | Project tabs: Sessions, Agents, Skills, Factory, Dashboard | Switches the view | none | screens/dashboard.rs, dashboard_acts.rs | TK-- | unverified | S4: tabs; ⌃1 to ⌃5; click-through 12-30: all five tabs switched the view; ⌃1 to ⌃5 not tried |
+| W61 | Sidebar > remove project | Takes it off the list | projects.json | folders | ---E | unverified | S0 #4964: clicked through; tooltip and palette not clicked; click-through 12-30: Remove took the project off the list, folder untouched, still gone after restart; tooltip and palette not tried |
+| W62 | Menu bar > File: New Agent Conversation, Open Terminal, Open Settings File, Close Window | Each acts | menus | none | ---- | unverified | S0; click-through 12-30: New Agent Conversation and Open Terminal acted; Open Settings File and Close Window not tried |
+| W63 | Menu bar > Help: Documentation, Keyboard Shortcuts, Changelog, Report an Issue | Each acts | menus | none | ---- | unverified | S0; click-through 12-30: Keyboard Shortcuts opened the Settings page; the other three (browser) not tried |
 | W64 | Title bar > side panel buttons (narrow window) | Show and hide the panels | memory | none | ---- | unverified | S0 |
 | W65 | Fleet > stage filter, sort, agent filter chip, row run drill-down | Each acts | memory | none | ---- | unverified | S4 |
-| W66 | Factory > fold panel, open YAML or canvas | Switches the view | memory | none | ---- | unverified | S1 |
+| W66 | Factory > fold panel, open YAML or canvas | Switches the view | memory | none | ---- | unverified | S1; click-through 12-30: a lit chip opened the YAML and "Canvas ⇄ YAML" went back; fold panel not tried |
 | W67 | Factory > Scopes, Save proof | Show real scopes; save the proof | factory files | none | ---- | unverified | S1 |
-| W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen (click or number key) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through |
-| W69 | Canvas > exact drop point | Block lands under the pointer | layout in the file | none | --E- | unverified | S1 |
-| W70 | Canvas > positions, wires, config restored after restart | Same as saved | spiral.factory.yaml | none | --E- | unverified | S1 |
-| W71 | Canvas > port to port: add, reroute, delete wire | Wire follows ports | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
-| W72 | Canvas > small low-contrast square ports, arrows on port centres | Drawn so | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
-| W73 | Canvas > port labels on select or hover only | Hidden otherwise | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
-| W74 | Canvas > typed ports refuse an incompatible wire and say why | Reason shown | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1 |
-| W75 | Inspector (block) > add port, add conditional case, conditional outputs | A switch takes and drops cases, a parallel takes branches, a plain step takes a condition; new output appears | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through |
-| W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml (channel, message; the action is posting) | spiral-core, spiral-gpui | -KE- | unverified | S1: no live post |
-| W77 | Factory > Done block evidence | Real evidence per line | run evidence | none | ---- | unverified | S1 |
+| W68 | Canvas > empty for a new project, template chosen not prefilled | Nothing until chosen (click or number key) | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through; click-through 12-30: new project showed the template chooser; no file until Save blueprint; number key not tried |
+| W69 | Canvas > exact drop point | Block lands under the pointer | layout in the file | none | --E- | unverified | S1; click-through 12-30: the dropped block landed under the pointer |
+| W70 | Canvas > positions, wires, config restored after restart | Same as saved | spiral.factory.yaml | none | --E- | unverified | S1; click-through 12-30: positions, a wire and triggers matched the saved file after restart |
+| W71 | Canvas > port to port: add, reroute, delete wire | Wire follows ports | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1; click-through 12-30: drew, rerouted and removed (pick up the port, ⌫) a wire; the file followed each step |
+| W72 | Canvas > small low-contrast square ports, arrows on port centres | Drawn so | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1; click-through 12-30: small square ports seen with arrowheads on their centres; not compared with the frame |
+| W73 | Canvas > port labels on select or hover only | Hidden otherwise | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1; click-through 12-30: FAILED: "Yes"/"No" stay on the condition card with nothing selected or hovered, and a Switch's "Approved" and "Otherwise" labels draw on top of each other. Fixed 12-31, not yet clicked through: wires on a moved canvas are named at their ports only, while the card, port or wire is picked or pointed at; empty ground lets the picked card go; port names keep full size at every zoom and spread apart; empty ground does nothing while card settings are open. The straight line keeps the frame's "Yes" and "No" between cards |
+| W74 | Canvas > typed ports refuse an incompatible wire and say why | Reason shown | screens/factory.rs, factory_line/wiring.rs | spiral-core, spiral-gpui | ---- | unverified | S1; click-through 12-30: wiring back into the trigger was refused: "No wire leads back to the trigger."; a typed-port mismatch not tried |
+| W75 | Inspector (block) > add port, add conditional case, conditional outputs | A switch takes and drops cases, a parallel takes branches, a plain step takes a condition; new output appears | spiral.factory.yaml | spiral-core, spiral-gpui | ---- | unverified | S1: no click-through; click-through 12-30: added and removed a Switch case, output and file followed; parallel branch and step condition not tried |
+| W76 | Inspector (block) > Slack channel and action | Kept and used | spiral.factory.yaml (channel, message; the action is posting) | spiral-core, spiral-gpui | -KE- | unverified | S1: no live post; click-through 12-30: settings showed the file's channel and message; a typed edit was not saved (typing garbles here) |
+| W77 | Factory > Done block evidence | Real evidence per line | run evidence | none | ---- | unverified | S1; click-through 12-30: Done card lists each criterion as "waiting"; no run to give real evidence |
 | W78 | Dashboard > quality by Spiral version | Real series or empty state | the trace store | spiral-core, spiral-gpui | TKEE | unverified | S4: verified and first-pass CI rates per factory version; no eval score exists |
 | W79 | Dashboard > Spiral, version and date filters | Filter every panel | memory | spiral-core, spiral-gpui | TKEE | unverified | S4: a Spiral is a repository's one factory |
 | W80 | Dashboard > date dropdown with version ship days | Ship days marked | the trace store | spiral-core, spiral-gpui | TKEE | unverified | S4: marks a version's first run and release_published days |
@@ -623,9 +625,9 @@ Pages: Billing and usage, Teams, Shared blocks, Spiral Drive, API keys, Environm
 | W92 | Hill climb > boundary policy: may change, never change | Enforced, editable | governance.rs | none | ---- | unverified | S4 |
 | W93 | Hill climb > engine applies an approved change as a new Spiral version | Version recorded | versions | none | ---- | missing | S4 |
 | W94 | Hill climb > rollback | Returns to the earlier version | commits of spiral.factory.yaml | spiral-exec, spiral-gpui | TKEE | unverified | S4: Factory overview, Restore puts that version on the canvas; Save blueprint writes it |
-| W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through |
-| W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966 |
-| W97 | Factory > pan with space, and zoom | Moves the view | memory, per project | spiral-gpui | -K-- | unverified | S1 |
+| W95 | Work items > empty state on a fresh install | Says there are none, not that the store is broken | trace store | spiral-gpui | --E- | unverified | S0: found by click-through; click-through 12-30: fresh home: "No work items yet", no store error |
+| W96 | Title bar and Terminal > stream status on a fresh install | Absent until there is a stream to report | trace store | spiral-gpui | --E- | unverified | S0: found in review of #4966; click-through 12-30: fresh home: no stream status in the title bar or Terminal |
+| W97 | Factory > pan with space, and zoom | Moves the view | memory, per project | spiral-gpui | -K-- | unverified | S1; click-through 12-30: the + and − buttons zoomed the canvas; space pan not tried |
 | W98 | Inspector > rename work item (✎ Rename, ⏎) | The typed name shows on rows, sessions and Inspector; an empty one restores the issue's title | alias table (aliases/aliases.json) | spiral-gpui | -KEE | unverified | S4: #5316 |
 | W99 | Factory > rename step id (✎ Rename on the picked card, ⏎) | Every step that names it follows and the card stays put; a taken or bad id is refused | spiral.factory.yaml, on Save blueprint | spiral-gpui | -KE- | unverified | S1: #5316 |
 | W100 | Command palette > work item rows | A query lists up to 8 work items, each with the list's glyph and status words; a pick opens it | trace store | spiral-gpui | -K-- | unverified | S0: #5279 |

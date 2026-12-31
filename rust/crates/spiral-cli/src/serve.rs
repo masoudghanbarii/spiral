@@ -9836,6 +9836,34 @@ fn api_skills(options: &Options, query: &str) -> Vec<u8> {
     )
 }
 
+// ------------------------- the cap forecast (#5008), stream alerts (#5240)
+
+/// GET /api/forecast?window_minutes= and GET /api/alerts - fail-soft like
+/// every read here.
+fn api_watchouts(options: &Options, path: &str, query: &str) -> Vec<u8> {
+    let home = resolve_home(options);
+    let root = options.factory_root_path();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        });
+    let payload = if path == "/api/forecast" {
+        let window = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("window_minutes="));
+        crate::watchouts::forecast_payload(&home, &root, window, now)
+    } else {
+        crate::watchouts::alerts_payload(&home, &root, now)
+    };
+    let payload = payload.unwrap_or_else(|e| serde_json::json!({"error": e}));
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 // ------------------------------------------------------ the DORA read (#239)
 
 /// GET /api/dora (issue #239) - the DORA delivery metrics per
@@ -13473,7 +13501,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 59] = [
+pub const DASHBOARD_SCOPES: [&str; 61] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -13517,6 +13545,9 @@ pub const DASHBOARD_SCOPES: [&str; 59] = [
     "read:dora",
     // Token usage and cost per agent (issue #5127): a read off the traces.
     "read:usage",
+    // The hourly cap forecast (issue #5008) and stream alerts (#5240).
+    "read:forecast",
+    "read:alerts",
     // Skill invocations per run (issue #5233): a read off the traces.
     "read:skills",
     // The integrations console (issue #209): the dashboard reads the
@@ -13696,6 +13727,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/providers") => resource_route("providers"),
         ("GET", "/api/dora") => resource_route("dora"), // issue #239
         ("GET", "/api/usage") => resource_route("usage"), // issue #5127
+        ("GET", "/api/forecast") => resource_route("forecast"), // issue #5008
+        ("GET", "/api/alerts") => resource_route("alerts"), // issue #5240
         ("GET", "/api/skills") => resource_route("skills"), // issue #5233
         ("GET", "/api/integrations") => resource_route("integrations"), // issue #209
         ("GET", "/api/sessions") => resource_route("sessions"), // issue #149
@@ -15985,6 +16018,8 @@ fn handle_conn(
         api_credits(options, &query)
     } else if path == "/api/dora" {
         api_dora(options, &query) // issue #239
+    } else if path == "/api/forecast" || path == "/api/alerts" {
+        api_watchouts(options, &path, &query)
     } else if path == "/api/usage" {
         api_usage(options, &query) // issue #5127
     } else if path == "/api/skills" {
