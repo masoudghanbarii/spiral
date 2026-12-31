@@ -7240,6 +7240,119 @@ fn api_activity(options: &Options, query: &str) -> Vec<u8> {
     )
 }
 
+/// The closed pauses the archive lists, newest first (issue #4982).
+const QUESTION_ARCHIVE: usize = 100;
+/// The longest answer one request may record.
+const ANSWER_CHARS: usize = 8000;
+
+/// Whether the caller may read what `item`'s agent asked.
+fn reads_question(credential: Option<&RequestCredential>, item: &str) -> bool {
+    credential.is_some_and(|caller| {
+        caller.allows("read", "runs") && caller.resource_allowed("runs", Some(item))
+    })
+}
+
+/// GET /api/questions (issue #4982): the checkpoint questions this caller
+/// may read, every open one and then the newest closed ones.
+fn api_questions(options: &Options, credential: Option<&RequestCredential>) -> Vec<u8> {
+    use spiral_core::checkpoint::CheckpointStatus;
+    let records = spiral_store::checkpoint_store::CheckpointStore::open(resolve_home(options))
+        .map_err(|error| error.to_string())
+        .and_then(|store| store.list().map_err(|error| error.to_string()));
+    let mut records = match records {
+        Ok(records) => records,
+        Err(message) => {
+            return inbox_json(
+                500,
+                serde_json::json!({"error": "questions", "message": message}),
+            )
+        }
+    };
+    records.retain(|record| reads_question(credential, &record.item));
+    let closed = |status| status != CheckpointStatus::Open;
+    records.sort_by(|a, b| {
+        closed(a.status)
+            .cmp(&closed(b.status))
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+    let open = records.iter().filter(|r| !closed(r.status)).count();
+    records.truncate(open + QUESTION_ARCHIVE);
+    let rows: Vec<Value> = records
+        .iter()
+        .map(|record| {
+            serde_json::json!({
+                "token": record.token,
+                "item": record.item,
+                "run": record.run,
+                "question": record.question_spelling(),
+                "position": record.position_spelling(),
+                "status": record.status,
+                "answer": record.answer,
+                "created_at": record.created_at,
+                "deadline": record.deadline,
+                "ended_at": record.ended_at,
+            })
+        })
+        .collect();
+    inbox_json(200, serde_json::json!({"questions": rows}))
+}
+
+/// POST /api/questions/answer `{"token", "answer"}` (issue #4982): records
+/// the answer on an open pause. The token alone picks the item. A pause
+/// the caller may not read answers like an unknown one.
+fn api_question_answer(
+    options: &Options,
+    credential: Option<&RequestCredential>,
+    request: &Request,
+) -> Vec<u8> {
+    let body = serde_json::from_slice::<Value>(&request.body).unwrap_or_default();
+    let field = |key: &str| body.get(key).and_then(Value::as_str).map(str::trim);
+    let token = field("token").filter(|token| {
+        token
+            .strip_prefix("cp-")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    });
+    let answer = field("answer")
+        .filter(|answer| !answer.is_empty() && answer.chars().count() <= ANSWER_CHARS);
+    let (Some(token), Some(answer)) = (token, answer) else {
+        return inbox_json(
+            400,
+            serde_json::json!({"error": "bad_body", "message": format!(
+                "token and an answer of at most {ANSWER_CHARS} characters are required")}),
+        );
+    };
+    let failed = |message: String| {
+        inbox_json(
+            500,
+            serde_json::json!({"error": "questions", "message": message}),
+        )
+    };
+    let store = match spiral_store::checkpoint_store::CheckpointStore::open(resolve_home(options)) {
+        Ok(store) => store,
+        Err(error) => return failed(error.to_string()),
+    };
+    let record = match store.load(token) {
+        Ok(record) => record.filter(|record| reads_question(credential, &record.item)),
+        Err(error) => return failed(error.to_string()),
+    };
+    if record.is_none() {
+        return inbox_json(404, serde_json::json!({"error": "unknown_question"}));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs_f64())
+        .unwrap_or_default();
+    match store.record_answer(token, answer, now) {
+        Ok(true) => inbox_json(200, serde_json::json!({"ok": true, "token": token})),
+        Ok(false) => inbox_json(
+            409,
+            serde_json::json!({"error": "not_open",
+                "message": "the pause is closed, expired or already answered"}),
+        ),
+        Err(error) => failed(error.to_string()),
+    }
+}
+
 /// The user-state namespace of the inbox's read marks (issue #5049).
 const INBOX_NS: &str = "inbox";
 /// The most marks one request may set.
@@ -13501,7 +13614,7 @@ pub const DASHBOARD_CREDENTIAL_ID: &str = "dashboard";
 /// plus its retry button, the real-time stream, the provenance fields
 /// the work-item cards render, and the API contract's manifest
 /// (issue #292).
-pub const DASHBOARD_SCOPES: [&str; 61] = [
+pub const DASHBOARD_SCOPES: [&str; 63] = [
     "read:lifecycle",
     "read:client",
     "read:workitems",
@@ -13639,6 +13752,9 @@ pub const DASHBOARD_SCOPES: [&str; 61] = [
     // The unread activity feed and its read marks (issue #5049).
     "read:inbox",
     "write:inbox",
+    // The agents' checkpoint questions and their answers (issue #4982).
+    "read:questions",
+    "write:questions",
 ];
 
 /// The credential a request's headers present (issue #124): scope
@@ -13748,6 +13864,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/notifications") => resource_route("notifications"), // issue #298
         // The unread activity feed and its badge count (issue #5049).
         ("GET", "/api/inbox") => resource_route("inbox"),
+        // The agents' checkpoint questions and their archive (#4982).
+        ("GET", "/api/questions") => resource_route("questions"),
         // The desktop-control channel's poll (issue #1695): a read of
         // the queued commands.
         ("GET", "/api/desktop/commands") => resource_route("desktop"),
@@ -13802,6 +13920,16 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     return Some(RoutePermission {
                         action: "write",
                         resource: "user_state",
+                        item: None,
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // A person's answer to a checkpoint (issue #4982).
+                if path == "/api/questions/answer" {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "questions",
                         item: None,
                         stream: false,
                         field_scope: false,
@@ -15834,7 +15962,9 @@ fn handle_conn(
         // compare-and-swap write inside the caller's own namespace -
         // the identity names the user, the body names the key, value
         // and the CAS token.
-        else if path == "/api/inbox/read" {
+        else if path == "/api/questions/answer" {
+            api_question_answer(options, credential.as_ref(), &request)
+        } else if path == "/api/inbox/read" {
             api_inbox_read(options, credential.as_ref(), &request)
         } else if path == "/api/user_state" {
             match credential {
@@ -15976,6 +16106,8 @@ fn handle_conn(
         api_memory(options, &query) // issue #342
     } else if path == "/api/notifications" {
         api_notifications(options, &query, credential.as_ref()) // issue #298
+    } else if path == "/api/questions" {
+        api_questions(options, credential.as_ref()) // issue #4982
     } else if path == "/api/inbox" {
         api_inbox(options, credential.as_ref()) // issue #5049
     } else if path == "/api/activity" {

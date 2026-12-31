@@ -798,3 +798,58 @@ fn failed_sends_dead_letter_at_the_max_attempts() {
         "the last error is recorded"
     );
 }
+
+/// Issue #4997: a dead-lettered message goes back in line only for the
+/// destination recorded on it, and a sent one never does.
+#[test]
+fn redeliver_keeps_the_recorded_destination() -> Result<(), Box<dyn std::error::Error>> {
+    let home = temp_home("redeliver");
+    seed_owner(&home, "alice@example.com", "1");
+    let pair = |destination: &str| {
+        stdout_json(&outbox(
+            &home,
+            &[
+                "pair",
+                "--owner",
+                "alice@example.com",
+                "--channel",
+                "feishu",
+                "--destination",
+                destination,
+            ],
+        ))
+    };
+    pair("ou_alice");
+    let id = stdout_json(&outbox(
+        &home,
+        &["notify", "--item", "o/r#1", "--event", "failed"],
+    ))["post_id"]
+        .as_str()
+        .ok_or("no post id")?
+        .to_string();
+    let store = OutboxStore::open(&home)?;
+    let queued = store.read_all()?.messages.remove(0);
+    // Still pending: the dispatcher already retries it.
+    assert!(!outbox(&home, &["redeliver", &id]).status.success());
+
+    let dead = mark_failed(&queued, "2026-12-23T00:00:00Z", "timed out", 1);
+    store.update(&id, &dead)?;
+    stdout_json(&outbox(&home, &["redeliver", &id]));
+    let again = store.read_all()?.messages.remove(0);
+    assert_eq!(again.status, OutboxStatus::Pending);
+    assert_eq!((again.attempts, again.last_error.clone()), (0, None));
+    assert_eq!(again.channel_id, queued.channel_id);
+
+    store.update(&id, &mark_sent(&again, "2026-12-23T00:00:00Z"))?;
+    assert!(!outbox(&home, &["redeliver", &id]).status.success());
+
+    // A moved destination is a different recipient: refused.
+    store.update(&id, &dead)?;
+    pair("ou_someone_else");
+    assert!(!outbox(&home, &["redeliver", &id]).status.success());
+    assert_eq!(
+        store.read_all()?.messages.remove(0).status,
+        OutboxStatus::DeadLetter
+    );
+    Ok(())
+}

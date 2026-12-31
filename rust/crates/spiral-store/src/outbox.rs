@@ -90,6 +90,20 @@ impl OutboxStore {
         &self.home
     }
 
+    /// An advisory lock under `outbox/`, held until the file drops.
+    fn lock(&self, name: &str) -> io::Result<fs::File> {
+        let lock = fs::File::create(self.home.join(OUTBOX).join(name))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    /// One delivery pass at a time (issue #4997): two passes would send
+    /// the same pending message twice, and the slower one could record a
+    /// failure over the other's acknowledgment.
+    pub fn delivery_lock(&self) -> io::Result<fs::File> {
+        self.lock("delivery.lock")
+    }
+
     /// The message log's path.
     fn messages_path(&self) -> PathBuf {
         self.home.join(OUTBOX).join(MESSAGES)
@@ -107,6 +121,7 @@ impl OutboxStore {
     /// scan is the dedup (the log is small; ADR-0001 D4).
     pub fn append(&self, message: &OutboxMessage) -> io::Result<AppendStatus> {
         let path = self.messages_path();
+        let _lock = self.lock("log.lock")?;
         if self.contains_id(&message.id)? {
             return Ok(AppendStatus::Duplicate);
         }
@@ -142,6 +157,8 @@ impl OutboxStore {
     /// what happened to it.
     pub fn update(&self, id: &str, updated: &OutboxMessage) -> io::Result<bool> {
         let path = self.messages_path();
+        // An append during the rewrite would be lost with the old file.
+        let _lock = self.lock("log.lock")?;
         let content = match fs::read_to_string(&path) {
             Ok(content) => content,
             // A never-written log: nothing to update.
@@ -321,6 +338,47 @@ pub fn mark_failed(
 mod tests {
     use super::*;
     use spiral_core::outbox::{build_message, Resolution};
+
+    /// Issue #4997: an append racing a state rewrite loses neither the
+    /// appended line nor the acknowledgment.
+    #[test]
+    fn appends_during_a_rewrite_keep_every_line_and_the_ack(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = OutboxStore::open(tmp_home("race"))?;
+        let resolution = Resolution {
+            owner_id: "a@example.com".into(),
+            channel_id: "c".into(),
+            last_error: None,
+        };
+        let message = |n: u32| {
+            build_message(
+                Some("o/r#1"),
+                "failed",
+                &resolution,
+                "feishu",
+                &n.to_string(),
+                "t",
+            )
+        };
+        let first = message(0);
+        store.append(&first)?;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 1..100 {
+                    assert!(store.append(&message(n)).is_ok());
+                }
+            });
+            for _ in 0..100 {
+                assert!(store
+                    .update(&first.id, &mark_sent(&first, "t"))
+                    .is_ok_and(|found| found));
+            }
+        });
+        let log = store.read_all()?;
+        assert_eq!(log.messages.len(), 100);
+        assert_eq!(log.messages[0].status, OutboxStatus::Sent);
+        Ok(())
+    }
 
     /// A temp home for one test.
     fn tmp_home(tag: &str) -> PathBuf {
