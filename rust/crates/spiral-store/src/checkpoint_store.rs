@@ -90,9 +90,40 @@ impl CheckpointStore {
         self.dir.join(format!("{token}.json"))
     }
 
+    /// The one writer lock: a record and an answer never interleave.
+    fn lock(&self) -> io::Result<fs::File> {
+        // Beside the directory, which holds only records.
+        let lock = fs::File::create(self.dir.with_extension("lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    /// Records a person's answer on an open pause (issue #4982); the
+    /// runner's sweep resumes the asking item from it. The first answer
+    /// stands. `false` when no open, unanswered pause has the token.
+    pub fn record_answer(&self, token: &str, answer: &str, now_epoch: f64) -> io::Result<bool> {
+        let _lock = self.lock()?;
+        let Some(mut record) = self.load(token).map_err(io::Error::other)? else {
+            return Ok(false);
+        };
+        if record.answer.is_some()
+            || spiral_core::checkpoint::resume_refusal(Some(&record), now_epoch).is_some()
+        {
+            return Ok(false);
+        }
+        record.answer = Some(answer.to_string());
+        self.write(&record)?;
+        Ok(true)
+    }
+
     /// Writes one record atomically: temp file, rename-into-place.
     /// The file is `0600` from the first byte (ADR-0001 D12).
     pub fn save(&self, record: &CheckpointRecord) -> io::Result<()> {
+        let _lock = self.lock()?;
+        self.write(record)
+    }
+
+    fn write(&self, record: &CheckpointRecord) -> io::Result<()> {
         let body = serde_json::to_string_pretty(record)
             .map_err(|e| io::Error::other(format!("the checkpoint record serialises not: {e}")))?;
         let path = self.path(&record.token);

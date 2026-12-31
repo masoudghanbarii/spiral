@@ -57,6 +57,7 @@ timeline{font-size:11px}
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
 <h2>Inbox <span id="inboxBadge" class="pill dim">0</span></h2><div class="panel" id="inbox"></div>
+<h2>Agent questions</h2><div class="panel" id="questions"></div>
 <h2>Activity search</h2><div class="panel"><input id="activityQuery" type="search" aria-label="search activity" placeholder="search the activity lists" style="width:100%">
 <div id="activityHits" style="max-height:300px;overflow:auto"></div></div>
 <h2>Work items</h2>
@@ -926,6 +927,14 @@ const unread=d.entries.filter(function(x){return !x.read;}).map(function(x){retu
 let rows=d.entries.map(function(x){return '<tr'+(x.read?' class="dim"':'')+'><td><code>'+esc(x.item)+'</code></td><td>'+esc(x.kind.replace(/_/g,' '))+(x.detached?' '+pill('dim','detached'):'')+'</td><td>'+relTime(x.since)+'</td><td>'+(x.read?'read':'<button type="button" data-inbox-read="'+esc(x.id)+'">mark read</button>')+'</td></tr>';}).join('');
 document.getElementById('inbox').innerHTML=rows?(unread.length?'<button type="button" data-inbox-read="'+esc(unread.slice(0,500).join(' '))+'">mark all read</button>':'')+'<table>'+rows+'</table>':'<span class="dim">nothing needs attention</span>';}
 function pollInbox(){return latest('inbox',()=>getJson('/api/inbox'),renderInbox,panelFailed('inbox','inbox'));}
+function renderQuestions(d){const rows=d.questions.map(function(x){const open=x.status==='open'&&x.answer==null;
+return '<tr'+(open?'':' class="dim"')+'><td><code>'+esc(x.item)+'</code></td><td>'+esc(x.question)+'<div class="dim">at '+esc(x.position)+'</div>'+(x.answer==null?'':'<div>answer: '+esc(x.answer)+'</div>')+'</td><td>'+esc(x.status==='open'&&x.answer!=null?'answered, waiting to resume':x.status)+'</td><td>'+(open?'<button type="button" data-answer="'+esc(x.token)+'">answer</button>':'')+'</td></tr>';}).join('');
+document.getElementById('questions').innerHTML=rows?'<table>'+rows+'</table>':'<span class="dim">no agent has asked anything</span>';}
+function pollQuestions(){return latest('questions',()=>getJson('/api/questions'),renderQuestions,panelFailed('questions','agent questions'));}
+async function answerQuestion(token){const answer=window.prompt('Answer for the agent');if(!answer)return;
+ try{const res=await fetch('/api/questions/answer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:token,answer:answer})});
+ if(!res.ok)throw new Error('HTTP '+res.status);await pollQuestions();}
+ catch(e){panelFailed('questions','answer')(e);}}
 async function markInboxRead(ids){try{const res=await fetch('/api/inbox/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
  if(!res.ok)throw new Error('HTTP '+res.status);await pollInbox();}
  catch(e){panelFailed('inbox','mark read')(e);}}
@@ -1100,6 +1109,9 @@ poll();
 // arms every read and no second interval runs.
 pollItems();setInterval(pollItems,5000);
 pollInbox();setInterval(pollInbox,5000);
+pollQuestions();setInterval(pollQuestions,5000);
+document.getElementById('questions').addEventListener('click',function(e){
+ const token=e.target&&e.target.getAttribute('data-answer');if(token)answerQuestion(token);});
 document.getElementById('inbox').addEventListener('click',function(e){
  const ids=e.target&&e.target.getAttribute('data-inbox-read');if(ids)markInboxRead(ids.split(' '));});
 initStageEvents();
