@@ -3234,13 +3234,15 @@ pub fn workitems_payload(home: &str) -> Value {
 /// either fails. Never crashes the server on bad data.
 fn api_health(options: &Options) -> Vec<u8> {
     let home = resolve_home(options);
-    let payload = match std::panic::catch_unwind(|| health_payload(&home)) {
+    let mut payload = match std::panic::catch_unwind(|| health_payload(&home)) {
         Ok(p) => p,
         Err(_) => serde_json::json!({
             "status": "degraded",
             "error": "RuntimeError: health probe panicked",
         }),
     };
+    // Which state this dashboard reads and writes (issue #5254).
+    payload["state"] = spiral_store::state_root::describe(&home);
     let (code, body) = if payload.get("status").and_then(Value::as_str) == Some("ok") {
         (200, payload)
     } else {

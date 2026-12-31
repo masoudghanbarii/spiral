@@ -45,24 +45,14 @@ pub(crate) const FLEET: &str = "_fleet";
 /// `~/Library/Application Support/spiral`, a folder a plain app reads and
 /// writes without tripping a privacy prompt (TCC guards the home folder's
 /// ordinary subfolders, not its app-support one) - and anywhere else
-/// `~/.spiral`.
+/// `~/.spiral`. In dev mode the default is a `-dev` sibling (issue #5254).
 pub fn spiral_home() -> PathBuf {
     if let Ok(home) = env::var("SPIRAL_HOME") {
         if !home.is_empty() {
             return expand_tilde(&home, env::var("HOME").ok().as_deref());
         }
     }
-    let leaf = if cfg!(target_os = "macos") {
-        "Library/Application Support/spiral"
-    } else {
-        ".spiral"
-    };
-    match env::var("HOME") {
-        Ok(home) if !home.is_empty() => PathBuf::from(home).join(leaf),
-        // No HOME at all: stay relative rather than guess an absolute
-        // path. Callers that care always set SPIRAL_HOME.
-        _ => PathBuf::from(".spiral"),
-    }
+    crate::state_root::default_root(crate::state_root::mode(), env::var("HOME").ok().as_deref())
 }
 
 /// A configured path with its leading `~` (bare, `~/` or `~\\`) replaced by

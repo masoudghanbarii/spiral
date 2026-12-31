@@ -15,6 +15,10 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    if let Err(why) = spiral_store::state_root::check_env() {
+        eprintln!("spiral-app: {why}");
+        std::process::exit(1);
+    }
     spiral_store::crash::install(
         "spiral-app",
         spiral_app::VERSION,

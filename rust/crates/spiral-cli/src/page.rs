@@ -104,7 +104,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <h2>Owner notifications</h2><div class="panel" id="outbox"></div>
 <h2>Recent runs (25)</h2><div class="panel" id="runs"></div>
 <h2>Stream health</h2><div class="panel" id="stream"></div>
-<h2>Daemon</h2><div class="panel" id="daemon"></div>
+<h2>Daemon</h2><div class="dim" id="state-root"></div><div class="panel" id="daemon"></div>
 <h2>Trace maintenance</h2><div class="panel" id="maintenance"></div>
 <div class="sub" id="sources" style="margin-top:16px"></div>
 <script>
@@ -1055,5 +1055,6 @@ pollOutbox();setInterval(pollOutbox,5000);
 initUsage();
 setInterval(tickTimes,5000);
 initBuildCheck();
+getJson('/api/health').then(h=>{if(h&&h.state)document.getElementById('state-root').textContent=h.state.mode+' state: '+h.state.root;}).catch(()=>{});
 </script></body></html>
 "#;

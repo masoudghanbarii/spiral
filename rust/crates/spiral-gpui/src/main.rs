@@ -6880,6 +6880,11 @@ fn open_settings_file(cx: &mut App) -> Option<(&'static str, &'static str)> {
 }
 
 fn main() {
+    // Before anything is written under the state root (issue #5254).
+    if let Err(why) = spiral_store::state_root::check_env() {
+        eprintln!("spiral-gpui: {why}");
+        std::process::exit(1);
+    }
     spiral_store::crash::install(
         "spiral-gpui",
         option_env!("SPIRAL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),

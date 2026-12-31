@@ -867,3 +867,25 @@ fn a_live_owners_recorded_process_is_left_alone() {
     child.kill().expect("kill");
     child.wait().expect("wait");
 }
+
+#[test]
+fn a_run_its_dead_runner_left_open_is_closed_as_interrupted() {
+    let f = Fixture::new("abandoned");
+    f.started(1, 7);
+    drop(f.owner(1, 7));
+    f.started(2, 8);
+    let _live = f.owner(2, 8);
+    let mut passes = 0;
+    f.serve_until(
+        &JobQueue::new(),
+        &f.config(),
+        Duration::from_secs(20),
+        &mut |_| {
+            passes += 1;
+            passes > 3
+        },
+    );
+    let folded = |number| fold(&trail(&f.store, &item(number), &f.store.fleet_spans())).state;
+    assert_eq!(folded(1), Some(ItemState::Interrupted));
+    assert_eq!(folded(2), Some(ItemState::Building), "its runner is alive");
+}
