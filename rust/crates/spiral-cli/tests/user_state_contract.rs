@@ -182,6 +182,19 @@ fn a_foreign_web_page_neither_writes_nor_reads() -> std::io::Result<()> {
     }
     let (_, map) = get(port, "/api/user_state");
     assert_eq!(map["entries"], json!([]), "nothing was written: {map}");
+    let image = "Host: localhost:8321\r\nSec-Fetch-Site: cross-site";
+    assert_eq!(send(image, "GET", "/api/desktop/commands", "")?, "403");
+    assert_eq!(send(image, "GET", "/", "")?, "200");
+    // A head too long to be read whole is dropped, not half believed.
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    let long = "a".repeat(30_000);
+    let _ = write!(
+        stream,
+        "POST /api/user_state?{long} HTTP/1.0\r\nOrigin: http://evil.example\r\n\r\n"
+    );
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
     let own = "Host: localhost:8321\r\nOrigin: http://localhost:8321";
     assert_eq!(send(own, "POST", "/api/user_state", body)?, "200");
     assert_eq!(send(local, "GET", "/api/user_state", "")?, "200");

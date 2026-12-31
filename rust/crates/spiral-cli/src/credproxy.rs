@@ -319,6 +319,11 @@ fn serve_cmd(argv: &[String]) -> i32 {
                 continue;
             }
         };
+        // The proxy spends a real token, so no web page may call it.
+        if from_a_web_page(&headers) {
+            let _ = write_simple(&mut stream, 403, b"{\"error\":\"browser request\"}");
+            continue;
+        }
         let lease_header = lease_header.unwrap_or_else(|| lease.clone());
         let outcome = service.handle(
             &lease_header,
@@ -332,6 +337,22 @@ fn serve_cmd(argv: &[String]) -> i32 {
         let _ = write_simple(&mut stream, status, &body);
     }
     0
+}
+
+/// A browser names its page in `Origin` or `Sec-Fetch-Site`, and a domain
+/// rebound to loopback in `Host`; an agent's client sends none of these.
+fn from_a_web_page(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(name, value)| {
+        let local = || {
+            let host = value
+                .rsplit_once(':')
+                .map_or(value.as_str(), |(host, _)| host);
+            matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+        };
+        name.eq_ignore_ascii_case("origin")
+            || name.eq_ignore_ascii_case("sec-fetch-site")
+            || (name.eq_ignore_ascii_case("host") && !local())
+    })
 }
 
 /// Parse one HTTP/1.1 request: the `X-Spiral-Lease` header, the method,
@@ -386,4 +407,20 @@ fn write_simple(stream: &mut impl Write, status: u16, body: &[u8]) -> std::io::R
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
     stream.flush()
+}
+
+#[cfg(test)]
+mod web_page_tests {
+    use super::from_a_web_page;
+
+    #[test]
+    fn a_web_page_is_told_from_an_agent() {
+        let one = |name: &str, value: &str| from_a_web_page(&[(name.into(), value.into())]);
+        assert!(one("Origin", "http://evil.example"));
+        assert!(one("Sec-Fetch-Site", "cross-site"));
+        assert!(one("Host", "evil.example:8390"));
+        assert!(!one("Host", "127.0.0.1:8390"));
+        assert!(!one("Host", "localhost"));
+        assert!(!one("Sec-Fetch-Mode", "cors"));
+    }
 }

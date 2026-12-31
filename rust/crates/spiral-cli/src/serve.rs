@@ -2574,9 +2574,9 @@ fn parse_request(stream: &mut TcpStream) -> Option<Request> {
             break;
         }
     }
-    let head_end = find_subslice(&head, b"\r\n\r\n")
-        .map(|pos| pos + 4)
-        .unwrap_or(head.len());
+    // A head cut short is refused: the headers that name a foreign page
+    // could be the ones missing.
+    let head_end = find_subslice(&head, b"\r\n\r\n")? + 4;
     let text = String::from_utf8_lossy(&head[..head_end]);
     let line_end = text.find("\r\n").unwrap_or(text.len());
     let mut parts = text[..line_end].split_whitespace();
@@ -7361,8 +7361,9 @@ const ANSWER_CHARS: usize = 8000;
 
 /// Refuses a request a web page elsewhere could have made: without a
 /// token the dashboard credential needs no key, so the request itself
-/// must show it is local. A browser names a foreign page in `Origin`, and
-/// a rebound domain name in `Host`; other clients send neither or ours.
+/// must show it is local. A browser names a foreign page in `Origin` or
+/// `Sec-Fetch-Site`, and a rebound domain name in `Host`; other clients
+/// send none of them, or ours.
 fn refuse_foreign_origin(request: &Request) -> Option<Vec<u8>> {
     let loopback = |host: &str| {
         let name = match host.strip_prefix('[') {
@@ -7393,6 +7394,16 @@ fn refuse_foreign_origin(request: &Request) -> Option<Vec<u8>> {
         .all(|origin| own(origin))
     {
         return refuse("bad_origin");
+    }
+    // A foreign page's image or script load sends no `Origin`, and some
+    // reads here have effects; only opening a page is let through.
+    let elsewhere = request
+        .header_all("sec-fetch-site")
+        .iter()
+        .any(|site| !matches!(*site, "same-origin" | "none"));
+    let opens_a_page = request.method == "GET" && !request.path.starts_with("/api/");
+    if elsewhere && !opens_a_page {
+        return refuse("cross_site");
     }
     None
 }
