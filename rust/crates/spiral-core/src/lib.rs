@@ -23,6 +23,7 @@ pub mod authz;
 pub mod automation;
 pub mod automation_yaml;
 pub mod backend;
+pub mod background_failure;
 pub mod batch;
 pub mod branch_status;
 pub mod capabilities;
@@ -215,6 +216,7 @@ pub mod verify;
 pub mod version_registry;
 pub mod watch;
 pub mod work_session;
+pub mod work_type;
 pub mod workspace;
 pub mod workspace_scope;
 /// The pure logic of the auto-refreshing diff tabs (issue #1567): a

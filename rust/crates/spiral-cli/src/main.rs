@@ -100,6 +100,7 @@ fn main() {
         Some("experiment") => std::process::exit(experiment::run(&argv[1..])),
         Some("release-check") => std::process::exit(release_check::run(&argv[1..])),
         Some("score") => std::process::exit(score::run(&argv[1..])),
+        Some("classify") => std::process::exit(spiral_cli::classify::run(&argv[1..])),
         Some("stage") => std::process::exit(stage::run(&argv[1..])),
         Some("stage-index") => std::process::exit(stage_index::run(&argv[1..])),
         Some("sync") => std::process::exit(sync::run(&argv[1..])),

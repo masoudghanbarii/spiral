@@ -703,7 +703,7 @@ const items=d.items||[];
 lastItems=items;renderTimelineControls();if(timelineItem)loadTimeline();
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+blockedNote(it)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+cliUpdateNote(it)+
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+blockedNote(it)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+cliUpdateNote(it)+workTypePill(it)+backgroundNote(it)+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+relTime(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>'+
@@ -927,6 +927,9 @@ function pollInbox(){return latest('inbox',()=>getJson('/api/inbox'),renderInbox
 async function markInboxRead(ids){try{const res=await fetch('/api/inbox/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids:ids})});
  if(!res.ok)throw new Error('HTTP '+res.status);await pollInbox();}
  catch(e){panelFailed('inbox','mark read')(e);}}
+function workTypePill(it){return it&&it.work_type?' '+pill('ok',esc(it.work_type)):'';}
+function backgroundNote(it){const f=it&&it.background_failures;if(!f||!f.length)return '';
+ return '<div class="warnbar">background step failed: '+f.map(function(x){return esc(x.step)+' (run '+esc(x.run)+', '+relTime(x.ts)+')';}).join(', ')+'</div>';}
 function cliUpdateNote(it){const c=it&&it.cli_update;if(!c)return '';
  return '<div class="warnbar">agent CLI update: needs '+esc(c.required)+', resolved '+esc(c.resolved||'unknown')+' ('+(c.ownership==='app'?'app-managed':'your own install')+')<ol>'+c.steps.map(function(s){return '<li>'+esc(s)+'</li>';}).join('')+'</ol></div>';}
 // The board and the archive are drawn from the same rows: a refused caller
