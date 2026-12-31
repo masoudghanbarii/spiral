@@ -641,6 +641,7 @@ impl AgentRunner for OpenCodeRunner {
         // environment - the parent's credential-shaped variables are
         // stripped before the spawn, on both run kinds.
         crate::credproxy::strip_credential_env(&mut cmd);
+        crate::headless::apply(&mut cmd, &spiral_store::trace::spiral_home(), None);
         let spawn = cmd.spawn().map_err(|e| AgentError::Spawn(e.to_string()));
         let result = spawn.and_then(|child| run_child(child, timeout_s));
         // The scratch directory goes away either way; a left-over on a
@@ -763,6 +764,9 @@ impl AgentRunner for OpenCodeRunner {
                     .map_err(|e| AgentError::Spawn(e.to_string()))?,
             );
         builder_env(&mut cmd, model, &self.binary, &context, &home);
+        // Unattended: no window, no prompt (issue #5197).
+        let windows = crate::headless::record_beside(&log_path);
+        crate::headless::apply(&mut cmd, &home, Some(&windows));
         // Issue #102: the builder's child never inherits the parent's
         // credential-shaped variables (OAuth tokens, key vars, master
         // keys) - the runner sanitizes before spawning.

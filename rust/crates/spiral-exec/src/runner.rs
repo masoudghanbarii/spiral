@@ -3477,6 +3477,27 @@ pub fn run_one(
                 // startup-failure span names it and its recovery.
                 Err(error) => (-1, None, None, None, 0.0, Some(error.to_string()), None),
             };
+        // What the attempt tried to open and was refused (issue #5197).
+        if let Some(log) = &attempt_log {
+            let record = crate::headless::record_beside(std::path::Path::new(log));
+            let refused = crate::headless::take(&record);
+            // The clock is read only for something to stamp.
+            let ts = (!refused.is_empty()).then(|| iso(Some(now())).unwrap_or_default());
+            for (n, tried) in refused.iter().enumerate() {
+                append(
+                    store,
+                    &spiral_core::runner::window_attempt_span(
+                        item,
+                        run,
+                        (attempts, n),
+                        &tried.command,
+                        tried.reason,
+                        ts.as_deref().unwrap_or_default(),
+                        version,
+                    ),
+                );
+            }
+        }
         // The execution-time enforcement's warning (issue #105), the
         // safety net's comment: a fallback whose verdict changed or
         // dropped the request warns here - after the attempt, as

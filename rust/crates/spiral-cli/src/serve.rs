@@ -13795,6 +13795,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                         field_scope: false,
                     });
                 }
+                // Putting a work item away (issue #5190): the same
+                // write resource the archive names.
+                if let Some(item) = agent_archive_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
                 if let Some(item) = retry_item(path) {
                     return Some(RoutePermission {
                         action: "write",

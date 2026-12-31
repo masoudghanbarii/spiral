@@ -24,6 +24,7 @@ pub mod executor;
 pub mod format_check;
 pub mod github;
 pub mod harness;
+pub mod headless;
 pub mod ingest_github;
 pub mod isolation;
 /// The probe half of the model discovery subsystem (issue #352): the

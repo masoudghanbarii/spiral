@@ -6,6 +6,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -240,12 +241,23 @@ fn give(
     }
 }
 
+/// Tells one job's window record from the next.
+static WINDOWS: AtomicU64 = AtomicU64::new(0);
+
 /// Run the agent to its end, and end every command it left behind.
 pub fn run(job: Job) -> Result<Said, String> {
     let title = job.agent.program.title();
     let mut command = command(job.agent, job.may, job.session, job.dir, job.key, job.mcp)?;
     let none = Delivery::default();
     let mcp = job.mcp.unwrap_or(&none);
+    // A line's run is unattended: no window, no prompt (issue #5197).
+    let windows = std::env::temp_dir().join(format!(
+        "spiral-windows-{}-{}",
+        std::process::id(),
+        WINDOWS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let home = spiral_store::trace::spiral_home();
+    crate::headless::apply(&mut command, &home, Some(&windows));
     command
         .current_dir(job.dir)
         .stdin(Stdio::piped())
@@ -314,17 +326,18 @@ pub fn run(job: Job) -> Result<Said, String> {
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(LOOK),
         }
         if let Some(status) = child.0.try_wait().map_err(|error| error.to_string())? {
-            break status;
+            break Ok(status);
         }
         if (job.stop)() {
-            return Err("It was stopped.".into());
+            break Err("It was stopped.".into());
         }
         if Instant::now() >= end {
             let minutes = job.limit.as_secs() / 60;
-            return Err(format!("{title} was not done after {minutes} minutes."));
+            break Err(format!("{title} was not done after {minutes} minutes."));
         }
     };
     drop(child);
+    let refused = crate::headless::take(&windows);
     // What is still in the pipe. Only a command that left the group can hold
     // it open now, and nobody waits for that one.
     let last = Instant::now() + GRACE;
@@ -334,6 +347,11 @@ pub fn run(job: Job) -> Result<Said, String> {
             Err(_) => break,
         }
     }
+    for tried in refused {
+        let line = unkeyed(&tried.command);
+        let _ = writeln!(job.log, "blocked window ({}): {line}", tried.reason);
+    }
+    let status: std::process::ExitStatus = status?;
     if let Some(why) = &said.error {
         return Err(format!("{title}: {}", struck(why)));
     }
