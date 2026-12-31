@@ -215,6 +215,7 @@ impl Fixture {
             run_minutes: 2,
             command_deadline_seconds: 60,
             template: "Ship {{issue_title}}.{{follow_up_block}}".into(),
+            instructions: Default::default(),
             factory_version: "test-factory".into(),
             ..base_config()
         }
@@ -326,7 +327,9 @@ fn base_config() -> RunnerConfig {
         command_deadline_seconds: 60,
         quota_retries: 0,
         hold_resume: Default::default(),
+        relay: Default::default(),
         template: String::new(),
+        instructions: Default::default(),
         factory_version: String::new(),
         proxy: None,
         permissions: Default::default(),

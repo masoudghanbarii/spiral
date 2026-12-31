@@ -38,6 +38,7 @@ pub mod pipeline_runner;
 pub mod prober;
 pub mod quota_hold;
 pub mod recovery;
+pub mod relay;
 pub mod review_refresh;
 pub mod rotation;
 pub mod run_control;

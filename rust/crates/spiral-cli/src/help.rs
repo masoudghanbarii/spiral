@@ -63,6 +63,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "connect a service for factory blocks; its key stands in the system's keychain",
             ),
             e(
+                "canon",
+                "spiral canon list|add --subject <text> --author <name> [--supersedes <id>] <statement>",
+                "the statements a person approved, which agents search and never write",
+            ),
+            e(
                 "governance",
                 "spiral governance intake --body-file <path> [--record] [--check] [...]",
                 "the improvement-PR intake: judge a pull request's governance-proposal block",
@@ -347,6 +352,7 @@ mod tests {
         assert_eq!(names.len(), before, "a subcommand is listed twice");
         for verb in [
             "serve",
+            "canon",
             "ci",
             "assignment",
             "automation",

@@ -578,7 +578,20 @@ struct Shell {
     find: Option<viewing::Finding>,
     /// The look the lists were last measured with.
     drawn_look: Look,
+    /// How many times this window has been painted.
+    paints: u64,
+    /// The feed's words as of the last read.
+    stream_said: Option<String>,
+    /// The Fleet screen, the Inspector and the sidebar as of the last read.
+    drawn: Option<Drawn>,
 }
+
+/// What the Fleet screen, the Inspector and the sidebar say at one time.
+type Drawn = (
+    core_desk::Overview,
+    Option<InspectorView>,
+    Vec<projects::Project>,
+);
 
 impl Shell {
     /// Keep the caret blinking in the field the keyboard types into.
@@ -618,66 +631,8 @@ impl Shell {
                     (read_ingest(), names, desk::read_facts(), poll_handoff())
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                loader::follow_reduce_motion(cx);
-                // Stale things go quiet (issue #3949): a notice is said
-                // while it is true, the armed stop while it still waits.
-                if this.expire(this.now_secs()) {
-                    cx.notify();
-                }
-                if let Some(facts) = facts {
-                    this.state.desk.daemon = Some(facts.snapshot());
-                    this.facts = facts;
-                }
-                // The notification deep-link (issue #1517): the payload
-                // this process launched with, or one a fresh process
-                // forwarded to the running instance. Resolved and
-                // navigated once, then dropped.
-                let focus = matches!(handoff, HandoffPoll::Focus);
-                let payload = this.pending_payload.take().or(match handoff {
-                    HandoffPoll::Payload(payload) => Some(payload),
-                    HandoffPoll::None | HandoffPoll::Focus => None,
-                });
-                if let Some(payload) = payload {
-                    this.apply_notification(payload, cx);
-                }
-                // Issue #3944: a plain second launch asks the running
-                // window to come forward rather than opening a second.
-                if focus {
-                    this.bring_to_front(cx);
-                }
-                // A table that does not read keeps the names in hand.
-                if let Some(names) = names {
-                    this.state.aliases = names;
-                }
-                match read {
-                    Some((views, last)) => {
-                        // A store that reads is not thereby a live feed
-                        // (issue #3951): healthy is the freshness of the
-                        // newest ingested span, not the fact of the read.
-                        let age = last
-                            .as_deref()
-                            .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
-                        this.healthy = Some(feed_is_fresh(age));
-                        this.unreadable = false;
-                        this.last_ingest = last;
-                        this.state.items = views;
-                        let known = projects::known(&this.state);
-                        this.every_item = std::mem::take(&mut this.state.items);
-                        this.show_items();
-                        if this.known != known {
-                            this.known = known;
-                            this.follow_folders(cx);
-                        }
-                    }
-                    None => {
-                        this.healthy = Some(false);
-                        this.unreadable = spiral_home().join("traces").exists();
-                    }
-                }
-                this.refresh(cx);
-            })
-            .ok();
+            this.update(cx, |this, cx| this.tick(read, names, facts, handoff, cx))
+                .ok();
             cx.background_executor().timer(Duration::from_secs(2)).await;
         });
         // Without a window to say so, nothing goes on working.
@@ -704,6 +659,115 @@ impl Shell {
         shell.post_notice = desktop_notice;
         shell.start_as_chosen(cx);
         shell
+    }
+
+    /// Take in what the 2 second read found. An unrelated update (issue
+    /// #5234) does not repaint a quiet list.
+    fn tick(
+        &mut self,
+        read: Option<(Vec<spiral_core::state::ItemView>, Option<String>)>,
+        names: Option<BTreeMap<String, String>>,
+        facts: Option<desk::DeskFacts>,
+        handoff: HandoffPoll,
+        cx: &mut Context<Self>,
+    ) {
+        loader::follow_reduce_motion(cx);
+        let mut changed = false;
+        // Stale things go quiet (issue #3949): a notice is said
+        // while it is true, the armed stop while it still waits.
+        if self.expire(self.now_secs()) {
+            cx.notify();
+        }
+        if let Some(facts) = facts {
+            changed |= self.facts != facts;
+            self.state.desk.daemon = Some(facts.snapshot());
+            self.facts = facts;
+        }
+        // The notification deep-link (issue #1517): the payload
+        // this process launched with, or one a fresh process
+        // forwarded to the running instance. Resolved and
+        // navigated once, then dropped.
+        let focus = matches!(handoff, HandoffPoll::Focus);
+        let payload = self.pending_payload.take().or(match handoff {
+            HandoffPoll::Payload(payload) => Some(payload),
+            HandoffPoll::None | HandoffPoll::Focus => None,
+        });
+        changed |= payload.is_some() || focus;
+        if let Some(payload) = payload {
+            self.apply_notification(payload, cx);
+        }
+        // Issue #3944: a plain second launch asks the running
+        // window to come forward rather than opening a second.
+        if focus {
+            self.bring_to_front(cx);
+        }
+        // A table that does not read keeps the names in hand.
+        if let Some(names) = names {
+            changed |= self.state.aliases != names;
+            self.state.aliases = names;
+        }
+        let health = (self.healthy, self.unreadable);
+        match read {
+            Some((views, last)) => {
+                // A store that reads is not thereby a live feed
+                // (issue #3951): healthy is the freshness of the
+                // newest ingested span, not the fact of the read.
+                let age = last
+                    .as_deref()
+                    .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
+                self.healthy = Some(feed_is_fresh(age));
+                self.unreadable = false;
+                self.last_ingest = last;
+                changed |= self.every_item != views;
+                self.state.items = views;
+                let known = projects::known(&self.state);
+                self.every_item = std::mem::take(&mut self.state.items);
+                self.show_items();
+                if self.known != known {
+                    self.known = known;
+                    self.follow_folders(cx);
+                }
+            }
+            None => {
+                self.healthy = Some(false);
+                self.unreadable = spiral_home().join("traces").exists();
+            }
+        }
+        // The words the Inspector says of the feed move with the clock.
+        let age = self
+            .last_ingest
+            .as_deref()
+            .and_then(|ts| ingest_age_secs(ts, SystemTime::now()));
+        let stream = stream_words(self.healthy, age);
+        changed |= health != (self.healthy, self.unreadable) || stream != self.stream_said;
+        self.stream_said = stream;
+        let (rows, picked) = (self.rows.clone(), self.picked_first);
+        self.settle(cx);
+        changed |= !std::rc::Rc::ptr_eq(&rows, &self.rows) || picked != self.picked_first;
+        // Ages and states that move with the clock, outside the rows.
+        self.state.desk.own = self.own_sessions();
+        let drawn = Some((
+            core_desk::overview(&self.state),
+            core_desk::inspector(&self.state),
+            projects::projects(&self.state),
+        ));
+        changed |= drawn != self.drawn;
+        self.drawn = drawn;
+        if changed || !self.quiet() {
+            cx.notify();
+        }
+    }
+
+    /// Nothing on screen moves by itself: the list, with no run going and
+    /// nothing open over it. Anywhere else every read repaints.
+    fn quiet(&self) -> bool {
+        self.screen == Screen::Fleet
+            && self.open_pane.is_none()
+            && !self.palette_open
+            && self.settings.is_none()
+            && self.renaming.is_none()
+            && self.facts.live.is_empty()
+            && !self.own_sessions().iter().any(|own| own.busy)
     }
 
     /// What the chosen settings ask of a window that has just opened.
@@ -1440,6 +1504,9 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| shell.hold_for_scroll(cx));
         });
         Self {
+            paints: 0,
+            stream_said: None,
+            drawn: None,
             asking_to_close: false,
             screen: Screen::NewConversation,
             session: Screen::NewConversation,
@@ -1566,6 +1633,13 @@ impl Shell {
     /// Rebuild the rows, then move the followed log, the read change and the
     /// pane along with the selection.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.settle(cx);
+        cx.notify();
+    }
+
+    /// Bring the rows, the followed log and the pane up to date. The caller
+    /// says whether that is to be painted.
+    fn settle(&mut self, cx: &mut Context<Self>) {
         self.state.now = self.now_secs();
         let mut rows = core_desk::rows(&self.state);
         let asked = (
@@ -1598,7 +1672,6 @@ impl Shell {
         self.follow(cx);
         self.read_review(cx);
         self.refresh_pane();
-        cx.notify();
     }
 
     fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -4783,15 +4856,22 @@ impl Shell {
                 .spawn(async move { desk::read_log(&read_item, &file, next) })
                 .await;
             this.update(cx, |this, cx| {
+                let mut news = false;
                 if this.follow.item.as_ref() == Some(&item) {
+                    let log = &this.follow.log;
+                    let had = (this.follow.read, log.next, log.file.clone());
                     this.follow.reading = false;
                     this.follow.read = true;
                     if let Some(chunk) = chunk {
                         this.follow.log.apply(chunk);
                     }
+                    let log = &this.follow.log;
+                    news = had != (true, log.next, log.file.clone());
                 }
                 this.refresh_pane();
-                cx.notify();
+                if news || !this.quiet() {
+                    cx.notify();
+                }
             })
             .ok();
         });
@@ -5805,6 +5885,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.paints += 1;
         // Whatever changed the prompt, what shows is what is saved.
         self.keep_drafts();
         self.note_screen();
@@ -7087,7 +7168,7 @@ fn wire_key(line: &mut Factory, key: &str) -> bool {
 mod tests {
     use super::{
         core_desk, desk, factory, factory_file, read_ingest_from, rename, Act, Blank, Changes,
-        Draft, Factory, Field, Menu, Msg, Pane, Place, Screen, Shell,
+        Draft, Factory, Field, HandoffPoll, Menu, Msg, Pane, Place, Screen, Shell,
     };
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use spiral_core::serde_json::json;
@@ -7098,6 +7179,82 @@ mod tests {
     use spiral_gpui::prefs::{self, Choice, Switch};
     use spiral_gpui::syntax::Mark;
     use spiral_store::trace::TraceStore;
+
+    /// A read that changes nothing shown does not repaint the list (issue
+    /// #5234); one that does, does.
+    #[gpui::test]
+    fn an_unrelated_read_does_not_repaint_a_quiet_list(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let tick = |cx: &mut VisualTestContext, facts: Option<desk::DeskFacts>| {
+            shell.update(cx, |shell, cx| {
+                let read = Some((
+                    shell.every_item.clone(),
+                    Some("2020-01-01T00:00:00Z".into()),
+                ));
+                shell.tick(read, None, facts, HandoffPoll::None, cx);
+            });
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| (shell.paints, shell.rows.clone()))
+        };
+        keep_items(&shell, cx);
+        // The first reads say the feed's health and read the run log: news.
+        tick(cx, None);
+        tick(cx, None);
+        let (painted, rows) = tick(cx, None);
+        let (again, same) = tick(cx, None);
+        assert_eq!(again, painted);
+        assert!(std::rc::Rc::ptr_eq(&rows, &same));
+        let facts = desk::DeskFacts {
+            queue: vec![item(2)],
+            ..Default::default()
+        };
+        let (queued, _) = tick(cx, Some(facts));
+        assert!(queued > again);
+    }
+
+    /// Hold the test's items as a read does, under their project. Known
+    /// already, so no read of the folders on disk replaces it.
+    fn keep_items(shell: &gpui::Entity<Shell>, cx: &mut VisualTestContext) {
+        shell.update(cx, |shell, cx| {
+            let folders = &mut shell.state.desk.folders;
+            folders.insert("no-such-owner/r".into(), Default::default());
+            shell.known = super::projects::known(&shell.state);
+            shell.every_item = shell.state.items.clone();
+            shell.refresh(cx);
+        });
+    }
+
+    /// An age the Inspector says moves with the clock, so it repaints.
+    #[gpui::test]
+    fn a_quiet_list_repaints_when_an_age_moves(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| now.as_secs() as i64);
+        let tick = |cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                let read = Some((
+                    shell.every_item.clone(),
+                    Some("2020-01-01T00:00:00Z".into()),
+                ));
+                shell.tick(read, None, None, HandoffPoll::None, cx);
+            });
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| shell.paints)
+        };
+        shell.update(cx, |shell, _| {
+            for view in &mut shell.state.items {
+                view.last_ts = Some(spiral_core::intake::iso(now - 30));
+            }
+        });
+        keep_items(&shell, cx);
+        tick(cx);
+        tick(cx);
+        let painted = tick(cx);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(tick(cx) > painted);
+        shell.read_with(cx, |shell, _| assert_eq!(shell.rows.len(), 3));
+    }
 
     /// A window over three items of a repository no issue agent knows. The
     /// rows sort by stage: #2 building, #3 queued, #1 merged.

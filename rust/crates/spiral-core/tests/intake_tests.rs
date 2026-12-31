@@ -25,6 +25,7 @@ const SECRET: &str = "hook-secret";
 /// A factory with one watched target and the daemon's effective budgets.
 fn test_factory() -> Factory {
     Factory {
+        instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
         providers: Vec::new(),
@@ -34,6 +35,7 @@ fn test_factory() -> Factory {
         switch: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        relay: Default::default(),
         contention: spiral_core::factory::ContentionConfig::default(),
         outbox: None,
         alerting: None,

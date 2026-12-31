@@ -23,6 +23,7 @@ use spiral_cli::analyze;
 use spiral_cli::assignment;
 use spiral_cli::automation;
 use spiral_cli::batch;
+use spiral_cli::canon;
 use spiral_cli::ci;
 use spiral_cli::connect;
 use spiral_cli::credproxy;
@@ -75,6 +76,7 @@ fn main() {
     }
     match argv.first().map(String::as_str) {
         Some("serve") => serve_cmd(&argv[1..]),
+        Some("canon") => std::process::exit(canon::run(&argv[1..])),
         Some("ci") => std::process::exit(ci::run(&argv[1..])),
         Some("assignment") => std::process::exit(assignment::run(&argv[1..])),
         Some("batch") => std::process::exit(batch::run(&argv[1..])),

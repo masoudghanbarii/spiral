@@ -14,6 +14,7 @@ pub mod analyze;
 pub mod assignment;
 pub mod automation;
 pub mod batch;
+pub mod canon;
 pub mod ci;
 pub mod classify;
 pub mod client_bundle;

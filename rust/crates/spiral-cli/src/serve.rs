@@ -3407,6 +3407,66 @@ fn api_memory(options: &Options, query: &str) -> Vec<u8> {
     )
 }
 
+/// GET /api/memory/search?q=&budget= (issue #5220): the canon and the cards
+/// of the items this caller may read the runs of, under a token budget.
+/// Cards quote runs, so an item outside the allow-list is not searched at
+/// all: not even counted among the dropped.
+fn api_memory_search(
+    options: &Options,
+    query: &str,
+    credential: Option<&RequestCredential>,
+) -> Vec<u8> {
+    use spiral_core::memory_tiers as tiers;
+    let answer = |status: u16, payload: Value| {
+        send(
+            status,
+            payload.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let Some(words) = query_text(query, "q").map(|q| q.replace('+', " ")) else {
+        return answer(
+            400,
+            serde_json::json!({"error": "bad_request",
+                "message": "the memory search requires a 'q' query parameter"}),
+        );
+    };
+    let budget = query_text(query, "budget")
+        .and_then(|b| b.parse::<usize>().ok())
+        .unwrap_or(tiers::DEFAULT_BUDGET)
+        .min(tiers::MAX_BUDGET);
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let read = || -> std::io::Result<_> {
+        let canon = spiral_store::canon_store::read(&home)?;
+        let batch = TraceStore::open(&home)?.read_all_items()?;
+        Ok((canon, batch.into_spans().0))
+    };
+    let (canon, spans_by_item) = match read() {
+        Ok(read) => read,
+        // The cause (a path, an OS error) goes to the log, never the payload.
+        Err(e) => {
+            eprintln!("memory search: {e}");
+            return answer(500, serde_json::json!({"error": "memory_unreadable"}));
+        }
+    };
+    let cards: Vec<tiers::Card> = spans_by_item
+        .iter()
+        .filter(|(item, _)| {
+            credential.is_some_and(|caller| {
+                caller.allows("read", "runs")
+                    && caller.resource_allowed("runs", Some(&item.to_string()))
+            })
+        })
+        .filter_map(|(item, spans)| tiers::card(item, spans))
+        .collect();
+    let results = tiers::search(&canon, &cards, &words, budget);
+    answer(200, serde_json::to_value(&results).unwrap_or_default())
+}
+
 /// GET /api/experiments (ADR-0001 D8 H3, issue #38) - never crash the
 /// server on bad data; the list `spiral experiment list` prints.
 fn api_experiments(options: &Options) -> Vec<u8> {
@@ -13821,6 +13881,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/stage_history") => resource_route("stage_history"),
         ("GET", "/api/hooks") => resource_route("hooks"),
         ("GET", "/api/memory") => resource_route("memory"), // issue #342
+        ("GET", "/api/memory/search") => resource_route("memory"), // issue #5220
         ("GET", "/api/actions") => resource_route("actions"), // issue #207
         ("GET", "/api/triggers") => resource_route("triggers"), // issue #131
         // The automations panel's read (issue #1650): the `automation/`
@@ -16104,6 +16165,8 @@ fn handle_conn(
         api_hooks(options, &query)
     } else if path == "/api/memory" {
         api_memory(options, &query) // issue #342
+    } else if path == "/api/memory/search" {
+        api_memory_search(options, &query, credential.as_ref()) // issue #5220
     } else if path == "/api/notifications" {
         api_notifications(options, &query, credential.as_ref()) // issue #298
     } else if path == "/api/questions" {
