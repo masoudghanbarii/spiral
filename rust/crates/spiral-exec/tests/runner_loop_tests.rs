@@ -173,6 +173,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         quota_retries: 3,
         hold_resume: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: None,
         permissions: Default::default(),
@@ -4404,7 +4405,13 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
         &gh,
         &agent,
         &store,
-        &retry_config(),
+        &RunnerConfig {
+            instructions: spiral_core::instructions::Instructions {
+                temp_home_browser_mock_keychain: true,
+                ..Default::default()
+            },
+            ..retry_config()
+        },
         None,
         &mut stop,
         &mut clock(&[]),
@@ -4471,6 +4478,11 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
     assert!(prompt.contains("DONE"), "{prompt}");
     let host = spiral_exec::harness::host_note();
     assert!(prompt.contains(&host), "{prompt}");
+    // The instruction layer (issue #5239): in the prompt, and on the run.
+    assert!(prompt.contains("--use-mock-keychain"), "{prompt}");
+    assert!(spans.iter().any(|span| span.kind == "run_started"
+        && span.attrs.get("instruction_set").and_then(|v| v.as_str())
+            == Some("browser-mock-keychain@1")));
     // The queue-ack named the retry's shape and the idle position.
     assert!(gh.comments().iter().any(|comment| {
         comment.body.contains("Queued `retry/retry`")
