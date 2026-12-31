@@ -3094,6 +3094,8 @@ pub fn run_one(
     // never enters a span or a comment - the taxonomy's marker word,
     // the parsed window and the chain entry are all that ride.
     let mut quota_signal: Option<spiral_core::quota::QuotaExhausted> = None;
+    // The newest attempt ended on a rejected credential (issue #5188).
+    let mut refused = false;
     // The operator's stop (issue #4678): read by the agent while its
     // child runs, and here before each attempt. `Some(confirmed)` once
     // the stop ended the walk.
@@ -3704,6 +3706,12 @@ pub fn run_one(
             {
                 quota_signal = Some(signal);
             }
+            refused = attempt_log
+                .as_deref()
+                .and_then(attempt_transcript_tail)
+                .is_some_and(|tail| {
+                    spiral_core::error_classification::credential_rejected_in(&tail)
+                });
             if let Some(required) = attempt_log
                 .as_deref()
                 .and_then(attempt_transcript_tail)
@@ -4664,6 +4672,21 @@ pub fn run_one(
             }
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
                 append(store, &finished);
+                // An operational stop is not a failure of the work (issue
+                // #5188): a usage limit no wait could be planned for, or a
+                // rejected credential, with nothing started. The finish
+                // above is the fleet's record, so the item gets its own.
+                let cause = if quota_signal.is_some() {
+                    Some(spiral_core::state::BLOCKED_QUOTA)
+                } else {
+                    refused.then_some(spiral_core::state::BLOCKED_REFUSAL)
+                };
+                if let Some(cause) = cause.filter(|_| status == "failed" && started.is_none()) {
+                    // A fraction past the whole-second stamps: a tie must
+                    // not sort before the run's own start.
+                    let after = ts.replacen("+00:00", ".001+00:00", 1);
+                    append(store, &blocked_finish(&finished, item, cause, after));
+                }
                 // The turn finalization beside the failed finish (issue
                 // #4684): a prompt error closes the turn on the record -
                 // the run's prompt was at work and failed. A finish whose
@@ -5288,6 +5311,25 @@ fn chain_for_item(
     chain: &[String],
 ) -> Vec<String> {
     spiral_core::model_pin::chain_for(chain, &store.read_item(item).spans)
+}
+
+/// The item-trail copy of a finish that stopped for an operational reason
+/// (issue #5188): status and cause only, so nothing is measured twice.
+fn blocked_finish(
+    finished: &spiral_core::span::Span,
+    item: &ItemRef,
+    cause: &str,
+    ts: String,
+) -> spiral_core::span::Span {
+    let mut span = finished.clone();
+    span.ts = ts;
+    span.id = spiral_core::span::span_id(&span.source, &format!("blocked:{item}:{}", span.id));
+    span.item = Some(item.clone());
+    span.attrs
+        .retain(|key, _| key == "status" || key == spiral_core::run_ownership::EPOCH_ATTR);
+    span.attrs
+        .insert(spiral_core::state::BLOCKED_ATTR.into(), json!(cause));
+    span
 }
 
 fn append(store: &TraceStore, span: &spiral_core::span::Span) {

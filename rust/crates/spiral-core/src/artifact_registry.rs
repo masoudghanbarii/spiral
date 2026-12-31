@@ -128,6 +128,8 @@ pub fn is_in_flight(state: Option<ItemState>) -> bool {
                 | ItemState::ReviewPending
                 | ItemState::Partial
                 | ItemState::AwaitingInput
+                // The wait resumes in the same worktree (issue #5188).
+                | ItemState::Blocked
         )
     )
 }

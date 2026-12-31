@@ -200,7 +200,10 @@ pub fn plan(spans: &[Span]) -> Result<RetryPlan, Rejection> {
     }
     // The item must be failed; the retry restarts the failed run.
     let view = fold(spans);
-    if view.state != Some(ItemState::Failed) {
+    // A blocked item with no timed wait retries like a failed one (issue
+    // #5188); a waiting one resumes by itself.
+    let refused = view.state == Some(ItemState::Blocked) && view.quota_pause.is_none();
+    if view.state != Some(ItemState::Failed) && !refused {
         let spelled = view
             .state
             .and_then(|state| serde_json::to_value(state).ok())

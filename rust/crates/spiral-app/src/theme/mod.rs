@@ -212,6 +212,8 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // the operator, an accepted release waits for the runner.
         ItemState::Stopped => t::WARNING,
         ItemState::Resuming | ItemState::Continued => t::INFO,
+        // An operational stop (issue #5188) waits on the outside world.
+        ItemState::Blocked => t::INFO,
     }
 }
 

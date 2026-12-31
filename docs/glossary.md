@@ -40,6 +40,7 @@ serialisation (`snake_case`) and the issue reports all share.
 | Interrupted | The harness ended a run - its limit killed it or a signal death stopped it (issue #217); a non-failure stop, the item waits for the retry. A run whose ownership was taken over or could not be read is interrupted too (issue #4679). | timeout, killed |
 | Partial | The agent marked the work a deliberate split (issue #217): this run shipped only its portion, the rest belongs to later runs. | split |
 | AwaitingInput | A mid-step checkpoint (issue #160): the agent asked its human a question and the run holds - the slot is free, an answer resumes it. | paused, checkpoint waiting |
+| Blocked | An operational stop (issue #5188): a usage limit or a rejected credential holds the run. A timed wait ends by resume or cancel and alerts nobody; with no timed wait it is alerted like a failure and only a retry or requeue ends it. | usage limit, provider refusal |
 | Stopped | An operator stopped the run and the runner saw its processes exit (issue #4678); queued work is held until it is resumed, continued or cancelled. | operator stop |
 | Resuming | A resume of the stopped or interrupted run's provider session was accepted and the runner has not acknowledged it yet (issue #4678). | resume in flight |
 | Continued | A new attempt carrying the interrupted run's context was accepted and has not started yet (issue #4678). | continuation |

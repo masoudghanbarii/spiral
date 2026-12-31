@@ -4078,6 +4078,26 @@ fn test_pipelines_crud_round_trips() {
     assert_eq!(status, 200);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["deleted"], serde_json::json!(true));
+    // The removal left its audit record on the fleet trail (issue #5092),
+    // and the refused deletes below leave none.
+    let audits = || {
+        walk_lines(&std::path::Path::new(&home).join("traces"))
+            .into_iter()
+            .filter(|line| line.contains("\"kind\":\"destructive_action\""))
+            .collect::<Vec<_>>()
+    };
+    let recorded = audits();
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    for part in [
+        "\"action\":\"pipeline_delete\"",
+        "\"target\":\"release\"",
+        "\"caller\":\"api_request\"",
+        "\"remaining\":0",
+        "\"reason\":",
+        "\"correlation_id\":",
+    ] {
+        assert!(recorded[0].contains(part), "{part}: {}", recorded[0]);
+    }
     let (status, body, _) = get(port, "/api/pipelines/release");
     assert_eq!(status, 404);
     let payload: Value = serde_json::from_slice(&body).unwrap();
@@ -4089,7 +4109,22 @@ fn test_pipelines_crud_round_trips() {
     assert_eq!(status, 400);
     let payload: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(payload["error"], serde_json::json!("bad_body"));
+    assert_eq!(audits().len(), 1);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Every line of every file under `dir`.
+fn walk_lines(dir: &std::path::Path) -> Vec<String> {
+    let mut lines = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            lines.extend(walk_lines(&path));
+        } else if let Ok(text) = std::fs::read_to_string(&path) {
+            lines.extend(text.lines().map(str::to_string));
+        }
+    }
+    lines
 }
 
 /// The store never holds an invalid definition (issue #206): a
@@ -6627,5 +6662,43 @@ fn scorecards_keep_last_reply_behind_the_runs_scope() -> Result<(), Box<dyn std:
     assert!(reply(&format!(
         "X-Spiral-Scopes: read:scorecards,read:runs\r\nX-Spiral-Resources: scorecards,{item}\r\n"
     ))?);
+    Ok(())
+}
+
+/// The blocked filter (issue #5188): a supervisor reads exactly the
+/// operationally stopped items, each with its reason, last span time and
+/// whether a retry is open to it.
+#[test]
+fn test_blocked_items_are_listed_with_their_reason() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tmp_path("blocked-filter");
+    let store = TraceStore::open(&home)?;
+    for (item, attrs) in [
+        (
+            "masoudghanbarii/spiral#1",
+            serde_json::json!({"status": "failed", "blocked": "provider_refusal"}),
+        ),
+        (
+            "masoudghanbarii/spiral#2",
+            serde_json::json!({"status": "failed"}),
+        ),
+    ] {
+        for (ts, kind, attrs) in [
+            ("2026-12-16T09:00:00Z", "run_started", serde_json::json!({})),
+            ("2026-12-16T09:10:00Z", "run_finished", attrs),
+        ] {
+            store.append(&work_span(item, Some(1), ts, kind, attrs))?;
+        }
+    }
+    let port = pipelines_dashboard(home.clone());
+    let (status, body, _) = get(port, "/api/workitems?status=blocked");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body)?;
+    let rows = payload["items"].as_array().ok_or("no items")?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["item"], "masoudghanbarii/spiral#1");
+    assert_eq!(rows[0]["blocked_reason"], "provider_refusal");
+    assert_eq!(rows[0]["last_ts"], "2026-12-16T09:10:00Z");
+    assert_eq!(rows[0]["retry"]["allowed"], true);
+    let _ = std::fs::remove_dir_all(&home);
     Ok(())
 }

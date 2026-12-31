@@ -17,8 +17,8 @@ pub const STALL_AFTER_S: f64 = 900.0;
 pub struct Entry {
     pub id: String,
     pub item: String,
-    /// `failed`, `parked`, `rolled_back`, `awaiting_input`, `stalled` or
-    /// `needs_you`.
+    /// `failed`, `parked`, `rolled_back`, `blocked`, `awaiting_input`,
+    /// `stalled` or `needs_you`.
     pub kind: &'static str,
     pub since: String,
     pub read: bool,
@@ -42,10 +42,22 @@ fn conditions(spans: &[Span], now: f64) -> Vec<(&'static str, String, String)> {
         Some(ItemState::Parked) => Some("parked"),
         Some(ItemState::RolledBack) => Some("rolled_back"),
         Some(ItemState::AwaitingInput) => Some("awaiting_input"),
+        // No timed wait ends this one (issue #5188): it sits until a retry.
+        Some(ItemState::Blocked) if view.quota_pause.is_none() => Some("blocked"),
         _ => None,
     };
     if let Some(kind) = kind {
-        if let Some(cause) = moves.iter().rev().find(|step| step.to == view.state) {
+        // A wait to be confirmed reads as a question only after the fold's
+        // last move, which was into `Blocked`.
+        let confirming = view.quota_pause.as_ref().is_some_and(|pause| {
+            pause.state == crate::quota_hold::PauseState::AwaitingConfirmation
+        });
+        let moved_to = if confirming && view.state == Some(ItemState::AwaitingInput) {
+            Some(ItemState::Blocked)
+        } else {
+            view.state
+        };
+        if let Some(cause) = moves.iter().rev().find(|step| step.to == moved_to) {
             found.push((kind, cause.ts.clone(), cause.span_id.clone()));
         }
     }

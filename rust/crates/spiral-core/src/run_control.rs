@@ -499,7 +499,9 @@ pub fn plan(spans: &[Span], command: RunCommand) -> Result<(), Rejection> {
                 | ItemState::Archived
         )
     );
-    if over {
+    // A refused run is over; a usage limit's wait is still the same run.
+    let refused = view.state == Some(ItemState::Blocked) && view.quota_pause.is_none();
+    if over || refused {
         return Err(Rejection::RunFinished { state: view.state });
     }
     if command == RunCommand::Pause {

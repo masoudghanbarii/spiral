@@ -539,6 +539,60 @@ fn dispatch_parks_items_and_shadow_mode_records_without_sending() {
     assert_eq!(shown["counts"]["pending"], json!(1));
 }
 
+/// A refused run has no timed wait, so its owner hears of it (issue #5188).
+#[test]
+fn dispatch_tells_the_owner_of_an_untimed_block() -> Result<(), Box<dyn std::error::Error>> {
+    let home = temp_home("dispatch-blocked");
+    std::fs::create_dir_all(&home)?;
+    factory_root(&home, "shadow");
+    seed_owner(&home, "alice@example.com", "11");
+    let item = "masoudghanbarii/spiral#5188";
+    let store = spiral_store::trace::TraceStore::open(&home)?;
+    for (ts, kind, attrs) in [
+        (
+            "2026-12-23T00:00:00Z",
+            "run_started",
+            json!({"owner": "alice@example.com"}),
+        ),
+        (
+            "2026-12-23T00:01:00Z",
+            "run_finished",
+            json!({"status": "failed", "blocked": "provider_refusal"}),
+        ),
+    ] {
+        store.append(&Span::new(
+            span_id("spiral", &format!("{item}:{kind}")),
+            ts.into(),
+            Some(item.parse()?),
+            Some(1),
+            spiral_core::span::Stage::Run,
+            kind,
+            "spiral",
+            "3fa9c1e2b7d0",
+            attrs.as_object().cloned().unwrap_or_default(),
+        ))?;
+    }
+    stdout_json(&outbox(
+        &home,
+        &[
+            "pair",
+            "--owner",
+            "alice@example.com",
+            "--channel",
+            "feishu",
+            "--destination",
+            "ou_alice",
+        ],
+    ));
+    let root = home.join("root");
+    let sent = stdout_json(&outbox(
+        &home,
+        &["dispatch", "--root", &root.to_string_lossy()],
+    ));
+    assert_eq!(sent["enqueued"], json!(1));
+    Ok(())
+}
+
 #[test]
 fn dispatch_skips_items_whose_owner_is_not_in_the_directory() {
     let home = temp_home("dispatch-gating");

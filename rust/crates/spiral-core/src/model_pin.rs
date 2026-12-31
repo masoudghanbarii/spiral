@@ -60,6 +60,7 @@ pub fn switchable(state: Option<ItemState>) -> Result<(), String> {
         | S::Interrupted
         | S::Partial
         | S::AwaitingInput
+        | S::Blocked
         | S::Stopped
         | S::Continued => Ok(()),
         S::Building | S::Verifying | S::Resuming => Err(format!(

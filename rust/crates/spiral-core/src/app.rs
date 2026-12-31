@@ -176,7 +176,9 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Partial
         | ItemState::AwaitingInput
         | ItemState::Resuming
-        | ItemState::Continued => StateGroup::Waiting,
+        | ItemState::Continued
+        // An operational stop (issue #5188) waits on the outside world.
+        | ItemState::Blocked => StateGroup::Waiting,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -2210,7 +2212,7 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
                 },
             ],
         },
-        Some(ItemState::Failed) => HintSet {
+        Some(ItemState::Failed | ItemState::Blocked) => HintSet {
             hints: vec![
                 KeyHint {
                     key: "Enter",
@@ -6260,7 +6262,8 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::Partial
         | ItemState::AwaitingInput
         | ItemState::Resuming
-        | ItemState::Continued => "○",
+        | ItemState::Continued
+        | ItemState::Blocked => "○",
         // An archived item (issue #189) is shelved, not failing: the
         // settled glyph, the same one the done states paint.
         ItemState::Archived => "✓",
@@ -6490,7 +6493,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 20] = [
+    const ALL_STATES: [ItemState; 21] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
@@ -6511,6 +6514,7 @@ mod tests {
         ItemState::Stopped,
         ItemState::Resuming,
         ItemState::Continued,
+        ItemState::Blocked,
     ];
 
     /// The timestamp the tests that do not care about order carry.
@@ -6712,6 +6716,7 @@ mod tests {
                             // for the runner.
                             | ItemState::Resuming
                             | ItemState::Continued
+                            | ItemState::Blocked
                     ),
                     "○ is only for waiting states, saw {state:?}"
                 ),

@@ -75,6 +75,7 @@ use spiral_core::task_chat::{
 };
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
 use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
+use spiral_store::audit::{self, RemovalError};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
 use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
@@ -2842,7 +2843,7 @@ fn parse_status_filter(query: &str) -> Result<Option<Vec<ItemState>>, String> {
                         "unknown status '{word}' - the accepted spellings are the item-state \
                          names: seen, queued, building, verifying, review_pending, merged, \
                          released, live, closed, answered, failed, parked, rolled_back, \
-                         interrupted, partial, archived"
+                         interrupted, partial, blocked, archived"
                     ))
                 }
             }
@@ -4142,10 +4143,76 @@ fn api_trigger_update(options: &Options, request: &Request) -> Vec<u8> {
     }
 }
 
+/// Run one delete route's removal under the destructive-action audit
+/// (issue #5092). The body's optional `reason` rides the record.
+fn audited_delete<E>(
+    options: &Options,
+    caller_id: Option<&str>,
+    request: &Request,
+    action: &str,
+    target: &str,
+    remove: impl FnOnce() -> Result<Option<std::io::Result<usize>>, E>,
+) -> Result<bool, RemovalError<E>> {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    let reason = body
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("not stated by the caller");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let ts = spiral_core::lifecycle::iso(Some(now.as_secs_f64())).unwrap_or_default();
+    let correlation = spiral_core::span::span_id(
+        "api_request",
+        &format!(
+            "{}:{}:{}",
+            now.as_nanos(),
+            std::process::id(),
+            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ),
+    );
+    let root = if options.factory_root.is_empty() {
+        std::path::Path::new(".")
+    } else {
+        std::path::Path::new(&options.factory_root)
+    };
+    let factory = spiral_store::factory_files::load_factory(root)
+        .map_or_else(|_| "unknown".to_string(), |(_, _, version)| version);
+    audit::audited_removal(
+        Path::new(&options.home),
+        &audit::Removal {
+            action,
+            target,
+            caller: audit::Caller::ApiRequest,
+            caller_id,
+            reason,
+            correlation: &correlation,
+            ts: &ts,
+            factory: &factory,
+        },
+        remove,
+    )
+}
+
+/// The answer when a removal saved and its audit record did not.
+fn audit_failed(error: &std::io::Error) -> Vec<u8> {
+    send(
+        500,
+        serde_json::json!({"ok": false, "error": "audit_failed",
+            "message": format!("removed, but the audit record was not written: {error}")})
+        .to_string()
+        .as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
 /// `POST /api/triggers/delete`: remove one rule by id. `200` with
 /// `deleted: true`; `404` an id the table does not hold, `500` an I/O
 /// failure.
-fn api_trigger_delete(options: &Options, request: &Request) -> Vec<u8> {
+fn api_trigger_delete(options: &Options, caller_id: Option<&str>, request: &Request) -> Vec<u8> {
     let home = PathBuf::from(&options.home);
     // The feature is strictly opt-in (issue #131): a write against an
     // unmigrated store refuses cleanly, with the migration hint, before
@@ -4183,17 +4250,23 @@ fn api_trigger_delete(options: &Options, request: &Request) -> Vec<u8> {
             json!({"ok": false, "error": "bad_body", "message": "id is required"}),
         );
     };
-    match trigger_state::delete_rule(&home, id) {
+    let outcome = audited_delete(options, caller_id, request, "trigger_delete", id, || {
+        Ok::<_, std::io::Error>(trigger_state::delete_rule(&home, id)?.then(|| {
+            trigger_state::list_rules(&home).map(|read| read.rules.len() + read.parse_errors)
+        }))
+    });
+    match outcome {
         Ok(true) => json(200, json!({"ok": true, "deleted": true})),
         Ok(false) => json(
             404,
             json!({"ok": false, "error": "unknown_rule",
                 "message": format!("no rule of id {id:?}")}),
         ),
-        Err(e) => json(
+        Err(RemovalError::Remove(e)) => json(
             500,
             json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
         ),
+        Err(RemovalError::Audit(e)) => audit_failed(&e),
     }
 }
 
@@ -5219,7 +5292,7 @@ fn api_pipeline_create(options: &Options, request: &Request) -> Vec<u8> {
 /// `name`. `200` with `deleted: true`; `404` a name the store does not
 /// hold, `400` a missing name or one no safe store key, `500` an I/O
 /// failure.
-fn api_pipeline_delete(options: &Options, request: &Request) -> Vec<u8> {
+fn api_pipeline_delete(options: &Options, caller_id: Option<&str>, request: &Request) -> Vec<u8> {
     let json = |code: u16, value: Value| {
         send(
             code,
@@ -5238,22 +5311,26 @@ fn api_pipeline_delete(options: &Options, request: &Request) -> Vec<u8> {
         );
     };
     let home = PathBuf::from(&options.home);
-    match pipeline_store::delete(&home, name) {
+    let outcome = audited_delete(options, caller_id, request, "pipeline_delete", name, || {
+        Ok(pipeline_store::delete(&home, name)?.then(|| Ok(pipeline_store::list(&home).len())))
+    });
+    match outcome {
         Ok(true) => json(200, json!({"ok": true, "deleted": true})),
         Ok(false) => json(
             404,
             json!({"ok": false, "error": "unknown_pipeline",
                 "message": format!("no pipeline of name {name:?}")}),
         ),
-        Err(pipeline_store::PipelineStoreError::BadName(_)) => json(
+        Err(RemovalError::Remove(pipeline_store::PipelineStoreError::BadName(_))) => json(
             400,
             json!({"ok": false, "error": "bad_name",
                 "message": format!("pipeline name {name:?} is not a safe store key")}),
         ),
-        Err(e) => json(
+        Err(RemovalError::Remove(e)) => json(
             500,
             json!({"ok": false, "error": "write_failed", "message": e.to_string()}),
         ),
+        Err(RemovalError::Audit(e)) => audit_failed(&e),
     }
 }
 
@@ -10004,7 +10081,11 @@ fn api_corrupted_items(options: &Options) -> Vec<u8> {
 }
 
 /// Delete a corrupted item by ID (issue #334).
-fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
+fn api_corrupted_item_delete(
+    options: &Options,
+    caller_id: Option<&str>,
+    request: &Request,
+) -> Vec<u8> {
     use spiral_store::corrupted;
 
     let daemon_dir = if options.daemon_dir.is_empty() {
@@ -10037,7 +10118,20 @@ fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
         }
     };
 
-    match corrupted::delete_corrupted_item(&daemon_dir, item_id) {
+    let outcome = audited_delete(
+        options,
+        caller_id,
+        request,
+        "corrupted_item_delete",
+        item_id,
+        || {
+            Ok::<_, std::io::Error>(
+                corrupted::delete_corrupted_item(&daemon_dir, item_id)?
+                    .then(|| corrupted::list_corrupted_items(&daemon_dir).map(|items| items.len())),
+            )
+        },
+    );
+    match outcome {
         Ok(true) => {
             let json = serde_json::json!({
                 "ok": true,
@@ -10053,7 +10147,8 @@ fn api_corrupted_item_delete(options: &Options, request: &Request) -> Vec<u8> {
             });
             serde_json::to_vec(&json).unwrap_or_else(|_| b"{\"error\":\"serialization\"}".to_vec())
         }
-        Err(e) => {
+        Err(RemovalError::Audit(e)) => audit_failed(&e),
+        Err(RemovalError::Remove(e)) => {
             let json = serde_json::json!({
                 "error": "delete_failed",
                 "message": e.to_string(),
@@ -11209,7 +11304,7 @@ fn parse_work_session_filter(query: &str) -> (Option<String>, Result<Vec<ItemSta
                         "unknown status '{word}' - the accepted spellings are the item-state \
                          names: seen, queued, building, verifying, review_pending, merged, \
                          released, live, closed, answered, failed, parked, rolled_back, \
-                         interrupted, partial, archived"
+                         interrupted, partial, blocked, archived"
                     ));
                 }
             }
@@ -15570,7 +15665,11 @@ fn handle_conn(
         // The corrupted-item delete (issue #334): removes a corrupted
         // item from the registry without attempting to fetch child records.
         else if path == "/api/corrupted_items/delete" {
-            api_corrupted_item_delete(options, &request)
+            api_corrupted_item_delete(
+                options,
+                credential.as_ref().map(|c| c.id.as_str()),
+                &request,
+            )
         }
         // The error-slot clear (issue #334): clears one agent's error slot.
         else if path == "/api/error_slots/clear" {
@@ -15582,7 +15681,11 @@ fn handle_conn(
         } else if path == "/api/triggers/update" {
             api_trigger_update(options, &request)
         } else if path == "/api/triggers/delete" {
-            api_trigger_delete(options, &request)
+            api_trigger_delete(
+                options,
+                credential.as_ref().map(|c| c.id.as_str()),
+                &request,
+            )
         }
         // The factory spec lifecycle's writes (issue #299): the ops
         // share one dispatcher (`spiral_cli::factory_spec`), the body's
@@ -15636,7 +15739,11 @@ fn handle_conn(
         else if path == "/api/pipelines" {
             api_pipeline_create(options, &request)
         } else if path == "/api/pipelines/delete" {
-            api_pipeline_delete(options, &request)
+            api_pipeline_delete(
+                options,
+                credential.as_ref().map(|c| c.id.as_str()),
+                &request,
+            )
         }
         // The schema handshake (issue #292): the client's manifest in,
         // the negotiated common ground out - a read-shaped POST, the

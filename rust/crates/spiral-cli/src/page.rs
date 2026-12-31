@@ -373,6 +373,7 @@ document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in fli
 // operator - the non-failure stops included (issue #217):
 // `interrupted` needs the operator, `partial` waits for the rest of
 // its work; neither ever reads as `failed`.
+function blockedNote(it){return it.blocked_reason?' <span class="dim">'+esc(String(it.blocked_reason).replace('_',' '))+'</span>':'';}
 function itemStatePill(s){if(!s)return pill('dim','-');
 // An archived item (issue #189) is deliberately shelved, not warning:
 // the muted pill, the same hush the archived board paints.
@@ -424,7 +425,7 @@ const retryBusy=new Set();
 function retryCell(it){const r=it.retry||{};
  if(retryBusy.has(it.item))return pill('warn','retrying…');
  if(r.pending)return pill('warn','restarting…');
- if(it.state!=='failed'&&!(it.state==='parked'&&it.cli_update))return '<span class="dim">-</span>';
+ if(it.state!=='failed'&&!(it.state==='blocked'&&!it.quota_pause)&&!(it.state==='parked'&&it.cli_update))return '<span class="dim">-</span>';
  return '<button type="button" class="rbtn" data-item="'+esc(it.item)+'"'+
  (r.allowed===false?' disabled':'')+
  ' title="'+esc(r.allowed===false?'retry unavailable: '+String(r.reason||'').replace(/_/g,' '):'retry the last failed run')+
@@ -683,14 +684,14 @@ const items=d.items||[];
 lastItems=items;renderTimelineControls();if(timelineItem)loadTimeline();
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+cliUpdateNote(it)+
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+blockedNote(it)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+cliUpdateNote(it)+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+relTime(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>'+
 ((d.unreadable_items||[]).length?'<div class="warnbar" role="alert">⚠ history could not be read for '+esc(d.unreadable_items.join(', '))+': their state is unknown, not empty</div>':'');
 renderBoard(d);}
-const BOARD=['intake','plan','build','verify','merge','release','deploy','failed','improve'];
-const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve',stopped:'build',resuming:'build',continued:'build'};
+const BOARD=['intake','plan','build','verify','merge','release','deploy','blocked','failed','improve'];
+const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',blocked:'blocked',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve',stopped:'build',resuming:'build',continued:'build'};
 const STAGE_DEBOUNCE_MS=300;
 function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
 // The run-status pill (issue #217): ok = success, bad = failed, warn =
@@ -882,7 +883,7 @@ renderArchived(d.items);const cols={};
 BOARD.forEach(function(stage){cols[stage]=[];});
 items.forEach(function(it){cols[STATE_TO_STAGE[String(it.state||'')]||'intake'].push(it);});
 let out='<table style="table-layout:fixed"><tr>';
-BOARD.forEach(function(stage){const clickable=stage!=='failed';
+BOARD.forEach(function(stage){const clickable=stage!=='failed'&&stage!=='blocked';
 const count='<span class="dim">'+compactCount(cols[stage].length)+'</span>';
 out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage+
  '" title="open stage history">'+stage+' '+count+'</button></th>')
@@ -890,7 +891,7 @@ out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage
 out+='</tr></table><table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){out+='<td style="vertical-align:top">';
 cols[stage].forEach(function(it){var ip=intentPill(it);
-out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+(ip?' '+ip:'')+(holdPill(it)?' '+holdPill(it):'')+
+out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+blockedNote(it)+(ip?' '+ip:'')+(holdPill(it)?' '+holdPill(it):'')+
 '<div class="dim">runs '+esc(it.run_count==null?(it.runs||[]).length:it.run_count)+
 (it.latest_run_status==null?'':' · latest '+runStatusPill(it.latest_run_status))+
 (it.last_outcome==null?'':' · outcome '+cardOutcomePill(it.last_outcome))+'</div></div>';});

@@ -275,6 +275,8 @@ fn dispatch(flags: &[String]) -> i32 {
         let (event, label) = match view.state {
             Some(ItemState::Parked) => ("parked", "parked"),
             Some(ItemState::Failed) => ("failed", "failed"),
+            // No timed wait ends this stop (issue #5188), so its owner hears.
+            Some(ItemState::Blocked) if view.quota_pause.is_none() => ("failed", "blocked"),
             _ => continue,
         };
         // The folded view carries the plain owner email; a pairing
