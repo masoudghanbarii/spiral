@@ -5487,7 +5487,8 @@ fn api_run_logs(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
 /// GET /api/runs/{item}/activity (issue #5310) - the tool calls the
 /// newest run (or `?run=N`) has started and not ended, with their
 /// arguments so far. Each answer replaces the one before it. A finished
-/// run has none. Authorized like the logs route.
+/// run has none. `summary` counts how the run's calls ended (issue #4854),
+/// or says why it cannot. Authorized like the logs route.
 fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> {
     let json = |code: u16, value: Value| {
         send(
@@ -5527,40 +5528,76 @@ fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> 
             serde_json::json!({"error": "no_run", "message": format!("{item_text}: no such run")}),
         );
     };
-    let answer = |ended: bool, calls: Vec<spiral_core::run_activity::UnfinishedCall>| {
-        json(
-            200,
-            serde_json::json!({"ok": true, "item": item_text, "run": run,
-                "ended": ended, "calls": calls}),
-        )
+    // The newest of the run's two boundary spans says whether it is over,
+    // and a run that a later one followed is over too.
+    let ended = runs.last() != Some(&run)
+        || spans
+            .iter()
+            .rev()
+            .filter(|span| span.run == Some(run))
+            .find(|span| span.kind == "run_started" || span.kind == "run_finished")
+            .is_some_and(|span| span.kind == "run_finished");
+    let read = run_transcript(options, store.home(), &item, run);
+    let (calls, summary) = match read {
+        Ok(Some((session, messages))) => {
+            let calls = match ended {
+                true => Vec::new(),
+                false => spiral_core::run_activity::unfinished_calls(&item, &session, &messages),
+            };
+            let summary = match run_window(&spans, run) {
+                Some(window) => spiral_core::run_activity::call_summary(
+                    &item, &session, &messages, ended, window,
+                )
+                .ok_or("the transcript is not this item's"),
+                None => Err("this run has no recorded start"),
+            };
+            (calls, summary)
+        }
+        // A run that has written no session yet, or one run elsewhere.
+        Ok(None) => (Vec::new(), Err("no session on this machine for this run")),
+        Err(e) if !ended => {
+            return json(
+                502,
+                serde_json::json!({"error": "transcript", "message": e}),
+            )
+        }
+        Err(_) => (Vec::new(), Err("the transcript cannot be read")),
     };
-    // The newest of the run's two boundary spans says whether it is over.
-    let ended = spans
-        .iter()
-        .rev()
-        .filter(|span| span.run == Some(run))
-        .find(|span| span.kind == "run_started" || span.kind == "run_finished")
-        .is_some_and(|span| span.kind == "run_finished");
-    if ended || runs.last() != Some(&run) {
-        return answer(true, Vec::new());
-    }
-    match unfinished_tool_calls(options, store.home(), &item, run) {
-        Ok(calls) => answer(false, calls),
-        Err(e) => json(
-            502,
-            serde_json::json!({"error": "transcript", "message": e}),
-        ),
-    }
+    let summary = match summary {
+        Ok(summary) => serde_json::json!(summary),
+        Err(why) => serde_json::json!({"unavailable": why}),
+    };
+    json(
+        200,
+        serde_json::json!({"ok": true, "item": item_text, "run": run,
+            "ended": ended, "calls": calls, "summary": summary}),
+    )
 }
 
-/// The run's session, named by its log, read from the agent's transcript.
-/// A run that has written no session yet has no calls.
-fn unfinished_tool_calls(
+/// From the run's `run_started` up to the next run's.
+fn run_window(spans: &[Span], run: u64) -> Option<spiral_core::run_activity::RunWindow> {
+    let started = |of: &dyn Fn(u64) -> bool| {
+        spans
+            .iter()
+            .filter(|span| span.kind == "run_started" && span.run.is_some_and(of))
+            .filter_map(|span| spiral_core::stage_action::ts_epoch_s(&span.ts))
+            .map(|secs| (secs * 1000.0) as u64)
+            .min()
+    };
+    Some(spiral_core::run_activity::RunWindow {
+        start: started(&|other| other == run)?,
+        end: started(&|other| other > run),
+    })
+}
+
+/// The run's session, named by its log: the session and its newest
+/// messages, read once. `None` when the run names none.
+fn run_transcript(
     options: &Options,
     home: &std::path::Path,
     item: &ItemRef,
     run: u64,
-) -> Result<Vec<spiral_core::run_activity::UnfinishedCall>, String> {
+) -> Result<Option<(Value, Value)>, String> {
     // Where a run log may be: the daemon's runs directory, `spiral run`'s
     // own and the store's mirror.
     let daemon = Some(options.daemon_dir.clone())
@@ -5577,21 +5614,20 @@ fn unfinished_tool_calls(
     .flatten()
     .collect();
     let Some(log) = run_logs::newest_run_log(&dirs, run, item.issue) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let window = run_logs::anchored_tail(&log, None, READ_TAIL_BYTES)
         .map_err(|e| format!("log read: {e}"))?;
     let lines = window.lines.iter().map(String::as_str);
     let Some(session) = spiral_core::run_activity::session_id(lines) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let agent = spiral_exec::agent::OpenCodeRunner::from_home(home);
     let base = format!("/api/session/{session}");
     let info = agent.transcript_get(&base)?;
-    let messages = agent.transcript_get(&format!("{base}/message?order=desc&limit=10"))?;
-    Ok(spiral_core::run_activity::unfinished_calls(
-        item, &info, &messages,
-    ))
+    let limit = spiral_core::run_activity::MESSAGE_LIMIT;
+    let messages = agent.transcript_get(&format!("{base}/message?order=desc&limit={limit}"))?;
+    Ok(Some((info, messages)))
 }
 
 /// GET /api/runs/{item}/result (issue #2033) - the workflow's top-level
