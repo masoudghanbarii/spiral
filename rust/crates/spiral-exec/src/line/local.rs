@@ -13,7 +13,7 @@ use spiral_core::harness::{Agent, May, Program};
 
 use super::guard::{ended, Mark};
 use super::hands::Desk;
-use super::tree::{git, inner, is_git, remove, Tree};
+use super::tree::{git, inner, is_git, remove};
 use super::Trouble;
 use crate::connect::FOLDERS;
 use crate::harness::{self, find, Job};
@@ -180,11 +180,13 @@ impl Desk<'_> {
                     self.work.step.id,
                     work::title(&self.work.about.prompt)
                 );
+                tree.on_branch().map_err(Trouble::for_good)?;
                 tree.keep(&title).map_err(Trouble::failed)?;
-                self.stands(&tree, &mut out)?;
+                let commit = tree.head().map_err(Trouble::failed)?;
                 if self.value("pr").is_some() {
-                    self.publish(&tree, "", &mut out)?;
+                    self.publish(&tree, &commit, "", &mut out)?;
                 }
+                out.values.insert("commit".into(), commit);
             }
             // What it left would go into the next agent's commit.
             false => tree.drop_changes().map_err(Trouble::failed)?,
@@ -285,13 +287,6 @@ impl Desk<'_> {
     /// The step's own word, as it stands in the file.
     fn raw(&self, field: &str) -> &str {
         self.work.step.text(field).unwrap_or("")
-    }
-
-    /// Where the run's code stands now.
-    fn stands(&self, tree: &Tree, out: &mut Outcome) -> Result<(), Trouble> {
-        let commit = tree.head().map_err(Trouble::failed)?;
-        out.values.insert("commit".into(), commit);
-        Ok(())
     }
 }
 

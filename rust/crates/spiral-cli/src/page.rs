@@ -268,8 +268,22 @@ document.getElementById('buildReload').addEventListener('click',function(){
 if(unsentDraft()){buildDeclined=true;showBuild();return;}location.reload();});
 document.getElementById('buildDismiss').addEventListener('click',function(){dismissedBuild=newBuild;showBuild();});
 window.addEventListener('online',checkBuild);
-checkBuild();setInterval(checkBuild,10000);}
-function schedulePoll(){if(!pollTerminal&&!pollTimer)pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+checkBuild();every(checkBuild,10000);}
+function schedulePoll(){if(!pollTerminal&&!pollTimer&&!pageHidden())pollTimer=setTimeout(function(){pollTimer=null;poll();},pollDelayMs);}
+// Visibility-aware polling (issue #5919): every periodic read is owned here. A
+// hidden page asks for nothing; one that returns reads each at once and only
+// then arms its timer again. A browser that says nothing of visibility polls as
+// before.
+function pageHidden(){return document.visibilityState==='hidden';}
+const polled=[];
+function arm(p){clearInterval(p.timer);p.timer=pageHidden()?null:setInterval(p.read,p.ms);}
+function every(read,ms){const p={read,ms,timer:null};polled.push(p);arm(p);}
+function visibilityChanged(){clearTimeout(pollTimer);pollTimer=null;
+if(pageHidden()){clearTimeout(activityTimer);polled.forEach(arm);return;}
+if(!pollTerminal)poll();
+if(timelineItem){clearTimeout(activityTimer);loadActivity();}
+polled.forEach(p=>{p.read();arm(p);});}
+document.addEventListener('visibilitychange',visibilityChanged);
 // The single source of truth (issue #1709): ONE fetch of /api/running_agents
 // drives the header count pill, so the number in the pill always equals the
 // snapshot's rows - one snapshot revision, zero disagreement windows
@@ -583,7 +597,7 @@ async function loadActivity(){const item=timelineItem;if(!item)return;const mine
    if(!res.ok)throw new Error(data.message||('HTTP '+res.status));
    ended=data.ended;box.innerHTML=callSummary(data.summary)+data.calls.map(activityRow).join('');}}
  catch(e){if(mine!==activityFetch)return;box.textContent='activity fetch failed: '+e.message;}
- if(!ended)activityTimer=setTimeout(loadActivity,2000);}
+ if(!ended&&!pageHidden())activityTimer=setTimeout(loadActivity,2000);}
 function stopActivity(){activityFetch++;clearTimeout(activityTimer);
  document.getElementById('timelineCalls').textContent='';}
 function openTimeline(item){stopStage();stopFailLog();
@@ -1053,7 +1067,7 @@ function pollUsage(){const q=new URLSearchParams({from:document.getElementById('
 return latest('usage',()=>getJson('/api/usage?'+q),renderUsage,panelFailed('usage','usage',true));}
 function initUsage(){const day=ago=>new Date(Date.now()-ago*86400000).toISOString().slice(0,10);
 for(const [id,ago] of [['usageFrom',6],['usageTo',0]]){const el=document.getElementById(id);el.value=day(ago);el.addEventListener('change',pollUsage);}
-pollUsage();setInterval(pollUsage,30000);}
+pollUsage();every(pollUsage,30000);}
 function renderForecast(d){const el=document.getElementById('forecast');
 const when=!d.sufficient&&d.exhausted_in_seconds!==0?pill('warn','insufficient data'):d.exhausted_in_seconds===0?pill('bad','cap reached'):d.exhausted_in_seconds==null?pill('ok','not at this rate'):pill('warn','in '+fmtS(d.exhausted_in_seconds));
 el.innerHTML='<table><tr><th>used / allowed this hour</th><th>runs left</th><th>runs per hour now</th><th>cap reached</th></tr><tr><td>'+esc(d.used)+' / '+esc(d.allowance)+'</td><td>'+esc(d.runs_remaining)+'</td><td>'+(d.runs_per_hour_now==null?'-':d.runs_per_hour_now.toFixed(1))+'</td><td>'+when+'</td></tr></table>'+
@@ -1079,7 +1093,7 @@ function pollSkills(){const q=new URLSearchParams();
 for(const [k,id] of Object.entries(SKILL_FILTERS))q.set(k,document.getElementById(id).value);
 return latest('skills',()=>getJson('/api/skills?'+q),renderSkills,panelFailed('skills','skills',true));}
 function initSkills(){for(const id of Object.values(SKILL_FILTERS))document.getElementById(id).addEventListener('change',pollSkills);
-pollSkills();setInterval(pollSkills,30000);}
+pollSkills();every(pollSkills,30000);}
 function renderOutbox(d){const el=document.getElementById('outbox');
 const c=d.counts||{};
 if(!c.pending&&!c.sent&&!c.dead_letter){el.innerHTML='<span class="dim">no owner notifications queued yet</span>';return;}
@@ -1098,8 +1112,8 @@ poll();
 // The running-agents poll rides the lifecycle poll's backoff schedule
 // (issue #260/#1709): poll() calls pollRunning() each tick, so one timer
 // arms every read and no second interval runs.
-pollItems();setInterval(pollItems,5000);
-pollInbox();setInterval(pollInbox,5000);
+pollItems();every(pollItems,5000);
+pollInbox();every(pollInbox,5000);
 document.getElementById('inbox').addEventListener('click',function(e){
  const ids=e.target&&e.target.getAttribute('data-inbox-read');if(ids)markInboxRead(ids.split(' '));});
 initStageEvents();
@@ -1108,17 +1122,17 @@ initRetryEvents();
 initLifecycleEvents();
 initControlEvents();
 initArchiveEvents();
-pollScorecards();setInterval(pollScorecards,5000);
-pollMetrics();setInterval(pollMetrics,5000);
-pollPipelines();setInterval(pollPipelines,5000);
-pollAutomations();setInterval(pollAutomations,5000);
-pollProviders();setInterval(pollProviders,10000);
-pollOutbox();setInterval(pollOutbox,5000);
+pollScorecards();every(pollScorecards,5000);
+pollMetrics();every(pollMetrics,5000);
+pollPipelines();every(pollPipelines,5000);
+pollAutomations();every(pollAutomations,5000);
+pollProviders();every(pollProviders,10000);
+pollOutbox();every(pollOutbox,5000);
 initUsage();
 initSkills();
-pollForecast();setInterval(pollForecast,30000);
-pollAlerts();setInterval(pollAlerts,30000);
-setInterval(tickTimes,5000);
+pollForecast();every(pollForecast,30000);
+pollAlerts();every(pollAlerts,30000);
+every(tickTimes,5000);
 initBuildCheck();
 getJson('/api/health').then(h=>{if(h&&h.state)document.getElementById('state-root').textContent=h.state.mode+' state'+(h.state.root?': '+h.state.root:'');}).catch(()=>{});
 </script></body></html>
