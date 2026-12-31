@@ -5544,9 +5544,14 @@ fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> 
                 true => Vec::new(),
                 false => spiral_core::run_activity::unfinished_calls(&item, &session, &messages),
             };
-            let summary =
-                spiral_core::run_activity::call_summary(&item, &session, &messages, ended);
-            (calls, summary.ok_or("the transcript is not this item's"))
+            let summary = match run_window(&spans, run) {
+                Some(window) => spiral_core::run_activity::call_summary(
+                    &item, &session, &messages, ended, window,
+                )
+                .ok_or("the transcript is not this item's"),
+                None => Err("this run has no recorded start"),
+            };
+            (calls, summary)
         }
         // A run that has written no session yet, or one run elsewhere.
         Ok(None) => (Vec::new(), Err("no session on this machine for this run")),
@@ -5567,6 +5572,22 @@ fn api_run_activity(options: &Options, item_text: &str, query: &str) -> Vec<u8> 
         serde_json::json!({"ok": true, "item": item_text, "run": run,
             "ended": ended, "calls": calls, "summary": summary}),
     )
+}
+
+/// From the run's `run_started` up to the next run's.
+fn run_window(spans: &[Span], run: u64) -> Option<spiral_core::run_activity::RunWindow> {
+    let started = |of: &dyn Fn(u64) -> bool| {
+        spans
+            .iter()
+            .filter(|span| span.kind == "run_started" && span.run.is_some_and(of))
+            .filter_map(|span| spiral_core::stage_action::ts_epoch_s(&span.ts))
+            .map(|secs| (secs * 1000.0) as u64)
+            .min()
+    };
+    Some(spiral_core::run_activity::RunWindow {
+        start: started(&|other| other == run)?,
+        end: started(&|other| other > run),
+    })
 }
 
 /// The run's session, named by its log: the session and its newest

@@ -548,7 +548,7 @@ function callSummary(s){if(!s)return '';
  if(s.unavailable)return '<div class="dim">tool call counts unavailable: '+esc(s.unavailable)+'</div>';
  return '<div class="dim">tool calls: '+esc(s.succeeded+' succeeded · '+s.failed+' failed · '+s.interrupted+
   ' interrupted · '+s.running+' running (liveness unknown)'+(s.unknown?' · '+s.unknown+' unknown':'')+
-  ' · '+s.total+' counted in '+s.messages_read+' messages of the newest session'+
+  ' · '+s.total+' counted in '+s.messages_read+' messages of this run in its newest session'+
   (s.complete?'':', older ones not read')+'; child sessions not counted')+'</div>';}
 async function loadActivity(){const item=timelineItem;if(!item)return;const mine=++activityFetch;
  const box=document.getElementById('timelineCalls');let ended=false;

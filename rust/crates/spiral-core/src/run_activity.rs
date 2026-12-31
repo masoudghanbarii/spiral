@@ -45,19 +45,30 @@ pub struct CallSummary {
     /// A status this reader does not know.
     pub unknown: u32,
     pub total: u32,
+    /// Messages of this run among those read.
     pub messages_read: usize,
-    /// False when older messages may not have been read.
+    /// False when older messages of this run may not have been read.
     pub complete: bool,
 }
 
-/// Count the calls in the same answers [`unfinished_calls`] reads. `ended`
-/// says the run is over. `None` when the answer is not `item`'s session or
+/// The time one run spans, in ms: from its start up to the next run's. A
+/// resumed run continues its predecessor's session, so the session alone
+/// does not say whose a call is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunWindow {
+    pub start: u64,
+    pub end: Option<u64>,
+}
+
+/// Count the calls in the same answers [`unfinished_calls`] reads, of the
+/// messages created inside `window`. `ended` says the run is over. `None` when the answer is not `item`'s session or
 /// holds no messages, which is not the same as no calls.
 pub fn call_summary(
     item: &ItemRef,
     session: &Value,
     messages: &Value,
     ended: bool,
+    window: RunWindow,
 ) -> Option<CallSummary> {
     let session = &session["data"];
     let messages = messages["data"].as_array()?;
@@ -65,12 +76,26 @@ pub fn call_summary(
         return None;
     }
     let over = ended || idle(session);
+    let created = |message: &Value| message["time"]["created"].as_u64();
+    let reaches_back = messages
+        .iter()
+        .filter_map(created)
+        .any(|at| at < window.start);
+    let of_run: Vec<&Value> = messages
+        .iter()
+        .filter(|message| {
+            created(message)
+                .is_some_and(|at| at >= window.start && window.end.is_none_or(|end| at < end))
+        })
+        .collect();
     let mut summary = CallSummary {
-        messages_read: messages.len(),
-        complete: messages.len() < MESSAGE_LIMIT,
+        messages_read: of_run.len(),
+        // A message with no time cannot be placed in a run.
+        complete: (messages.len() < MESSAGE_LIMIT || reaches_back)
+            && messages.iter().all(|message| created(message).is_some()),
         ..CallSummary::default()
     };
-    let parts = messages
+    let parts = of_run
         .iter()
         .filter_map(|message| message["content"].as_array())
         .flatten();
@@ -192,16 +217,21 @@ mod tests {
         json!({"data": {"title": "agent o/r #1", "time": time}})
     }
 
+    const ALL: RunWindow = RunWindow {
+        start: 10,
+        end: None,
+    };
+
     #[test]
     fn each_outcome_is_counted_apart_and_an_ended_run_has_no_running_call() {
-        let messages = json!({"data": [{"content": [
+        let messages = json!({"data": [{"time": {"created": 10}, "content": [
             {"type": "text", "text": "x"},
             {"type": "tool", "state": {"status": "completed"}},
             {"type": "tool", "state": {"status": "error"}},
             {"type": "tool", "state": {"status": "running"}},
             {"type": "tool", "state": {"status": "odd"}},
         ]}]});
-        let live = call_summary(&item(), &session(json!({"busy": 2})), &messages, false);
+        let live = call_summary(&item(), &session(json!({"busy": 2})), &messages, false, ALL);
         let mut expected = CallSummary {
             succeeded: 1,
             failed: 1,
@@ -218,22 +248,40 @@ mod tests {
             (json!({"busy": 2}), true),
             (json!({"idle": 3, "busy": 2}), false),
         ] {
-            let over = call_summary(&item(), &session(time), &messages, ended);
+            let over = call_summary(&item(), &session(time), &messages, ended, ALL);
             assert_eq!(over, Some(expected.clone()));
         }
     }
 
     #[test]
     fn a_full_page_is_partial_and_an_unread_one_is_not_zero() {
-        let page = json!({"data": vec![json!({"content": []}); MESSAGE_LIMIT]});
-        let summary = call_summary(&item(), &session(json!({})), &page, false);
-        assert_eq!(summary.map(|summary| summary.complete), Some(false));
-        let none = json!({});
+        let message = json!({"time": {"created": 10}, "content": []});
+        let mut page = json!({"data": vec![message; MESSAGE_LIMIT]});
+        let count = |page: &Value| call_summary(&item(), &session(json!({})), page, false, ALL);
+        assert_eq!(count(&page).map(|summary| summary.complete), Some(false));
+        // Reaching back past the run's start, the page holds all of it.
+        page["data"][MESSAGE_LIMIT - 1]["time"]["created"] = json!(9);
+        assert_eq!(count(&page).map(|summary| summary.complete), Some(true));
+        assert_eq!(count(&json!({})), None);
         assert_eq!(
-            call_summary(&item(), &session(json!({})), &none, false),
-            None
+            call_summary(&item(), &json!({}), &page, false, ALL),
+            None,
+            "another session"
         );
-        assert_eq!(call_summary(&item(), &none, &page, false), None);
+    }
+
+    #[test]
+    fn a_resumed_session_counts_only_the_calls_of_the_run_asked_for() {
+        let call = |at: u64| {
+            json!({"time": {"created": at},
+                   "content": [{"type": "tool", "state": {"status": "completed"}}]})
+        };
+        let messages = json!({"data": [call(30), call(20), call(10), call(9)]});
+        for (start, end, total) in [(10, Some(30), 2), (30, None, 1)] {
+            let window = RunWindow { start, end };
+            let summary = call_summary(&item(), &session(json!({})), &messages, true, window);
+            assert_eq!(summary.map(|summary| summary.total), Some(total));
+        }
     }
 
     #[test]
