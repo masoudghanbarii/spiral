@@ -427,3 +427,100 @@ fn the_project_explorer_opens_the_sidebar_on_its_search(cx: &mut TestAppContext)
         assert_eq!(shell.state.desk.project_query, "beta");
     });
 }
+
+/// Matrix MI6, MI14, MI64, MI69, MI70 and MI76 to MI78: what the Tab and
+/// Blocks lines change is still so after a restart.
+#[gpui::test]
+fn what_the_tab_and_block_lines_change_is_kept_over_a_restart(cx: &mut TestAppContext) {
+    let (a, b) = projects("lines-kept");
+    let run = |shell: &Entity<Shell>, cx: &mut VisualTestContext, line: Command| {
+        shell.update_in(cx, |shell, window, cx| shell.run_menu(line, window, cx));
+        cx.run_until_parked();
+    };
+    let names = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let own = shell.own_sessions().into_iter();
+            own.map(|one| one.name).collect::<Vec<_>>()
+        })
+    };
+    let flush = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, _| {
+            shell.flush_history();
+            shell.home.clone()
+        })
+    };
+    let home = {
+        let (shell, cx) = window(cx, None, &[&a, &b]);
+        let first = shell.read_with(cx, |shell, _| {
+            shell.state.desk.folders.keys().next().cloned()
+        });
+        act(
+            &shell,
+            cx,
+            ShellAction::NewSession(first.unwrap_or_default()),
+        );
+        shell.update_in(cx, |shell, window, cx| {
+            said(&mut shell.talk, "talk");
+            let turn = shell.blocks.start("echo hi", None, 1).unwrap_or(0);
+            let ended = ["hi".to_string(), "\u{1e}0\u{1e}/tmp".to_string()];
+            shell.blocks.hear(turn, &ended, 2);
+            shell.show(Screen::Terminal, window, cx);
+            shell.refresh_blocks(cx);
+        });
+        cx.run_until_parked();
+        run(&shell, cx, Command::PreviousBlock);
+        run(&shell, cx, Command::BookmarkBlock);
+        run(&shell, cx, Command::RenameTab);
+        cx.simulate_input("review");
+        cx.simulate_keystrokes("enter");
+        run(&shell, cx, Command::MoveTabUp);
+        assert_eq!(names(&shell, cx), ["review", "talk"]);
+        flush(&shell, cx)
+    };
+    {
+        let (shell, cx) = window(cx, Some(&home), &[]);
+        assert_eq!(names(&shell, cx), ["review", "talk"]);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.blocks.cards(0)[0].meta.contains("bookmarked"));
+        });
+        // The Terminal's is the tab the lines act on once it shows.
+        shell.update_in(cx, |shell, window, cx| {
+            shell.show(Screen::Terminal, window, cx);
+        });
+        run(&shell, cx, Command::MoveTabDown);
+        flush(&shell, cx);
+    }
+    {
+        let (shell, cx) = window(cx, Some(&home), &[]);
+        assert_eq!(names(&shell, cx), ["talk", "review"]);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.show(Screen::Terminal, window, cx);
+        });
+        run(&shell, cx, Command::ClearBlocks);
+        flush(&shell, cx);
+    }
+    {
+        let (shell, cx) = window(cx, Some(&home), &[]);
+        shell.read_with(cx, |shell, _| assert!(shell.blocks.is_empty()));
+        assert_eq!(names(&shell, cx), ["talk"]);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.show(Screen::NewConversation, window, cx);
+        });
+        let open = shell.read_with(cx, |shell, _| {
+            let one = shell.own_sessions().into_iter().next();
+            one.map(|one| (one.project, one.id))
+        });
+        if let Some((project, id)) = open {
+            act(&shell, cx, ShellAction::OpenSession(project, id));
+        }
+        // It takes two choices.
+        run(&shell, cx, Command::CloseTab);
+        run(&shell, cx, Command::CloseTab);
+        assert!(names(&shell, cx).is_empty());
+        flush(&shell, cx);
+    }
+    let (shell, cx) = window(cx, Some(&home), &[]);
+    assert!(names(&shell, cx).is_empty(), "a closed tab stays closed");
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+    let _ = std::fs::remove_dir_all(b);
+}
