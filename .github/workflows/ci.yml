@@ -20,6 +20,8 @@ name: ci
 on:
   pull_request:
     branches: [master]
+    # Drafts run no checks (agents verify locally); marking a PR ready starts them.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
   workflow_dispatch:
@@ -40,7 +42,7 @@ env:
 jobs:
   checks-fmt:
     name: checks:fmt/parse (lint shard)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '["ubuntu-latest"]' || vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     env:
@@ -66,7 +68,7 @@ jobs:
 
   checks-cargo:
     name: checks:cargo (check+clippy shard)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '["macos-latest"]' || vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     env:
@@ -112,7 +114,7 @@ jobs:
 
   checks-tests:
     name: checks:tests (cargo test + scripts + pytest shard)
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '["macos-latest"]' || vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     env:
@@ -233,6 +235,12 @@ jobs:
     steps:
       # Shard jobs skip on master pushes (and `checks` skips on PRs) - a skipped
       # dependency is a pass for the lane that runs; a FAILED one fails here.
+      # A draft skips every shard; without this the skips would read as a pass.
+      - name: Drafts are never green
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft
+        run: |
+          echo "draft: checks run when this pull request is marked ready for review"
+          exit 1
       - name: All checks passed
         env:
           FMT: ${{ needs.checks-fmt.result }}
