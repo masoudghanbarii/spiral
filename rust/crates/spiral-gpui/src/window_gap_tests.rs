@@ -731,3 +731,33 @@ fn a_port_says_how_to_wire_it(cx: &mut TestAppContext) {
     }
     clean(&a);
 }
+
+/// K10: the file view's presses say what they do, and its keys go there and
+/// back.
+#[gpui::test]
+fn the_file_view_says_and_keys_its_presses(cx: &mut TestAppContext) {
+    let (a, _) = projects("yaml-tips");
+    let file = a.join("spiral.factory.yaml");
+    let text = spiral_core::factory_line::draft::TEMPLATES[0].1;
+    assert!(std::fs::write(&file, text).is_ok());
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("cmd-shift-y");
+    cx.run_until_parked();
+    assert!(screen(&shell, cx) == Screen::FactoryFile);
+    tip(
+        cx,
+        "said: Back to the canvas (⌘⇧Y)",
+        "Back to the canvas (⌘⇧Y)",
+    );
+    tip(cx, "said: Write the file (⌘S)", "Write the file (⌘S)");
+    tip(
+        cx,
+        "said: What each step may touch, and back",
+        "What each step may touch, and back",
+    );
+    cx.simulate_keystrokes("cmd-shift-y");
+    cx.run_until_parked();
+    assert!(screen(&shell, cx) == Screen::Factory);
+    clean(&a);
+}
