@@ -287,6 +287,8 @@ pub struct View {
     pub heard: Vec<(bool, SharedString)>,
     /// The criteria a run has proven.
     pub proven: BTreeSet<String>,
+    /// The newest run's record did not read.
+    pub unread: bool,
     /// Commits of the file, and proposals that wait.
     pub tally: (usize, Option<usize>),
     /// The templates to choose from, while the project has no line.
@@ -1364,6 +1366,14 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
                 .children(card.criteria.iter().map(|(name, words)| {
                     criterion(words.clone().into(), view.proven.contains(name), z)
                 }))
+                .children(view.unread.then(|| {
+                    div().debug_selector(|| "done-unread".into()).child(note(
+                        "■",
+                        &"The last run's record did not read".into(),
+                        false,
+                        z,
+                    ))
+                }))
         });
     let place = card.place.clone();
     let dropped = on.clone();
@@ -1413,7 +1423,7 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
     let part = part
         .debug_selector(move || selector.clone())
         .tooltip(|_, cx| {
-            cx.new(|_| Tip("Double-click or press I for settings".into()))
+            cx.new(|_| Tip("Drag or ⌥ arrows move it; double-click or I for settings".into()))
                 .into()
         });
     let part = press(part, Feel::Fitted(CARD_RADIUS), move |click, window, cx| {

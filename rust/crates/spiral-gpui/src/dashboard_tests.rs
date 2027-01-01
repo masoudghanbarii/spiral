@@ -252,6 +252,48 @@ fn the_filters_scope_the_figures_by_mouse_and_keys(cx: &mut TestAppContext) {
     );
 }
 
+/// K18: Apply on a custom range with no day picked closes the calendar and
+/// keeps the days that were counted.
+#[gpui::test]
+fn apply_with_no_custom_day_keeps_the_days(cx: &mut TestAppContext) {
+    let (_, shell, cx) = window("noday", cx);
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    click(cx, "date");
+    click(cx, "calendar-7");
+    let filtering = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let filtering = &shell.dashboard.view.filtering;
+            (filtering.filter.range, filtering.calendar.is_some())
+        })
+    };
+    let (week, _) = filtering(cx);
+    assert!(week.is_some());
+    click(cx, "date");
+    assert!(cx.debug_bounds("calendar-picked").is_some());
+    click(cx, "calendar-custom");
+    click(cx, "calendar-apply");
+    assert_eq!(filtering(cx), (week, false));
+}
+
+/// W87: each figure along the top says what it counts.
+#[gpui::test]
+fn each_headline_figure_is_said(cx: &mut TestAppContext) {
+    let (_, shell, cx) = window("figures", cx);
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    for (figure, tip) in [
+        ("figure-merged", "Pull requests merged in the range"),
+        ("figure-time", "From queued to merged, the median"),
+        ("figure-every", "The average time between two merges"),
+        (
+            "figure-done",
+            "Verifier verdicts that passed, of all of them",
+        ),
+        ("figure-eval", "A run's eval score, once Spiral records one"),
+    ] {
+        hovers(cx, figure, tip);
+    }
+}
+
 /// The charts of K17 and K18 draw from two versions' runs.
 #[gpui::test]
 fn two_versions_draw_the_lines_and_the_dots(cx: &mut TestAppContext) {
