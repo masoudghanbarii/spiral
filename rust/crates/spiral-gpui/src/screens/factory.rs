@@ -704,6 +704,8 @@ fn zoom_control(zoom: Zoom, on: &OnAction) -> impl IntoElement {
         ))
 }
 
+const FIELD_TIP: &str = "Type the value; ⇥ moves on, ⏎ sets it";
+
 /// A card's settings, over the right of the canvas.
 fn inspector(open: &Settings, on: &OnAction) -> impl IntoElement {
     let small = || {
@@ -735,7 +737,7 @@ fn inspector(open: &Settings, on: &OnAction) -> impl IntoElement {
         let value: gpui::AnyElement = match field.words {
             None => {
                 let selector = format!("factory-setting-{}", field.name);
-                acts(
+                let field_box = acts(
                     ("factory-setting", at),
                     on,
                     act(Act::Field(at)),
@@ -754,8 +756,12 @@ fn inspector(open: &Settings, on: &OnAction) -> impl IntoElement {
                         .bg(rgb(GROUND))
                         .text_color(rgb(TEXT))
                         .child(field.line.element("Not set", true)),
-                )
-                .into_any_element()
+                );
+                div()
+                    .id(("factory-setting-tip", at))
+                    .tooltip(|_, cx| cx.new(|_| Tip(FIELD_TIP.into())).into())
+                    .child(field_box)
+                    .into_any_element()
             }
             Some(words) => div()
                 .flex()
