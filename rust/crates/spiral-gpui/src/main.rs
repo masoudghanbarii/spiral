@@ -3572,6 +3572,10 @@ impl Shell {
                 ("Privacy policy", Command::Settings(SettingsTab::Privacy)),
                 ("AI rules", Command::Settings(SettingsTab::Knowledge)),
                 ("MCP servers", Command::Settings(SettingsTab::McpServers)),
+                ("Show all apps", Command::ShowAll),
+                ("Zoom the window", Command::Zoom),
+                ("Enter full screen", Command::FullScreen),
+                ("Bring all windows to the front", Command::Front),
             ];
             rows.extend(
                 lines.map(|(label, command)| {
