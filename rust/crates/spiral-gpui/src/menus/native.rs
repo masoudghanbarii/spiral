@@ -18,7 +18,12 @@ use super::{command, menu, MenuCommand};
 /// between each two.
 const SPIRAL: &[&[&str]] = &[
     &["About Spiral"],
-    &["Invite People…", "⚙ Settings…", "Privacy Policy…"],
+    &[
+        "Invite People…",
+        "⚙ Settings…",
+        "View Latest Changelog",
+        "Privacy Policy…",
+    ],
     &["Hide Spiral", "Hide Others", "Show All"],
     &["Quit Spiral"],
 ];
@@ -154,7 +159,13 @@ mod tests {
     fn the_app_menu_carries_the_system_lifelines() {
         let bar = bar();
         let labels = labels(bar.first().unwrap());
-        for wanted in ["About Spiral", "Settings…", "Hide Spiral", "Quit Spiral"] {
+        for wanted in [
+            "About Spiral",
+            "Settings…",
+            "View Latest Changelog",
+            "Hide Spiral",
+            "Quit Spiral",
+        ] {
             assert!(
                 labels.contains(&wanted),
                 "{wanted} stands on no app menu: {labels:?}"
