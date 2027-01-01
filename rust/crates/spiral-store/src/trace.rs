@@ -278,6 +278,47 @@ impl TraceStore {
         Ok(AppendStatus::Appended)
     }
 
+    /// Issue #1641: capture gate at the trace-store boundary. Screenshots
+    /// and screencast frames carry pixels, which text scrubbing cannot
+    /// clean; while the run holds filled values in `registry` (or a frame
+    /// cannot be produced and screened) this refuses to write `frame_path`,
+    /// appends a neutral `capture_refused` span (through `append`, so it is
+    /// itself redacted), and returns `Ok(false)`. When clear it writes the
+    /// frame bytes (owner-only, `0600`) and returns `Ok(true)`.
+    pub fn store_capture_frame<F>(
+        &self,
+        registry: &spiral_core::filled_values::FilledValuesRegistry,
+        run_id: u64,
+        frame_path: &Path,
+        ts: &str,
+        factory: &str,
+        produce: F,
+    ) -> io::Result<bool>
+    where
+        F: FnOnce() -> Result<Vec<u8>, String>,
+    {
+        use spiral_core::filled_values::CaptureOutcome;
+        match registry.capture_or_refuse(run_id, ts, factory, produce) {
+            CaptureOutcome::Refused(span) => {
+                self.append(&span)?;
+                Ok(false)
+            }
+            CaptureOutcome::Frame(bytes) => {
+                if let Some(parent) = frame_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(frame_path)?;
+                file.write_all(&bytes)?;
+                Ok(true)
+            }
+        }
+    }
+
     /// The ownership fence's admission check (issue #2030): `Ok(true)`
     /// admits the span. A span without the epoch stamp always passes; a
     /// stamped span passes when its epoch is the item's current one. A

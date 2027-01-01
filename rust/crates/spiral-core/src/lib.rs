@@ -75,6 +75,7 @@ pub mod failure_reason;
 pub mod feature_map;
 pub mod fetch_enrichment;
 pub mod fetch_policy;
+pub mod filled_values;
 pub mod flags;
 pub mod force_start;
 pub mod forecast;

@@ -1,4 +1,11 @@
 # The factory definition (ADR-0001, D9). Parsed by spiral-core.
+# Factory version notes (issue #1641 / SPR-1407): vault-filled values are held
+# in memory only per run and scrubbed at span ingest, streamed event, error and
+# `spiral serve` boundaries; captures are refused while values are live; short
+# secrets are refused with a value-free daemon-log audit entry. Accepted
+# residual gaps (split values across fields/events, doubly/layered encodings,
+# secret-derived cache files in frozen paths, sub-fragment slivers) are
+# enumerated and accepted in docs/factory-version-notes.md.
 # Machine-specific values (health URLs, checkout paths) go in $SPIRAL_HOME/local.toml, never here.
 # State roots: SPIRAL_MODE=dev keeps a developer's runs out of live state. Its root is
 # $SPIRAL_HOME, or the default root with a `-dev` suffix; it is refused when it names

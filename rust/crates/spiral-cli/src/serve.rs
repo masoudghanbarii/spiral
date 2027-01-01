@@ -15498,7 +15498,11 @@ impl Transport for SocketTransport {
             .split(|byte| *byte == b'\n')
             .filter(|line| !line.is_empty())
         {
-            let frame = ws_text_frame(&String::from_utf8_lossy(line));
+            // Issue #1641: streamed events (including error and failure
+            // frames) pass the same redaction boundary as HTTP bodies and
+            // span ingest before leaving the server.
+            let clean = spiral_core::redact::redact(&String::from_utf8_lossy(line));
+            let frame = ws_text_frame(&clean);
             socket.write_all(&frame)?;
         }
         Ok(())
@@ -16874,5 +16878,147 @@ mod run_owner_tests {
         std::fs::write(home.path().join("ownership/items.json"), "{")?;
         assert_eq!(run_owners(home.path(), &running), Value::Null);
         Ok(())
+    }
+}
+
+/// Issue #1641: streamed WebSocket events (including error/failure payloads
+/// and replay frames sharing `SocketTransport`) pass the scrubber before
+/// framing, keeping valid JSON inside each frame.
+#[cfg(test)]
+mod filled_values_stream_tests {
+    use super::*;
+    use spiral_core::filled_values::{inject_live, purge_live_run};
+    use spiral_core::redact::REDACTED;
+
+    #[test]
+    fn send_extra_json_boundary_redacts_title_url_and_error_values() {
+        let run_id = 980_001_002u64;
+        let secret = "ServeBodySecret-76543210fedcbaZ";
+        inject_live(run_id, secret).unwrap();
+        struct Guard(u64);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                purge_live_run(self.0);
+            }
+        }
+        let _guard = Guard(run_id);
+
+        let body = serde_json::json!({
+            "title": format!("Page title {secret}"),
+            "window_title": format!("Window title: {secret}"),
+            "url": format!("https://example.test/path?q={secret}"),
+            "error": format!("panic while holding {secret}"),
+            "ok": false,
+        })
+        .to_string();
+        let sent = send_extra(200, body.as_bytes(), "application/json; charset=utf-8", "");
+        let text = String::from_utf8(sent).expect("utf8 response");
+        let (_, body_part) = text.split_once("\r\n\r\n").expect("headers and body");
+        assert!(
+            !body_part.contains(secret),
+            "JSON response leaked secret: {body_part}"
+        );
+        assert!(
+            !body_part.contains("ServeBodySecret"),
+            "fragment leaked: {body_part}"
+        );
+        assert!(body_part.contains(REDACTED), "marker missing: {body_part}");
+        let parsed: Value = serde_json::from_str(body_part).expect("valid JSON");
+        assert_eq!(parsed["ok"], Value::Bool(false));
+    }
+
+    #[test]
+    fn streamed_websocket_events_and_error_frames_redact_live_values() {
+        let run_id = 980_001_001u64;
+        let secret = "WsStreamSecret-abcdef0123456789Z";
+        inject_live(run_id, secret).unwrap();
+        struct Guard(u64);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                purge_live_run(self.0);
+            }
+        }
+        let _guard = Guard(run_id);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
+        let port = listener.local_addr().unwrap().port();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).expect("client connect");
+        let (server, _) = listener.accept().expect("accept");
+        let socket = Arc::new(Mutex::new(server));
+        let mut transport = SocketTransport { socket };
+
+        let title_line = serde_json::json!({
+            "kind": "tool_output",
+            "title": format!("window {secret}"),
+            "url": format!("https://example.test/page?token={secret}"),
+        })
+        .to_string();
+        let error_line = serde_json::json!({
+            "kind": "run_failed",
+            "error": format!("stack trace echoed {secret}"),
+        })
+        .to_string();
+        let batch = format!("{title_line}\n{error_line}\n");
+        transport.write(batch.as_bytes()).expect("transport write");
+        transport.flush().expect("transport flush");
+
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 8192];
+        let first = client.read(&mut buf).expect("first read");
+        raw.extend_from_slice(&buf[..first]);
+
+        let mut payloads = Vec::new();
+        let mut i = 0usize;
+        while payloads.len() < 2 {
+            while i + 2 > raw.len() {
+                let n = client.read(&mut buf).expect("more header bytes");
+                assert!(n > 0, "socket closed mid-frame");
+                raw.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(raw[i] & 0x0f, 0x1, "expected a websocket text frame");
+            let mut len = (raw[i + 1] & 0x7f) as usize;
+            let mut header = 2usize;
+            if len == 126 {
+                while i + 4 > raw.len() {
+                    let n = client.read(&mut buf).expect("len16 bytes");
+                    assert!(n > 0, "socket closed in len16");
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                len = u16::from_be_bytes([raw[i + 2], raw[i + 3]]) as usize;
+                header = 4;
+            } else if len == 127 {
+                panic!("unexpected 64-bit frame length in test");
+            }
+            while i + header + len > raw.len() {
+                let n = client.read(&mut buf).expect("payload bytes");
+                assert!(n > 0, "socket closed mid-payload");
+                raw.extend_from_slice(&buf[..n]);
+            }
+            payloads.push(
+                String::from_utf8(raw[i + header..i + header + len].to_vec())
+                    .expect("utf8 frame payload"),
+            );
+            i += header + len;
+        }
+
+        assert_eq!(payloads.len(), 2, "expected two event frames: {payloads:?}");
+        for payload in &payloads {
+            assert!(
+                !payload.contains(secret),
+                "stream frame leaked secret: {payload}"
+            );
+            assert!(
+                !payload.contains("WsStreamSecret"),
+                "stream fragment leaked: {payload}"
+            );
+            assert!(
+                payload.contains(REDACTED),
+                "marker missing in frame: {payload}"
+            );
+            serde_json::from_str::<Value>(payload).expect("frame stays valid JSON");
+        }
     }
 }
