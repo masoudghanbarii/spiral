@@ -18,9 +18,9 @@ use crate::look::px;
 use crate::shell::{acts, OnAction, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_SIZE, ERROR, FONT_DISPLAY, FONT_UI, GOLD400,
-    GOLD900, LABEL_SIZE, ON_GOLD, PAGE_TITLE_SIZE, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, RADIUS_SM,
-    SECTION_TITLE_SIZE, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT,
-    TEXT_MUTED, TEXT_SOFT, TITLE_SIZE, TITLE_WEIGHT,
+    GOLD700, GOLD900, LABEL_SIZE, ON_GOLD, PAGE_TITLE_SIZE, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD,
+    RADIUS_SM, SECTION_TITLE_SIZE, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1,
+    SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
 };
 
 /// The project's tabs, in the order the frames draw them.
@@ -740,6 +740,14 @@ fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap(px(SPACE_S2))
+        .child(
+            crumbs(
+                &view.project,
+                "Dashboard",
+                filter.repo.as_deref().unwrap_or("All Spirals"),
+            )
+            .mr(px(SPACE_S3)),
+        )
         .child(control(
             "repo-all".into(),
             "Every repository's Spiral (R steps through them)",
@@ -811,6 +819,27 @@ fn preset_of(open: &Calendar, today: i64) -> Option<Option<i64>> {
     }
 }
 
+/// The frames' way back to where a screen sits: the project, the screen in
+/// bold, then what the screen is showing.
+pub(crate) fn crumbs(project: &str, screen: &'static str, showing: &str) -> gpui::Div {
+    let part = |words: String, color: u32| {
+        div()
+            .text_size(px(LABEL_SIZE))
+            .text_color(rgb(color))
+            .child(words)
+    };
+    div()
+        .debug_selector(|| "crumbs".into())
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(SPACE_S2))
+        .child(part(format!("{project} project /"), TEXT_SOFT))
+        .child(part(screen.into(), TEXT).font_weight(gpui::FontWeight(TITLE_WEIGHT as f32)))
+        .child(part(format!("/ {showing}"), TEXT_SOFT))
+}
+
 /// The open date filter: presets, a month with the days a version first ran
 /// marked, and Apply.
 fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl IntoElement {
@@ -844,6 +873,7 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
         let shipped = report.ship_days.get(&day);
         let released = report.release_days.contains(&day);
         let mut tip = short_day(day);
+        let keys = " (arrows move, ⏎ picks an end)";
         if let Some(versions) = shipped {
             tip.push_str(&format!(": first run of version {}", versions.join(", ")));
         }
@@ -851,6 +881,7 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
             tip.push_str(": a release was published");
         }
         let marked = shipped.is_some() || released;
+        tip.push_str(keys);
         control(
             format!("day-{day}"),
             tip,
@@ -863,12 +894,14 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
                 .justify_center()
                 .rounded(px(RADIUS_CONTROL))
                 .border_1()
-                .border_color(rgb(if day == open.cursor { TEXT } else { SURFACE2 }))
-                .when(inside, |cell| cell.bg(rgb(GOLD900)))
-                .when(ends, |cell| cell.bg(rgb(GOLD400)).text_color(rgb(ON_GOLD)))
+                .border_color(rgb(match (day == open.cursor, ends) {
+                    (true, _) => TEXT,
+                    (false, true) => GOLD700,
+                    (false, false) => SURFACE2,
+                }))
+                .when(inside || ends, |cell| cell.bg(rgb(GOLD900)))
                 .text_size(px(LABEL_SIZE))
                 .text_color(rgb(if day > today { TEXT_MUTED } else { TEXT }))
-                .when(ends, |cell| cell.text_color(rgb(ON_GOLD)))
                 .child((at + 1).to_string())
                 .when(marked, |cell| {
                     cell.child(div().text_size(px(CAPTION_SIZE)).child(match shipped {
@@ -968,13 +1001,25 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
                 .children((0..lead).map(|_| cell()))
                 .children(days),
         )
-        .child(note(
-            "● first run of a factory version · ○ release · arrows move, ⏎ picks an end",
-        ))
+        // One row as the frame draws it: what the marks mean, then the days picked.
         .child(
-            note(picked_words(open.from, open.to))
-                .debug_selector(|| "calendar-picked".into())
-                .text_color(rgb(TEXT)),
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_S2))
+                .pt(px(SPACE_S2))
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .child(note("● version's first run · ○ release"))
+                .child(
+                    note(picked_words(open.from, open.to))
+                        .debug_selector(|| "calendar-picked".into())
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_color(rgb(GOLD400)),
+                ),
         )
         .child(
             div()
@@ -1016,14 +1061,15 @@ pub fn dashboard(view: &View, scroll: &gpui::ScrollHandle, on: &OnAction) -> imp
         .gap(px(SPACE_S3))
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_family(FONT_DISPLAY)
-                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                .text_size(px(TITLE_SIZE))
-                .child(format!("{} / Dashboard", view.project)),
-        )
+        // Until the runs are read there is no filter row to lead.
+        .when(view.report.is_none(), |page| {
+            let showing = view.filtering.filter.repo.as_deref();
+            page.child(crumbs(
+                &view.project,
+                "Dashboard",
+                showing.unwrap_or("All Spirals"),
+            ))
+        })
         .when_some(view.error.clone(), |page, why| {
             page.child(
                 div()

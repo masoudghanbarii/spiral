@@ -356,6 +356,11 @@ pub fn factory_overview(view: &View, scroll: &ScrollHandle, on: &OnAction) -> im
                 .flex_col()
                 .gap(px(16.0))
                 .p(px(24.0))
+                .child(crate::screens::dashboard::crumbs(
+                    &view.project,
+                    "Factory",
+                    "Overview",
+                ))
                 .child(
                     div()
                         .flex()
