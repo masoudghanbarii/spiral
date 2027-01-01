@@ -80,6 +80,8 @@ use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
 
 use spiral_core::span::ItemRef;
+use spiral_exec::line::overview::version_count;
+use spiral_exec::line::proposals;
 use spiral_exec::line::shown::{proof, shown, Shown};
 use spiral_gpui::notify::{self, NotificationPayload, Route};
 use spiral_store::line_templates;
@@ -289,6 +291,8 @@ struct Factory {
     page: gpui::ScrollHandle,
     /// The file as the last commit has it.
     committed: Option<String>,
+    /// How many commits changed the file, and how many proposals wait.
+    tally: [usize; 2],
     /// How its newest run and its triggers stand, and what its steps may
     /// touch.
     shown: Shown,
@@ -1890,6 +1894,7 @@ impl Shell {
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
+                    tally: [0; 2],
                     shown: Shown::default(),
                     scopes: false,
                     over: None,
@@ -1908,8 +1913,9 @@ impl Shell {
                     let disk = line.draft.disk().map(str::to_string);
                     (line.dir.clone(), disk, line.draft.line().clone())
                 })
+                .map(|read| (read, this.home.clone()))
             });
-            let Ok(Some((dir, before, own))) = dir else {
+            let Ok(Some(((dir, before, own), home))) = dir else {
                 return;
             };
             let from = dir.clone();
@@ -1918,7 +1924,12 @@ impl Shell {
                 .spawn(async move {
                     let shown = shown(&spiral_home(), &from, &own);
                     let committed = factory_file::committed(&from);
-                    (factory_file::read(&from), committed, shown)
+                    let waiting = proposals::listing(&home, &from);
+                    let tally = [
+                        version_count(&from),
+                        waiting.map_or(0, |all| all.open.len()),
+                    ];
+                    (factory_file::read(&from), committed, shown, tally)
                 })
                 .await;
             let taken = this.update(cx, |this, cx| {
@@ -1926,8 +1937,10 @@ impl Shell {
                 let Some(line) = line else {
                     return;
                 };
-                let (disk, committed, shown) = read;
-                let mut news = line.committed != committed || line.shown != shown;
+                let (disk, committed, shown, tally) = read;
+                let mut news =
+                    line.committed != committed || line.shown != shown || line.tally != tally;
+                line.tally = tally;
                 line.committed = committed;
                 line.shown = shown;
                 // A read that a save overtook tells the time before it.
@@ -2956,6 +2969,7 @@ impl Shell {
                 .map(|one| (one.works, one.words.clone().into()))
                 .collect(),
             proven: line.shown.proven.clone(),
+            tally: line.tally,
         };
         Some((view, line.flow.clone(), line.file.clone()))
     }
@@ -9174,6 +9188,7 @@ mod tests {
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
+                    tally: [0; 2],
                     shown: Default::default(),
                     scopes: false,
                     over: None,

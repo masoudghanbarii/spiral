@@ -229,6 +229,13 @@ fn the_filters_scope_the_figures_by_mouse_and_keys(cx: &mut TestAppContext) {
     assert_eq!(filter(cx).range, None);
     assert_eq!(runs(&shell, cx), Some(1));
     click(cx, "date");
+    // A custom range forgets the ends, and picks start over.
+    click(cx, "calendar-custom");
+    let ends = shell.read_with(cx, |shell, _| {
+        let open = shell.dashboard.view.filtering.calendar.as_ref();
+        open.map(|open| (open.custom, open.from, open.to))
+    });
+    assert_eq!(ends, Some((true, None, None)));
     click(cx, "calendar-7");
     assert!(filter(cx).range.is_some());
     click(cx, "date");

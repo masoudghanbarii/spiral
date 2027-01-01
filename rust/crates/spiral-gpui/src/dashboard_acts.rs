@@ -261,6 +261,7 @@ impl Shell {
             ("7", true) => FilterAct::Preset(Some(7)),
             ("3", true) => FilterAct::Preset(Some(30)),
             ("0", true) => FilterAct::Preset(None),
+            ("c", true) => FilterAct::Custom,
             ("d", _) => FilterAct::ToggleCalendar,
             ("r", false) => FilterAct::NextRepo,
             ("v", false) => FilterAct::NextVersion,

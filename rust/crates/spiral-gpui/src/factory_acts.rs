@@ -804,6 +804,12 @@ steps:
             applied: None,
         };
         assert!(line_proposals::add(&dir.join("home"), &one).is_ok());
+        // The canvas counts what waits, and the count leads to it.
+        window.simulate_keystrokes("escape");
+        window.executor().advance_clock(super::super::FACTORY_EVERY);
+        window.run_until_parked();
+        click(window, "factory-proposals", 1);
+        window.run_until_parked();
         window.simulate_keystrokes("f");
         window.run_until_parked();
         assert!(window.debug_bounds("proposal-reasoning").is_some());
