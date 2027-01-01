@@ -265,6 +265,9 @@ fn two_versions_draw_the_lines_and_the_dots(cx: &mut TestAppContext) {
     ] {
         record_on(issue, &home, ts, "run_started", version, attrs.clone());
         record_on(issue, &home, ts, "run_finished", version, attrs.clone());
+        // The verified rate is over shipped runs, so each one merges.
+        let later = ts.replace("T00:", "T01:");
+        record_on(issue, &home, &later, "pr_merged", version, json!({}));
     }
     // The folder names no repository, so every repository is asked for.
     act(&shell, cx, ShellAction::Dashboard(FilterAct::Repo(None)));
