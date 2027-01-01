@@ -1000,7 +1000,7 @@ pub fn base64_encode(input: &[u8]) -> String {
             out.push(b'=');
         }
     }
-    String::from_utf8(out).expect("base64 alphabet is ASCII")
+    out.into_iter().map(char::from).collect()
 }
 
 /// Percent-encode a string for URL query components (everything outside

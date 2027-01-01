@@ -25,7 +25,7 @@ use spiral_store::trace::TraceStore;
 static RUN_SEQ: AtomicU64 = AtomicU64::new(950_000_000);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn temp_dir(tag: &str) -> PathBuf {
+fn temp_dir(tag: &str) -> Result<PathBuf, String> {
     let n = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "spiral-runner-redact-{}-{}-{}",
@@ -34,8 +34,8 @@ fn temp_dir(tag: &str) -> PathBuf {
         n
     ));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temp dir");
-    dir
+    fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e:?}"))?;
+    Ok(dir)
 }
 
 fn custom_agent(script: &str) -> Agent {
@@ -47,10 +47,10 @@ fn custom_agent(script: &str) -> Agent {
 }
 
 #[test]
-fn forced_failure_with_echoed_env_secret_redacts_log_error_span_and_event() {
+fn forced_failure_with_echoed_env_secret_redacts_log_error_span_and_event() -> Result<(), String> {
     let run_id = RUN_SEQ.fetch_add(1, Ordering::SeqCst);
     let vault_secret = "VaultEchoSecret-4a3b2c1d0e9f8a7b6c5d";
-    inject_live(run_id, vault_secret).expect("registered vault secret");
+    inject_live(run_id, vault_secret).map_err(|e| format!("registered vault secret: {e:?}"))?;
     struct Guard(u64);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -68,7 +68,7 @@ fn forced_failure_with_echoed_env_secret_redacts_log_error_span_and_event() {
     );
     let agent = custom_agent(&script);
     let mut log = Vec::new();
-    let work_dir = temp_dir("fail-work");
+    let work_dir = temp_dir("fail-work")?;
     let err = run(Job {
         agent: &agent,
         may: May::Write,
@@ -114,10 +114,10 @@ fn forced_failure_with_echoed_env_secret_redacts_log_error_span_and_event() {
 
     // Persist failure span + error event + daemon log record with deliberately
     // raw secret material to prove every downstream boundary scrubs it.
-    let trace_home = temp_dir("fail-traces");
-    let store = TraceStore::open(&trace_home).expect("trace store");
-    let daemon_dir = temp_dir("fail-daemon");
-    fs::create_dir_all(daemon_dir.join("logs")).unwrap();
+    let trace_home = temp_dir("fail-traces")?;
+    let store = TraceStore::open(&trace_home).map_err(|e| format!("trace store: {e:?}"))?;
+    let daemon_dir = temp_dir("fail-daemon")?;
+    fs::create_dir_all(daemon_dir.join("logs")).map_err(|e| format!("{e:?}"))?;
 
     // Final failure span flushed through the run's per-stream scrubber (and
     // again at store append); raw daemon log is what an unscrubbed external
@@ -139,7 +139,9 @@ fn forced_failure_with_echoed_env_secret_redacts_log_error_span_and_event() {
         "0123456789ab",
         attrs,
     );
-    store.append(&failure_span).expect("failure span append");
+    store
+        .append(&failure_span)
+        .map_err(|e| format!("failure span append: {e:?}"))?;
 
     let clean_daemon_line = stream_scrubber.scrub(
         &serde_json::json!({
@@ -157,9 +159,9 @@ fn forced_failure_with_echoed_env_secret_redacts_log_error_span_and_event() {
         daemon_dir.join("logs/daemon.jsonl"),
         format!("{clean_daemon_line}\n"),
     )
-    .unwrap();
-    let report =
-        ingest_daemon(&store, &daemon_dir, "0123456789ab", None).expect("daemon ingest succeeds");
+    .map_err(|e| format!("{e:?}"))?;
+    let report = ingest_daemon(&store, &daemon_dir, "0123456789ab", None)
+        .map_err(|e| format!("daemon ingest succeeds: {e:?}"))?;
     assert!(report.appended > 0, "daemon line ingested: {report:?}");
 
     // Entire trace directory grep: zero plaintext hits.
@@ -178,22 +180,23 @@ fn forced_failure_with_echoed_env_secret_redacts_log_error_span_and_event() {
     // Re-ingest after teardown with registry now empty: already-redacted files
     // on disk stay clean (append-only store never received the secret).
     purge_live_run(run_id);
-    let reread =
-        fs::read_to_string(store.item_file_path(&ItemRef::parse("acme/widget#1641").unwrap()))
-            .unwrap();
+    let reread = fs::read_to_string(
+        store.item_file_path(&ItemRef::parse("acme/widget#1641").map_err(|e| format!("{e:?}"))?),
+    )
+    .map_err(|e| format!("{e:?}"))?;
     assert!(!reread.contains(vault_secret));
     assert!(reread.contains(REDACTED));
 
     let _ = fs::remove_dir_all(work_dir);
     let _ = fs::remove_dir_all(trace_home);
     let _ = fs::remove_dir_all(daemon_dir);
+    Ok(())
 }
-
 #[test]
-fn successful_secret_injecting_run_leaves_no_entry_in_registry_or_trace() {
+fn successful_secret_injecting_run_leaves_no_entry_in_registry_or_trace() -> Result<(), String> {
     let run_id = RUN_SEQ.fetch_add(1, Ordering::SeqCst);
     let key_secret = "InjectedRunKey-77889900aabbccddeeff";
-    inject_live(run_id, key_secret).unwrap();
+    inject_live(run_id, key_secret).map_err(|e| format!("{e:?}"))?;
     struct Guard(u64);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -205,7 +208,7 @@ fn successful_secret_injecting_run_leaves_no_entry_in_registry_or_trace() {
     let script = "cat >/dev/null; echo \"done $OWN_AGENT_KEY\"";
     let agent = custom_agent(script);
     let mut log = Vec::new();
-    let work_dir = temp_dir("ok-work");
+    let work_dir = temp_dir("ok-work")?;
 
     let said: Said = run(Job {
         agent: &agent,
@@ -220,7 +223,7 @@ fn successful_secret_injecting_run_leaves_no_entry_in_registry_or_trace() {
         log: &mut log,
         stop: &|| false,
     })
-    .expect("script succeeds");
+    .map_err(|e| format!("script succeeds: {e:?}"))?;
 
     assert!(
         !live_run_is_live(run_id),
@@ -237,8 +240,8 @@ fn successful_secret_injecting_run_leaves_no_entry_in_registry_or_trace() {
     );
 
     // Write what the run produced through the trace boundary and grep all of it.
-    let trace_home = temp_dir("ok-traces");
-    let store = TraceStore::open(&trace_home).unwrap();
+    let trace_home = temp_dir("ok-traces")?;
+    let store = TraceStore::open(&trace_home).map_err(|e| format!("{e:?}"))?;
     let mut attrs = serde_json::Map::new();
     attrs.insert("text".into(), json!(said.text.clone()));
     attrs.insert(
@@ -256,9 +259,10 @@ fn successful_secret_injecting_run_leaves_no_entry_in_registry_or_trace() {
         "0123456789ab",
         attrs,
     );
-    store.append(&span).unwrap();
+    store.append(&span).map_err(|e| format!("{e:?}"))?;
     assert!(plaintext_hits_in_tree(store.home(), &[key_secret]).is_empty());
 
     let _ = fs::remove_dir_all(work_dir);
     let _ = fs::remove_dir_all(trace_home);
+    Ok(())
 }

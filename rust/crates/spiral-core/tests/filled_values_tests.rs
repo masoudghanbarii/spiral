@@ -18,7 +18,7 @@ use spiral_core::ingest_daemon::daemon_line_to_span;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn temp_dir(tag: &str) -> PathBuf {
+fn temp_dir(tag: &str) -> Result<PathBuf, String> {
     let n = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "spiral-filled-{}-{}-{}",
@@ -27,23 +27,27 @@ fn temp_dir(tag: &str) -> PathBuf {
         n
     ));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temp dir");
-    dir
+    fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e:?}"))?;
+    Ok(dir)
 }
 
 // Issue re-exports REDACTED via redact; keep a local alias check below.
 const _: &str = REDACTED;
 
 #[test]
-fn registry_is_memory_only_keyed_by_run_and_purged_at_teardown() {
+fn registry_is_memory_only_keyed_by_run_and_purged_at_teardown() -> Result<(), String> {
     let mut registry = FilledValuesRegistry::new();
     let run_a = 10_001;
     let run_b = 10_002;
     let secret_a = "vaultKeyA-9f8e7d6c5b4a3c2d";
     let secret_b = "vaultKeyB-1a2b3c4d5e6f7a8b";
 
-    registry.inject(run_a, secret_a).expect("valid secret");
-    registry.inject(run_b, secret_b).expect("valid secret");
+    registry
+        .inject(run_a, secret_a)
+        .map_err(|e| format!("valid secret: {e:?}"))?;
+    registry
+        .inject(run_b, secret_b)
+        .map_err(|e| format!("valid secret: {e:?}"))?;
     assert_eq!(registry.values_for_run(run_a), vec![secret_a.to_string()]);
     assert!(registry.is_run_live(run_a));
     assert_eq!(registry.live_count(), 2);
@@ -63,10 +67,10 @@ fn registry_is_memory_only_keyed_by_run_and_purged_at_teardown() {
     registry.purge_run(run_b);
     assert_eq!(registry.live_count(), 0);
     assert!(registry.is_empty());
+    Ok(())
 }
-
 #[test]
-fn truncated_half_prefix_suffix_and_interior_are_redacted() {
+fn truncated_half_prefix_suffix_and_interior_are_redacted() -> Result<(), String> {
     let secret = "skVault9f8e7d6c5b4a3a2b1c0d9e8f7a6b";
     let registry_values = vec![secret.to_string()];
     let scrubber = Scrubber::new(registry_values, 6);
@@ -94,10 +98,10 @@ fn truncated_half_prefix_suffix_and_interior_are_redacted() {
     // Two adjacent pieces merge into one clean marker, never partial tails.
     let adjacent = format!("{}{}", &secret[..15], &secret[15..]);
     assert_eq!(scrubber.scrub(&adjacent), REDACTED);
+    Ok(())
 }
-
 #[test]
-fn multi_encoding_layers_each_redact() {
+fn multi_encoding_layers_each_redact() -> Result<(), String> {
     // --- Percent-encoded URL query (full and partial encoding) ---
     let url_secret = "vaultp@ss:w0rd/plus+9f8e7d6c5b";
     let scrubber = Scrubber::new([url_secret], 6);
@@ -159,11 +163,11 @@ fn multi_encoding_layers_each_redact() {
         "ok": true,
         "count": 3
     });
-    let raw_json = serde_json::to_string(&payload).unwrap();
+    let raw_json = serde_json::to_string(&payload).map_err(|e| format!("{e:?}"))?;
     let redacted_raw = json_scrubber.scrub(&raw_json);
-    let parsed: Value =
-        serde_json::from_str(&redacted_raw).expect("scrubbed JSON text must remain valid JSON");
-    let reencoded = serde_json::to_string(&parsed).unwrap();
+    let parsed: Value = serde_json::from_str(&redacted_raw)
+        .map_err(|e| format!("scrubbed JSON text must remain valid JSON: {e:?}"))?;
+    let reencoded = serde_json::to_string(&parsed).map_err(|e| format!("{e:?}"))?;
     assert!(
         reencoded.contains(REDACTED),
         "json secret not redacted: {reencoded}"
@@ -181,9 +185,11 @@ fn multi_encoding_layers_each_redact() {
 
     // Tree-shaped scrubbing for run views / scorecard values.
     let tree_out = json_scrubber.scrub_json(&payload);
-    assert!(serde_json::to_string(&tree_out).unwrap().contains(REDACTED));
+    assert!(serde_json::to_string(&tree_out)
+        .map_err(|e| format!("{e:?}"))?
+        .contains(REDACTED));
     assert!(!serde_json::to_string(&tree_out)
-        .unwrap()
+        .map_err(|e| format!("{e:?}"))?
         .contains("backslash"));
 
     // --- Base64 of whole value and base64 of prefixes (aligned and not) ---
@@ -210,11 +216,11 @@ fn multi_encoding_layers_each_redact() {
         assert!(out.contains(REDACTED), "base64 {label} not redacted: {out}");
         assert!(!out.contains(&piece), "base64 {label} leaked: {out}");
     }
+    Ok(())
 }
-
 #[test]
-fn minimum_length_refusal_records_value_free_daemon_audit_entry() {
-    let daemon_dir = temp_dir("min-len-audit");
+fn minimum_length_refusal_records_value_free_daemon_audit_entry() -> Result<(), String> {
+    let daemon_dir = temp_dir("min-len-audit")?;
     let ts = format_rfc3339_utc(1_767_288_000);
     let short_secret = "Ab1!";
     let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
@@ -247,7 +253,8 @@ fn minimum_length_refusal_records_value_free_daemon_audit_entry() {
     strict.end_run(1);
 
     let log_path = daemon_dir.join("logs").join("daemon.jsonl");
-    let content = fs::read_to_string(&log_path).expect("daemon log written");
+    let content =
+        fs::read_to_string(&log_path).map_err(|e| format!("daemon log written: {e:?}"))?;
     assert!(content.contains(SECRET_REFUSAL_KIND));
     assert!(
         !content.contains(short_secret),
@@ -255,28 +262,28 @@ fn minimum_length_refusal_records_value_free_daemon_audit_entry() {
     );
     for line in content.lines() {
         let span = daemon_line_to_span(line, "0123456789ab", None)
-            .expect("audit line parses through daemon ingest")
-            .expect("audit line produces a span");
+            .map_err(|e| format!("audit line parses through daemon ingest: {e:?}"))?
+            .ok_or_else(|| "audit line produces a span".to_string())?;
         span.validate()
-            .expect("ingested refusal span is schema-valid");
+            .map_err(|e| format!("ingested refusal span is schema-valid: {e:?}"))?;
     }
 
     // Standalone audit helper also works with default-length refusals.
     let mut default_reg = FilledValuesRegistry::new();
     let err = default_reg.inject(run_id, "shorty").unwrap_err();
-    append_refusal_to_daemon_log(&daemon_dir, &ts, run_id, &err).unwrap();
-    let again = fs::read_to_string(&log_path).unwrap();
+    append_refusal_to_daemon_log(&daemon_dir, &ts, run_id, &err).map_err(|e| format!("{e:?}"))?;
+    let again = fs::read_to_string(&log_path).map_err(|e| format!("{e:?}"))?;
     assert!(!again.contains("shorty"));
     let _ = fs::remove_dir_all(&daemon_dir);
+    Ok(())
 }
-
 #[test]
-fn capture_refusal_emits_valid_neutral_span_and_skips_producer() {
+fn capture_refusal_emits_valid_neutral_span_and_skips_producer() -> Result<(), String> {
     let mut registry = FilledValuesRegistry::new();
     let run_id = 88_201;
     registry
         .inject(run_id, "captureSecret9f8e7d6c5b4a")
-        .unwrap();
+        .map_err(|e| format!("{e:?}"))?;
 
     let called = Cell::new(false);
     let outcome =
@@ -290,7 +297,7 @@ fn capture_refusal_emits_valid_neutral_span_and_skips_producer() {
             assert_eq!(span.kind, "capture_refused");
             assert_eq!(span.run, Some(run_id));
             assert!(span.validate().is_ok());
-            let text = serde_json::to_string(&span).unwrap();
+            let text = serde_json::to_string(&span).map_err(|e| format!("{e:?}"))?;
             assert!(!text.contains("captureSecret"), "{text}");
         }
         CaptureOutcome::Frame(_) => panic!("frame produced while values live"),
@@ -311,10 +318,10 @@ fn capture_refusal_emits_valid_neutral_span_and_skips_producer() {
         "filled_values_live",
     );
     assert!(direct.validate().is_ok());
+    Ok(())
 }
-
 #[test]
-fn linear_scrubber_with_ten_values_redacts_all_and_scales() {
+fn linear_scrubber_with_ten_values_redacts_all_and_scales() -> Result<(), String> {
     let secrets: Vec<String> = (0..10)
         .map(|i| format!("VaultTen-{i:02}-q9w8e7r6t5y4u3i2o1p0zXcVbN"))
         .collect();
@@ -363,7 +370,9 @@ fn linear_scrubber_with_ten_values_redacts_all_and_scales() {
     // shared matcher instance for an entire stream of 200 events quickly.
     let mut registry = FilledValuesRegistry::new();
     for (i, s) in secrets.iter().enumerate() {
-        registry.inject(50_000 + i as u64, s).unwrap();
+        registry
+            .inject(50_000 + i as u64, s)
+            .map_err(|e| format!("{e:?}"))?;
     }
     let stream_scrubber = registry.scrubber();
     let start = Instant::now();
@@ -383,15 +392,16 @@ fn linear_scrubber_with_ten_values_redacts_all_and_scales() {
         start.elapsed().as_secs() < 30,
         "stream scrubbing exceeded linear budget"
     );
+    Ok(())
 }
-
 #[test]
-fn previous_trace_tail_self_check_and_whole_tree_grep() {
-    let home = temp_dir("tail-check");
+fn previous_trace_tail_self_check_and_whole_tree_grep() -> Result<(), String> {
+    let home = temp_dir("tail-check")?;
     let traces = home.join("traces");
-    fs::create_dir_all(&traces).unwrap();
+    fs::create_dir_all(&traces).map_err(|e| format!("{e:?}"))?;
     let clean_file = traces.join("clean.jsonl");
-    fs::write(&clean_file, b"{\"kind\":\"ok\",\"msg\":\"clean\"}\n").unwrap();
+    fs::write(&clean_file, b"{\"kind\":\"ok\",\"msg\":\"clean\"}\n")
+        .map_err(|e| format!("{e:?}"))?;
 
     let needles = ["NeverPersistThisSecret9f8e7d6c"];
     assert!(previous_trace_tail_leaks_for(&home, &needles));
@@ -401,7 +411,7 @@ fn previous_trace_tail_self_check_and_whole_tree_grep() {
         traces.join("leak.jsonl"),
         b"{\"msg\":\"NeverPersistThisSecret9f8e7d6c\"}\n",
     )
-    .unwrap();
+    .map_err(|e| format!("{e:?}"))?;
     assert_eq!(
         spiral_core::filled_values::previous_trace_tail_leaks(&home, None, &needles, 64 * 1024),
         vec![traces.join("leak.jsonl")]
@@ -412,6 +422,7 @@ fn previous_trace_tail_self_check_and_whole_tree_grep() {
     );
 
     let _ = fs::remove_dir_all(&home);
+    Ok(())
 }
 
 fn previous_trace_tail_leaks_for(home: &std::path::Path, needles: &[&str]) -> bool {

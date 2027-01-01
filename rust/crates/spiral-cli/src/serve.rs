@@ -16891,10 +16891,10 @@ mod filled_values_stream_tests {
     use spiral_core::redact::REDACTED;
 
     #[test]
-    fn send_extra_json_boundary_redacts_title_url_and_error_values() {
+    fn send_extra_json_boundary_redacts_title_url_and_error_values() -> Result<(), String> {
         let run_id = 980_001_002u64;
         let secret = "ServeBodySecret-76543210fedcbaZ";
-        inject_live(run_id, secret).unwrap();
+        inject_live(run_id, secret).map_err(|e| format!("{e:?}"))?;
         struct Guard(u64);
         impl Drop for Guard {
             fn drop(&mut self) {
@@ -16912,8 +16912,10 @@ mod filled_values_stream_tests {
         })
         .to_string();
         let sent = send_extra(200, body.as_bytes(), "application/json; charset=utf-8", "");
-        let text = String::from_utf8(sent).expect("utf8 response");
-        let (_, body_part) = text.split_once("\r\n\r\n").expect("headers and body");
+        let text = String::from_utf8(sent).map_err(|e| format!("utf8 response: {e:?}"))?;
+        let (_, body_part) = text
+            .split_once("\r\n\r\n")
+            .ok_or_else(|| "headers and body".to_string())?;
         assert!(
             !body_part.contains(secret),
             "JSON response leaked secret: {body_part}"
@@ -16923,15 +16925,17 @@ mod filled_values_stream_tests {
             "fragment leaked: {body_part}"
         );
         assert!(body_part.contains(REDACTED), "marker missing: {body_part}");
-        let parsed: Value = serde_json::from_str(body_part).expect("valid JSON");
+        let parsed: Value =
+            serde_json::from_str(body_part).map_err(|e| format!("valid JSON: {e:?}"))?;
         assert_eq!(parsed["ok"], Value::Bool(false));
+        Ok(())
     }
 
     #[test]
-    fn streamed_websocket_events_and_error_frames_redact_live_values() {
+    fn streamed_websocket_events_and_error_frames_redact_live_values() -> Result<(), String> {
         let run_id = 980_001_001u64;
         let secret = "WsStreamSecret-abcdef0123456789Z";
-        inject_live(run_id, secret).unwrap();
+        inject_live(run_id, secret).map_err(|e| format!("{e:?}"))?;
         struct Guard(u64);
         impl Drop for Guard {
             fn drop(&mut self) {
@@ -16940,10 +16944,12 @@ mod filled_values_stream_tests {
         }
         let _guard = Guard(run_id);
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback listener");
-        let port = listener.local_addr().unwrap().port();
-        let mut client = TcpStream::connect(("127.0.0.1", port)).expect("client connect");
-        let (server, _) = listener.accept().expect("accept");
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback listener: {e:?}"))?;
+        let port = listener.local_addr().map_err(|e| format!("{e:?}"))?.port();
+        let mut client = TcpStream::connect(("127.0.0.1", port))
+            .map_err(|e| format!("client connect: {e:?}"))?;
+        let (server, _) = listener.accept().map_err(|e| format!("accept: {e:?}"))?;
         let socket = Arc::new(Mutex::new(server));
         let mut transport = SocketTransport { socket };
 
@@ -16959,22 +16965,30 @@ mod filled_values_stream_tests {
         })
         .to_string();
         let batch = format!("{title_line}\n{error_line}\n");
-        transport.write(batch.as_bytes()).expect("transport write");
-        transport.flush().expect("transport flush");
+        transport
+            .write(batch.as_bytes())
+            .map_err(|e| format!("transport write: {e:?}"))?;
+        transport
+            .flush()
+            .map_err(|e| format!("transport flush: {e:?}"))?;
 
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+            .map_err(|e| format!("{e:?}"))?;
         let mut raw = Vec::new();
         let mut buf = [0u8; 8192];
-        let first = client.read(&mut buf).expect("first read");
+        let first = client
+            .read(&mut buf)
+            .map_err(|e| format!("first read: {e:?}"))?;
         raw.extend_from_slice(&buf[..first]);
 
         let mut payloads = Vec::new();
         let mut i = 0usize;
         while payloads.len() < 2 {
             while i + 2 > raw.len() {
-                let n = client.read(&mut buf).expect("more header bytes");
+                let n = client
+                    .read(&mut buf)
+                    .map_err(|e| format!("more header bytes: {e:?}"))?;
                 assert!(n > 0, "socket closed mid-frame");
                 raw.extend_from_slice(&buf[..n]);
             }
@@ -16983,7 +16997,9 @@ mod filled_values_stream_tests {
             let mut header = 2usize;
             if len == 126 {
                 while i + 4 > raw.len() {
-                    let n = client.read(&mut buf).expect("len16 bytes");
+                    let n = client
+                        .read(&mut buf)
+                        .map_err(|e| format!("len16 bytes: {e:?}"))?;
                     assert!(n > 0, "socket closed in len16");
                     raw.extend_from_slice(&buf[..n]);
                 }
@@ -16993,13 +17009,15 @@ mod filled_values_stream_tests {
                 panic!("unexpected 64-bit frame length in test");
             }
             while i + header + len > raw.len() {
-                let n = client.read(&mut buf).expect("payload bytes");
+                let n = client
+                    .read(&mut buf)
+                    .map_err(|e| format!("payload bytes: {e:?}"))?;
                 assert!(n > 0, "socket closed mid-payload");
                 raw.extend_from_slice(&buf[..n]);
             }
             payloads.push(
                 String::from_utf8(raw[i + header..i + header + len].to_vec())
-                    .expect("utf8 frame payload"),
+                    .map_err(|e| format!("utf8 frame payload: {e:?}"))?,
             );
             i += header + len;
         }
@@ -17018,7 +17036,9 @@ mod filled_values_stream_tests {
                 payload.contains(REDACTED),
                 "marker missing in frame: {payload}"
             );
-            serde_json::from_str::<Value>(payload).expect("frame stays valid JSON");
+            serde_json::from_str::<Value>(payload)
+                .map_err(|e| format!("frame stays valid JSON: {e:?}"))?;
         }
+        Ok(())
     }
 }

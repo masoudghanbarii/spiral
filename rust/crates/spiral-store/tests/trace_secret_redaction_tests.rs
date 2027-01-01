@@ -31,7 +31,7 @@ fn next_run() -> u64 {
     RUN_SEQ.fetch_add(1, Ordering::SeqCst)
 }
 
-fn temp_home(tag: &str) -> PathBuf {
+fn temp_home(tag: &str) -> Result<PathBuf, String> {
     let n = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "spiral-store-redact-{}-{}-{}",
@@ -40,8 +40,8 @@ fn temp_home(tag: &str) -> PathBuf {
         n
     ));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temp home");
-    dir
+    fs::create_dir_all(&dir).map_err(|e| format!("temp home: {e:?}"))?;
+    Ok(dir)
 }
 
 fn make_span(
@@ -95,17 +95,17 @@ fn walk_files(dir: &std::path::Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn span_ingest_redacts_raw_title_url_truncated_and_base64_before_jsonl() {
-    let home = temp_home("append");
-    let store = TraceStore::open(&home).expect("store opens");
+fn span_ingest_redacts_raw_title_url_truncated_and_base64_before_jsonl() -> Result<(), String> {
+    let home = temp_home("append")?;
+    let store = TraceStore::open(&home).map_err(|e| format!("store opens: {e:?}"))?;
     let run_id = next_run();
     let _guard = LiveRunGuard(run_id);
     let secret = "Sp4nSecret-Zx9y8w7v6u5t4s3r2q1p";
     let half = &secret[..secret.len() / 2];
     let b64 = base64_encode(secret.as_bytes());
-    inject_live(run_id, secret).expect("registered live");
+    inject_live(run_id, secret).map_err(|e| format!("registered live: {e:?}"))?;
 
-    let item = ItemRef::parse("acme/widget#1641").unwrap();
+    let item = ItemRef::parse("acme/widget#1641").map_err(|e| format!("{e:?}"))?;
     let mut attrs = serde_json::Map::new();
     attrs.insert(
         "title".into(),
@@ -124,12 +124,14 @@ fn span_ingest_redacts_raw_title_url_truncated_and_base64_before_jsonl() {
     let mut span = make_span("ingest-secret", run_id, Some(item.clone()), attrs);
     span.extensions
         .insert("note".into(), json!(format!("ext {secret}")));
-    store.append(&span).expect("append succeeds");
+    store
+        .append(&span)
+        .map_err(|e| format!("append succeeds: {e:?}"))?;
 
     let files = walk_files(store.home());
     assert!(!files.is_empty(), "span was written");
     for file in files {
-        let content = fs::read_to_string(&file).unwrap();
+        let content = fs::read_to_string(&file).map_err(|e| format!("{e:?}"))?;
         assert!(
             !content.contains(secret),
             "plaintext in {}: {content}",
@@ -157,14 +159,16 @@ fn span_ingest_redacts_raw_title_url_truncated_and_base64_before_jsonl() {
     assert!(read_back
         .spans
         .iter()
-        .any(|s| serde_json::to_string(&s.attrs).unwrap().contains(REDACTED)));
+        .any(|s| serde_json::to_string(&s.attrs)
+            .unwrap_or_default()
+            .contains(REDACTED)));
+    Ok(())
 }
-
 #[test]
-fn short_secret_refusal_audits_to_daemon_log_and_ingests_cleanly() {
-    let daemon_dir = temp_home("daemon-audit");
-    let store_home = temp_home("daemon-audit-store");
-    let store = TraceStore::open(&store_home).expect("store");
+fn short_secret_refusal_audits_to_daemon_log_and_ingests_cleanly() -> Result<(), String> {
+    let daemon_dir = temp_home("daemon-audit")?;
+    let store_home = temp_home("daemon-audit-store")?;
+    let store = TraceStore::open(&store_home).map_err(|e| format!("store: {e:?}"))?;
     let run_id = next_run();
     let mut registry = FilledValuesRegistry::new();
     let short = "xy7";
@@ -182,33 +186,33 @@ fn short_secret_refusal_audits_to_daemon_log_and_ingests_cleanly() {
     assert!(env.is_empty(), "short secret was injected into env");
 
     let log_line = fs::read_to_string(daemon_dir.join("logs/daemon.jsonl"))
-        .unwrap()
+        .map_err(|e| format!("{e:?}"))?
         .lines()
         .next()
-        .unwrap()
+        .ok_or_else(|| "daemon log first line".to_string())?
         .to_string();
     let span = spiral_core::ingest_daemon::daemon_line_to_span(&log_line, "0123456789ab", None)
-        .unwrap()
-        .unwrap();
-    store.append(&span).unwrap();
+        .map_err(|e| format!("{e:?}"))?
+        .ok_or_else(|| "daemon line yields a span".to_string())?;
+    store.append(&span).map_err(|e| format!("{e:?}"))?;
 
     assert!(plaintext_hits_in_tree(&store_home, &[short]).is_empty());
     assert!(plaintext_hits_in_tree(&daemon_dir, &[short]).is_empty());
     let _ = fs::remove_dir_all(daemon_dir);
     let _ = fs::remove_dir_all(store_home);
+    Ok(())
 }
-
 #[test]
-fn capture_refused_while_values_live_stores_no_frame_and_records_span() {
-    let home = temp_home("capture");
-    let store = TraceStore::open(&home).expect("store");
+fn capture_refused_while_values_live_stores_no_frame_and_records_span() -> Result<(), String> {
+    let home = temp_home("capture")?;
+    let store = TraceStore::open(&home).map_err(|e| format!("store: {e:?}"))?;
     let run_id = 919_001;
     let frame_path = home.join("captures").join("frame-1.png");
 
     let mut registry = FilledValuesRegistry::new();
     registry
         .inject(run_id, "CapLiveSecret9f8e7d6c5b4a")
-        .unwrap();
+        .map_err(|e| format!("{e:?}"))?;
 
     let stored = store
         .store_capture_frame(
@@ -219,7 +223,7 @@ fn capture_refused_while_values_live_stores_no_frame_and_records_span() {
             "0123456789ab",
             || Ok(b"PNG-FRAME-BYTES".to_vec()),
         )
-        .expect("capture gate runs");
+        .map_err(|e| format!("capture gate runs: {e:?}"))?;
     assert!(!stored, "capture was stored while filled values live");
     assert!(!frame_path.exists(), "frame file exists on disk");
 
@@ -245,32 +249,35 @@ fn capture_refused_while_values_live_stores_no_frame_and_records_span() {
             "0123456789ab",
             || Ok(b"PNG-FRAME-BYTES".to_vec()),
         )
-        .unwrap();
+        .map_err(|e| format!("{e:?}"))?;
     assert!(stored_after);
-    assert_eq!(fs::read(&frame_path).unwrap(), b"PNG-FRAME-BYTES");
+    assert_eq!(
+        fs::read(&frame_path).map_err(|e| format!("{e:?}"))?,
+        b"PNG-FRAME-BYTES"
+    );
+    Ok(())
 }
-
 #[test]
-fn injecting_then_completing_a_run_leaves_no_entry_or_trace_residue() {
-    let home = temp_home("lifecycle");
-    let store = TraceStore::open(&home).expect("store");
+fn injecting_then_completing_a_run_leaves_no_entry_or_trace_residue() -> Result<(), String> {
+    let home = temp_home("lifecycle")?;
+    let store = TraceStore::open(&home).map_err(|e| format!("store: {e:?}"))?;
     let run_id = next_run();
     let secret = "RunLifecycleSecret-1122334455667788aabb";
 
-    inject_live(run_id, secret).unwrap();
+    inject_live(run_id, secret).map_err(|e| format!("{e:?}"))?;
     assert!(spiral_core::filled_values::live_run_is_live(run_id));
 
-    let item = ItemRef::parse("acme/widget#1642").unwrap();
+    let item = ItemRef::parse("acme/widget#1642").map_err(|e| format!("{e:?}"))?;
     let span = make_span(
         "run-output",
         run_id,
         Some(item),
         json!({ "output": format!("agent printed {secret}") })
             .as_object()
-            .unwrap()
+            .ok_or_else(|| "attrs object".to_string())?
             .clone(),
     );
-    store.append(&span).unwrap();
+    store.append(&span).map_err(|e| format!("{e:?}"))?;
 
     // Run teardown purges the in-memory registry entry.
     assert_eq!(purge_live_run(run_id), 1);
@@ -279,4 +286,5 @@ fn injecting_then_completing_a_run_leaves_no_entry_or_trace_residue() {
     // Whole trace directory grep and tail self-check find zero plaintext hits.
     assert!(plaintext_hits_in_tree(store.home(), &[secret]).is_empty());
     assert!(previous_trace_tail_leaks(store.home(), None, &[secret], 128 * 1024).is_empty());
+    Ok(())
 }
