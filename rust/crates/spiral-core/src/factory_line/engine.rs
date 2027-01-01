@@ -319,6 +319,13 @@ impl<'a> Run<'a> {
         self.turns.iter().rfind(|turn| turn.step == step)
     }
 
+    /// How a step stands: its last time through, unless a loop has since
+    /// sent the run back past it.
+    pub fn stands(&self, step: usize) -> Option<State> {
+        let last = self.last(step).filter(|turn| !turn.stale);
+        last.map(|turn| turn.state)
+    }
+
     fn take(&mut self, event: &Event) {
         // What comes after the end changes nothing.
         if self.ended.is_some() {

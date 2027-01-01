@@ -437,11 +437,19 @@ fn frozen_match<'a, 'f>(
 
 /// The segments of the file a proposal's words name, in lower case.
 fn named(path: &str) -> Vec<String> {
-    let plain = path.replace('`', "").replace('\\', "/").to_lowercase();
+    let plain = path.replace(['`', '"', '\''], "").replace('\\', "/");
+    let plain = plain.to_lowercase();
     let mut plain = plain.trim();
-    // `file:12` and `file:12:3` name `file`.
+    // What follows the file is not part of its name: `file (edit)`,
+    // `file#L12`, `file:12`, `file:12-20`.
+    for mark in [" (", "#l"] {
+        if let Some((file, _)) = plain.split_once(mark) {
+            plain = file;
+        }
+    }
     while let Some((file, line)) = plain.rsplit_once(':') {
-        if line.is_empty() || !line.chars().all(|c| c.is_ascii_digit()) {
+        let numbers = |c: char| c.is_ascii_digit() || c == '-';
+        if line.is_empty() || !line.chars().all(numbers) {
             break;
         }
         plain = file;

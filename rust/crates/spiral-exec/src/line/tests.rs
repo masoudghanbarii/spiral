@@ -559,6 +559,14 @@ fn the_standard_line_ships_from_prompt_to_slack() -> Try {
     std::fs::write(&events, text).map_err(words)?;
     let torn = shown::shown(&home, &shop.project, &read(SHIP)?);
     assert!(torn.unread && torn.proven.len() == 5);
+    // A run that has not ended still says which steps are done.
+    let going = whole
+        .trim_end()
+        .rsplit_once('\n')
+        .map_or("", |(most, _)| most);
+    std::fs::write(&events, format!("{going}\n")).map_err(words)?;
+    let open = shown::shown(&home, &shop.project, &read(SHIP)?);
+    assert_eq!(open.past.get("build").map(String::as_str), Some("done"));
     std::fs::write(&events, whole).map_err(words)?;
     // The same delivery again is the same run, and it is over.
     assert_eq!(shop.begin(SHIP)?, id);
