@@ -139,6 +139,17 @@ impl LineRuns {
         read(&mut file)
     }
 
+    /// Whether a line of the record does not read, so that [`Self::events`]
+    /// leaves something out.
+    pub fn damaged(&self, id: &str) -> io::Result<bool> {
+        let mut file = File::open(self.folder(id)?.join("events.jsonl"))?;
+        file.lock_shared()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let mut lines = bytes.split(|byte| *byte == b'\n');
+        Ok(lines.any(|line| !line.is_empty() && serde_json::from_slice::<Event>(line).is_err()))
+    }
+
     /// Look at what happened and add to it, with nobody in between.
     pub fn add<T>(
         &self,

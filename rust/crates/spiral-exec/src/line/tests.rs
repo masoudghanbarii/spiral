@@ -551,7 +551,15 @@ fn the_standard_line_ships_from_prompt_to_slack() -> Try {
     std::fs::rename(&events, &aside).map_err(words)?;
     let lost = shown::shown(&home, &shop.project, &read(SHIP)?);
     assert!(lost.unread && lost.proven.is_empty() && !shown.unread);
+    // One damaged line is said too; what the others prove still holds.
     std::fs::rename(&aside, &events).map_err(words)?;
+    let mut text = std::fs::read_to_string(&events).map_err(words)?;
+    let whole = text.clone();
+    text.push_str("{cut\n");
+    std::fs::write(&events, text).map_err(words)?;
+    let torn = shown::shown(&home, &shop.project, &read(SHIP)?);
+    assert!(torn.unread && torn.proven.len() == 5);
+    std::fs::write(&events, whole).map_err(words)?;
     // The same delivery again is the same run, and it is over.
     assert_eq!(shop.begin(SHIP)?, id);
     let again = shop.runner.drive(&id, &patience())?;

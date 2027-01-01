@@ -41,6 +41,22 @@ pub fn write(home: &Path, width: f32) -> io::Result<()> {
     fs::write(home.join(FILE), format!("{width}\n"))
 }
 
+const IMPROVE: &str = "gpui-factory-improve";
+
+/// Whether the canvas shows the Improve layer; without a file, it does not.
+pub fn improving(home: &Path) -> io::Result<bool> {
+    match fs::read_to_string(home.join(IMPROVE)) {
+        Ok(text) => Ok(text.trim() == "on"),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn keep_improving(home: &Path, on: bool) -> io::Result<()> {
+    fs::create_dir_all(home)?;
+    fs::write(home.join(IMPROVE), if on { "on\n" } else { "off\n" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +72,9 @@ mod tests {
         assert_eq!(read(&home)?, DRAWN);
         assert_eq!(fit(2000.0, 1000.0), 809.0);
         assert_eq!(fit(10.0, 1000.0), MIN);
+        assert!(!improving(&home)?);
+        keep_improving(&home, true)?;
+        assert!(improving(&home)?);
         fs::remove_dir_all(&home)
     }
 }

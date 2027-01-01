@@ -20,7 +20,7 @@ use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_SIZE, ERROR, FONT_DISPLAY, FONT_UI, GOLD400,
     GOLD900, LABEL_SIZE, ON_GOLD, PAGE_TITLE_SIZE, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, RADIUS_SM,
     SECTION_TITLE_SIZE, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT,
-    TEXT_MUTED, TEXT_SOFT, TITLE_SIZE, TITLE_WEIGHT,
+    TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
 };
 
 /// The project's tabs, in the order the frames draw them.
@@ -731,6 +731,15 @@ fn story(report: &Report) -> gpui::Div {
     }))
 }
 
+fn crumb(project: &str) -> gpui::Div {
+    div()
+        .debug_selector(|| "dashboard-crumb".into())
+        .flex_shrink_0()
+        .text_size(px(LABEL_SIZE))
+        .text_color(rgb(TEXT_SOFT))
+        .child(format!("{project} project / Dashboard"))
+}
+
 fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
     let filter = &view.filtering.filter;
     let act = |act| ShellAction::Dashboard(act);
@@ -740,6 +749,7 @@ fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap(px(SPACE_S2))
+        .child(crumb(&view.project).mr(px(SPACE_S2)))
         .child(control(
             "repo-all".into(),
             "Every repository's Spiral (R steps through them)",
@@ -919,7 +929,7 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
                 }))
                 .child(control(
                     "calendar-custom".into(),
-                    "Pick the first and last day yourself (C)",
+                    "Pick the first and last day: arrows move, ⏎ picks an end (C)",
                     act(FilterAct::Custom),
                     on,
                     chip("Custom range".into(), preset_of(open, today).is_none()),
@@ -968,13 +978,23 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
                 .children((0..lead).map(|_| cell()))
                 .children(days),
         )
-        .child(note(
-            "● first run of a factory version · ○ release · arrows move, ⏎ picks an end",
-        ))
         .child(
-            note(picked_words(open.from, open.to))
-                .debug_selector(|| "calendar-picked".into())
-                .text_color(rgb(TEXT)),
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(SPACE_S2))
+                .child(
+                    note("● version shipped · ○ release")
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    note(picked_words(open.from, open.to))
+                        .debug_selector(|| "calendar-picked".into())
+                        .flex_shrink_0()
+                        .text_color(rgb(GOLD400)),
+                ),
         )
         .child(
             div()
@@ -1016,14 +1036,9 @@ pub fn dashboard(view: &View, scroll: &gpui::ScrollHandle, on: &OnAction) -> imp
         .gap(px(SPACE_S3))
         .font_family(FONT_UI)
         .text_color(rgb(TEXT))
-        .child(
-            div()
-                .flex_shrink_0()
-                .font_family(FONT_DISPLAY)
-                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                .text_size(px(TITLE_SIZE))
-                .child(format!("{} / Dashboard", view.project)),
-        )
+        .when(view.report.is_none(), |page| {
+            page.child(crumb(&view.project))
+        })
         .when_some(view.error.clone(), |page, why| {
             page.child(
                 div()

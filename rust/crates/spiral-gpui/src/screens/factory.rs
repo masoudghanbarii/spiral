@@ -23,6 +23,7 @@ use crate::kit::press::{press, Feel};
 use crate::kit::Tip;
 use crate::layout::{Panel, FRAME_WIDTH};
 use crate::screens::factory_controls::{self, Action, PanelDrag};
+use crate::screens::factory_improve::{self, Facts};
 use crate::screens::factory_start::{self, Start};
 
 use crate::look::px;
@@ -116,6 +117,8 @@ pub enum Act {
     Trigger(Mode),
     /// One of the open settings' buttons for the step's ways out.
     Output(usize),
+    /// Show the Improve layer over the line, or the line alone.
+    Improve(bool),
     /// The line's scorecard and versions, and back.
     Overview,
     CloseOverview,
@@ -289,6 +292,8 @@ pub struct View {
     pub proven: BTreeSet<String>,
     /// The newest run's record does not read.
     pub unread: bool,
+    /// What the Improve layer says, while it is shown.
+    pub improve: Option<Facts>,
     /// Commits of the file, and proposals that wait.
     pub tally: (usize, Option<usize>),
     /// The templates to choose from, while the project has no line.
@@ -443,6 +448,11 @@ pub fn factory(
                 })
                 .child(header(view, on))
                 .child(modes(view, on))
+                .children(
+                    view.improve
+                        .as_ref()
+                        .map(|facts| factory_improve::layer(facts, on)),
+                )
                 .children(wiring_bar(view, on))
                 .child(area)
                 .children((!empty).then(|| panel(view, file, on)))
@@ -551,6 +561,55 @@ fn header(view: &View, on: &OnAction) -> impl IntoElement {
                         .child(subtitle),
                 ),
         )
+        .children((view.start.is_none()).then(|| {
+            let shown = view.improve.is_some();
+            let part = |id: &'static str, words: &'static str, chosen: bool| {
+                div()
+                    .px(px(12.0))
+                    .py(px(5.0))
+                    .rounded(px(RADIUS_CONTROL))
+                    .text_size(px(LABEL_SIZE))
+                    .line_height(px(15.0))
+                    .map(|part| match chosen {
+                        true => part
+                            .bg(rgb(SURFACE3))
+                            .font_weight(FontWeight(HEADING_WEIGHT as f32))
+                            .text_color(rgb(TEXT)),
+                        false => part.text_color(rgb(TEXT_MUTED)),
+                    })
+                    .debug_selector(move || id.into())
+                    .child(words)
+            };
+            let choice = |id, words, chosen, improve, tip| {
+                let what = act(Act::Improve(improve));
+                let face = part(id, words, chosen);
+                acts_said(id, on, what, Feel::Fitted(RADIUS_CONTROL), tip, face)
+            };
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .gap(px(3.0))
+                .p(px(3.0))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded(px(RADIUS_MD))
+                .bg(rgb(SURFACE2))
+                .child(choice(
+                    "factory-line-only",
+                    "Line",
+                    !shown,
+                    false,
+                    "The line alone (M)",
+                ))
+                .child(choice(
+                    "factory-improve",
+                    "Improve",
+                    shown,
+                    true,
+                    "The line and how it gets better (M)",
+                ))
+        }))
         .child(
             div()
                 .id("factory-overview-tip")
@@ -2052,6 +2111,7 @@ done:
             ],
             proven: ["tests-green".to_string()].into(),
             unread: false,
+            improve: None,
             tally: (0, Some(0)),
             ..View::default()
         };
@@ -2083,6 +2143,7 @@ impl Render for Preview {
             live: BTreeMap::from([("build".into(), "building".into())]),
             proven: line.criteria().into_iter().map(str::to_string).collect(),
             unread: false,
+            improve: None,
             tally: (12, Some(2)),
             ..View::default()
         };
