@@ -320,7 +320,12 @@ fn card(
                 .min_w(px(0.0))
                 .text_size(px(CONTROL_SIZE))
                 .line_height(px(CONTROL_LINE))
-                .child(div().text_color(rgb(TEXT)).child(row.name.clone()))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .child(row.name.clone()),
+                )
                 .child(
                     div()
                         .truncate()

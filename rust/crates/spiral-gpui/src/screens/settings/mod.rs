@@ -600,7 +600,7 @@ impl Painter<'_> {
                                     div()
                                         .line_height(px(16.0))
                                         .text_color(rgb(TEXT))
-                                        .child(friend.element("name@example.com", true)),
+                                        .child(friend.element("", true)),
                                 ),
                             ),
                         ),
