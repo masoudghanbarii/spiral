@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::config_diff::{self, DiffEntry};
+use crate::failure_log::{self, FailureMetadata};
 use crate::quality::enforce_quality_budget;
 use crate::serve;
 
@@ -993,11 +994,17 @@ fn build_environment_errors(factory: &spiral_core::factory::Factory) -> Vec<Stri
 }
 
 fn probe_tool(tool: &spiral_core::factory::RequiredTool) -> Result<(), String> {
-    let output = Command::new(&tool.name)
-        .arg("--version")
-        .output()
-        .map_err(|e| format!("not found (cannot run: {e})"))?;
+    let output = Command::new(&tool.name).arg("--version").output();
+    let output = match output {
+        Ok(output) => output,
+        Err(e) => {
+            // Log copy boundary: metadata only; user-facing JSON keeps `Err` below.
+            failure_log::log_failure(&FailureMetadata::new("factory.check", -1, 0, 0));
+            return Err(format!("not found (cannot run: {e})"));
+        }
+    };
     if !output.status.success() {
+        failure_log::log_failure(&FailureMetadata::from_output("factory.check", &output));
         return Err(format!(
             "present but failed `--version` (exit {})",
             output

@@ -204,6 +204,8 @@ fn serve_cmd(flags: &[String]) {
     let httpd = match serve::AgentDashboard::new(&bind, port, options) {
         Ok(h) => h,
         Err(e) => {
+            // User-facing failure copy (issue #5246), not the agent failure log
+            // stream. Log copy goes through e.failure_log_metadata().
             eprintln!("{}", e.message());
             std::process::exit(e.exit_code());
         }
