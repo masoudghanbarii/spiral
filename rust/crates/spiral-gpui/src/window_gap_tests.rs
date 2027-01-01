@@ -488,6 +488,12 @@ fn a_window_or_a_page_that_will_not_open_is_said(cx: &mut TestAppContext) {
     });
     act(&shell, cx, ShellAction::OpenChangelog);
     heard(&shell, cx, "The browser did not open https://");
+    // MI55: the menu's own line.
+    cx.dispatch_action(spiral_gpui::menus::MenuCommand(
+        spiral_gpui::menus::Command::Changelog,
+    ));
+    cx.run_until_parked();
+    heard(&shell, cx, "The browser did not open https://");
     assert!(cx.opened_url().is_none());
 }
 

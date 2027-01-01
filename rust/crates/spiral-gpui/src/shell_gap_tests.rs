@@ -8,7 +8,7 @@ use gpui::{
 use spiral_core::factory_line::canvas::Place;
 use spiral_core::settings_tabs::SettingsTab;
 use spiral_gpui::menus::{native, Command, MenuCommand};
-use spiral_gpui::shell::ShellAction;
+use spiral_gpui::shell::{PaletteAction, ShellAction};
 
 use super::shell_tests::{act, click, command, projects, says, window};
 use super::{PaletteMode, Screen, Shell, CHANGELOG_URL};
@@ -590,4 +590,96 @@ fn a_look_that_cannot_be_saved_says_so(cx: &mut TestAppContext) {
         });
     }
     assert!(spiral_gpui::look::current() == was);
+}
+
+/// MI16 to MI18 and MI38 to MI40: the menu's own clipboard lines, sent as
+/// the bar sends them. Background clicking cannot press these.
+#[gpui::test]
+fn the_clipboard_lines_work_from_the_menu(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    cx.dispatch_action(MenuCommand(Command::FocusTerminal));
+    ran(&shell, cx);
+    let menu = |cx: &mut VisualTestContext, line: Command| {
+        cx.dispatch_action(MenuCommand(line));
+        cx.run_until_parked();
+    };
+    menu(cx, Command::PreviousBlock);
+    for (line, copied) in [
+        (Command::CopyBlock, "echo hi\nhi"),
+        (Command::CopyCommand, "echo hi"),
+        (Command::CopyOutput, "hi"),
+    ] {
+        menu(cx, line);
+        assert_eq!(clipboard(cx).as_deref(), Some(copied), "{line:?}");
+    }
+    cx.simulate_input("make");
+    menu(cx, Command::SelectAll);
+    menu(cx, Command::Copy);
+    assert_eq!(clipboard(cx).as_deref(), Some("make"));
+    menu(cx, Command::Cut);
+    let line =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.command_line.clone());
+    assert_eq!(line(cx), "");
+    menu(cx, Command::Paste);
+    assert_eq!(line(cx), "make");
+}
+
+/// MI60, MI98, MI104 and MI105: the window's lines with no key of their own
+/// are in the palette.
+#[gpui::test]
+fn the_window_lines_are_in_the_palette(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    for (words, wanted) in [
+        ("show all apps", Command::ShowAll),
+        ("zoom the window", Command::Zoom),
+        ("enter full screen", Command::FullScreen),
+        ("bring all windows", Command::Front),
+    ] {
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        cx.simulate_input(words);
+        shell.read_with(cx, |shell, cx| {
+            let first = shell.palette_rows(cx).into_iter().next();
+            assert!(
+                matches!(first, Some((_, _, PaletteAction::Menu(line))) if line == wanted),
+                "{words}"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+    }
+    // The test platform runs this one of the four.
+    let full = |cx: &mut VisualTestContext| cx.update(|window, _| window.is_fullscreen());
+    assert!(!full(cx));
+    command(&shell, cx, "enter full screen");
+    assert!(full(cx));
+}
+
+/// MI84 and MI86: a list that cannot be read is said by what the line opens.
+#[gpui::test]
+fn the_view_lines_say_what_they_cannot_read(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    cx.dispatch_action(MenuCommand(Command::ProjectExplorer));
+    shell.update(cx, |shell, cx| {
+        assert!(std::fs::create_dir_all(&shell.home).is_ok());
+        assert!(std::fs::write(shell.home.join("projects.json"), "nonsense").is_ok());
+        shell.toast = None;
+        shell.follow_folders(cx);
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        let said = shell.toast.as_ref().map(|(title, _)| title.as_str());
+        assert!(
+            said.is_some_and(|said| said.contains("projects.json")),
+            "{said:?}"
+        );
+    });
+    cx.dispatch_action(MenuCommand(Command::Find));
+    cx.run_until_parked();
+    shell.update(cx, |shell, _| {
+        shell.healthy = Some(false);
+        shell.unreadable = true;
+        assert_eq!(
+            shell.blank(),
+            super::Blank::Said("The trace store cannot be read")
+        );
+    });
 }
