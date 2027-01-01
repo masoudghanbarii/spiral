@@ -292,7 +292,9 @@ struct Factory {
     /// The file as the last commit has it.
     committed: Option<String>,
     /// How many commits changed the file, and how many proposals wait.
-    tally: [usize; 2],
+    /// Versions of the file, and proposals that wait; `None` if they did
+    /// not read.
+    tally: (usize, Option<usize>),
     /// How its newest run and its triggers stand, and what its steps may
     /// touch.
     shown: Shown,
@@ -1894,7 +1896,7 @@ impl Shell {
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
-                    tally: [0; 2],
+                    tally: (0, Some(0)),
                     shown: Shown::default(),
                     scopes: false,
                     over: None,
@@ -1925,10 +1927,7 @@ impl Shell {
                     let shown = shown(&spiral_home(), &from, &own);
                     let committed = factory_file::committed(&from);
                     let waiting = proposals::listing(&home, &from);
-                    let tally = [
-                        version_count(&from),
-                        waiting.map_or(0, |all| all.open.len()),
-                    ];
+                    let tally = (version_count(&from), waiting.ok().map(|all| all.open.len()));
                     (factory_file::read(&from), committed, shown, tally)
                 })
                 .await;
@@ -9188,7 +9187,7 @@ mod tests {
                     file: Default::default(),
                     page: Default::default(),
                     committed: None,
-                    tally: [0; 2],
+                    tally: (0, Some(0)),
                     shown: Default::default(),
                     scopes: false,
                     over: None,

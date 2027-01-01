@@ -72,7 +72,7 @@ impl Filter {
 }
 
 /// One factory version's runs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct VersionRow {
     pub version: String,
     /// The day of its first run in the store.
@@ -594,7 +594,10 @@ impl Filtering {
                 }
             }
             FilterAct::Apply => {
-                if let Some(calendar) = self.calendar.take() {
+                let picked = self.calendar.take();
+                // A custom range with no day picked leaves the filter alone.
+                let picked = picked.filter(|open| !open.custom || open.from.is_some());
+                if let Some(calendar) = picked {
                     self.filter.range = calendar
                         .from
                         .map(|from| (from, calendar.to.unwrap_or(from)));

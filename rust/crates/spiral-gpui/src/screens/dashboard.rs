@@ -428,19 +428,28 @@ fn quality_lines(rows: &[VersionRow]) -> gpui::Div {
             div()
                 .flex_1()
                 .min_w(px(0.0))
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .flex()
                 .justify_center()
                 .child(version_words(&row.version))
         })))
 }
 
-/// A dot for each version that records both a cost and a verified rate: cost
-/// to the right, rate upward.
+/// Each version's cost per costed run and verified rate, where it records
+/// both. The total would only say which version ran more.
+fn per_run(rows: &[VersionRow]) -> Vec<(&VersionRow, f64, f64)> {
+    rows.iter()
+        .filter_map(|row| {
+            let cost = row.cost? / row.costed_runs.max(1) as f64;
+            Some((row, cost, row.metrics.verifier_pass_rate?))
+        })
+        .collect()
+}
+
+/// A dot for each version: cost per run to the right, rate upward.
 fn cost_dots(rows: &[VersionRow]) -> Option<gpui::Div> {
-    let dots: Vec<(&VersionRow, f64, f64)> = rows
-        .iter()
-        .filter_map(|row| Some((row, row.cost?, row.metrics.verifier_pass_rate?)))
-        .collect();
+    let dots = per_run(rows);
     let most = dots.iter().map(|(_, cost, _)| *cost).fold(0.0, f64::max);
     (!dots.is_empty()).then(|| {
         let plot = div()
@@ -477,7 +486,7 @@ fn cost_dots(rows: &[VersionRow]) -> Option<gpui::Div> {
             .text_color(rgb(TEXT_MUTED))
             .child("↑ verified")
             .child(plot)
-            .child(div().flex().justify_end().child("cost →"))
+            .child(div().flex().justify_end().child("cost per run →"))
     })
 }
 
@@ -755,7 +764,8 @@ fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
 fn preset_of(open: &Calendar, today: i64) -> Option<Option<i64>> {
     match (open.from, open.to) {
         _ if open.custom => None,
-        (None, None) if open.cursor == today => Some(None),
+        // No day picked is what Apply reads as all time, wherever the keys are.
+        (None, None) => Some(None),
         (Some(from), Some(to)) if to == today => {
             let days = today - from + 1;
             [1, 7, 30].contains(&days).then_some(Some(days))
@@ -1164,5 +1174,26 @@ impl gpui::Render for Preview {
                 .child(project_tabs(Tab::Dashboard, &on))
                 .child(dashboard(&view, &gpui::ScrollHandle::new(), &on)),
         )
+    }
+}
+
+#[cfg(test)]
+mod chart_tests {
+    use super::{per_run, VersionRow};
+
+    #[test]
+    fn a_dot_is_cost_per_run_not_the_total() {
+        let row = |cost, costed_runs| {
+            let mut row = VersionRow {
+                cost: Some(cost),
+                costed_runs,
+                ..VersionRow::default()
+            };
+            row.metrics.verifier_pass_rate = Some(0.5);
+            row
+        };
+        let rows = [row(12.0, 6), row(6.0, 1)];
+        let costs: Vec<f64> = per_run(&rows).iter().map(|dot| dot.1).collect();
+        assert_eq!(costs, [2.0, 6.0]);
     }
 }

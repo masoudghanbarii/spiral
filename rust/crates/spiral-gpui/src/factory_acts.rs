@@ -808,6 +808,7 @@ steps:
         window.simulate_keystrokes("escape");
         window.executor().advance_clock(super::super::FACTORY_EVERY);
         window.run_until_parked();
+        assert!(window.debug_bounds("factory-proposals").is_some());
         click(window, "factory-proposals", 1);
         window.run_until_parked();
         window.simulate_keystrokes("f");

@@ -44,10 +44,15 @@ fn window<'a>(
 }
 
 fn record(home: &PathBuf, ts: &str, kind: &str, factory: &str, attrs: Value) {
+    record_on(1, home, ts, kind, factory, attrs);
+}
+
+/// `record` on another item, so it counts as another run.
+fn record_on(issue: u64, home: &PathBuf, ts: &str, kind: &str, factory: &str, attrs: Value) {
     let item = ItemRef {
         owner: "o".into(),
         repo: "r".into(),
-        issue: 1,
+        issue,
     };
     let span = Span::new(
         span_id("t", &format!("{kind}:{ts}")),
@@ -245,6 +250,27 @@ fn the_filters_scope_the_figures_by_mouse_and_keys(cx: &mut TestAppContext) {
         Screen::Dashboard,
         "only the calendar closes"
     );
+}
+
+/// The charts of K17 and K18 draw from two versions' runs.
+#[gpui::test]
+fn two_versions_draw_the_lines_and_the_dots(cx: &mut TestAppContext) {
+    let (home, shell, cx) = window("charts", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(2400.0)));
+    act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
+    let attrs = json!({"outcome": "verified", "usage_cost": 2.0});
+    for (issue, ts, version) in [
+        (1, "2026-12-01T00:00:00Z", "aaa"),
+        (2, "2026-12-02T00:00:00Z", "bbb"),
+    ] {
+        record_on(issue, &home, ts, "run_started", version, attrs.clone());
+        record_on(issue, &home, ts, "run_finished", version, attrs.clone());
+    }
+    // The folder names no repository, so every repository is asked for.
+    act(&shell, cx, ShellAction::Dashboard(FilterAct::Repo(None)));
+    cx.simulate_keystrokes("f");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quality-lines").is_some());
 }
 
 #[gpui::test]

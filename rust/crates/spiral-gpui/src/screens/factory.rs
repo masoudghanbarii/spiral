@@ -288,7 +288,7 @@ pub struct View {
     /// The criteria a run has proven.
     pub proven: BTreeSet<String>,
     /// Commits of the file, and proposals that wait.
-    pub tally: [usize; 2],
+    pub tally: (usize, Option<usize>),
     /// The templates to choose from, while the project has no line.
     pub start: Option<Start>,
     /// The YAML panel's width; the frame's without one.
@@ -652,7 +652,7 @@ fn modes(view: &View, on: &OnAction) -> impl IntoElement {
 /// The frame's "Blueprint v12" and "2 proposals": both lead to the overview,
 /// where the versions and the waiting proposals are. Neither shows at none.
 fn tally(view: &View, on: &OnAction) -> impl IntoElement {
-    let [versions, waiting] = view.tally;
+    let (versions, waiting) = view.tally;
     let chip = |id: &'static str, words: String, tip: &'static str, waits: bool| {
         let part = div()
             .debug_selector(move || id.into())
@@ -673,7 +673,8 @@ fn tally(view: &View, on: &OnAction) -> impl IntoElement {
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
             .child(acts(id, on, act(Act::Overview), Feel::Fitted(9.5), part))
     };
-    let proposals = match waiting {
+    let proposals = match waiting.unwrap_or_default() {
+        _ if waiting.is_none() => "Proposals did not read".to_string(),
         1 => "1 proposal".to_string(),
         count => format!("{count} proposals"),
     };
@@ -689,7 +690,7 @@ fn tally(view: &View, on: &OnAction) -> impl IntoElement {
                 false,
             )
         }))
-        .children((waiting > 0).then(|| {
+        .children((waiting != Some(0)).then(|| {
             chip(
                 "factory-proposals",
                 proposals,
@@ -2046,7 +2047,7 @@ done:
                 (false, "Not looked yet".into()),
             ],
             proven: ["tests-green".to_string()].into(),
-            tally: Default::default(),
+            tally: (0, Some(0)),
             ..View::default()
         };
         let (flow, file) = (ScrollHandle::new(), ScrollHandle::new());
@@ -2076,7 +2077,7 @@ impl Render for Preview {
             text: FRAME_FILE.into(),
             live: BTreeMap::from([("build".into(), "building".into())]),
             proven: line.criteria().into_iter().map(str::to_string).collect(),
-            tally: [12, 2],
+            tally: (12, Some(2)),
             ..View::default()
         };
         let (flow, file) = (ScrollHandle::new(), ScrollHandle::new());

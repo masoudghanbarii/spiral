@@ -35,7 +35,7 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// #36). The field order here is the serialisation order - one JSON
 /// object per metrics value, on the CLI and on `/api/metrics` alike.
 /// A rate with a zero denominator is `null`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct FleetMetrics {
     /// Number of finished runs in the window.
     pub runs: usize,
