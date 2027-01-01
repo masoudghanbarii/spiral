@@ -56,6 +56,11 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// How many commits have changed the line's file; 0 with no history.
+pub fn version_count(dir: &Path) -> usize {
+    versions(dir).map_or(0, |all| all.len())
+}
+
 fn versions(dir: &Path) -> Result<Vec<Version>, String> {
     // A commit that removed the file is no version of it.
     let log = git(

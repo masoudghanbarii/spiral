@@ -497,6 +497,8 @@ pub struct Calendar {
     pub cursor: i64,
     pub from: Option<i64>,
     pub to: Option<i64>,
+    /// The person chose to pick the ends themselves.
+    pub custom: bool,
 }
 
 /// What a control of the filter row or the calendar does.
@@ -518,6 +520,8 @@ pub enum FilterAct {
     Cancel,
     /// The last so many days up to today; `None` is all time.
     Preset(Option<i64>),
+    /// Forget the picked ends, so the next two picks make a range.
+    Custom,
 }
 
 /// The filter and the open calendar. Kept in memory only.
@@ -574,6 +578,7 @@ impl Filtering {
                         cursor: self.filter.range.map_or(today, |range| range.1),
                         from: self.filter.range.map(|range| range.0),
                         to: self.filter.range.map(|range| range.1),
+                        custom: false,
                     }),
                 };
             }
@@ -582,6 +587,12 @@ impl Filtering {
                 self.calendar = None;
             }
             FilterAct::Cancel => self.calendar = None,
+            FilterAct::Custom => {
+                if let Some(calendar) = &mut self.calendar {
+                    (calendar.from, calendar.to) = (None, None);
+                    calendar.custom = true;
+                }
+            }
             FilterAct::Apply => {
                 if let Some(calendar) = self.calendar.take() {
                     self.filter.range = calendar

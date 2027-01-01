@@ -305,6 +305,10 @@ fn quality(report: &Report) -> gpui::Div {
     if report.rows.is_empty() {
         return panel.child(note("No finished or running run is recorded in the range."));
     }
+    let panel = match report.rows.len() {
+        0 | 1 => panel,
+        _ => panel.child(quality_lines(&report.rows)),
+    };
     panel
         .children(report.rows.iter().map(|row| {
             let metrics = &row.metrics;
@@ -340,6 +344,141 @@ fn quality(report: &Report) -> gpui::Div {
                 ))
             },
         )
+}
+
+/// The height of the line and scatter charts.
+const CHART_HEIGHT: f32 = 120.0;
+
+/// A rate of each version, as one line of the quality chart.
+type Rate = fn(&VersionRow) -> Option<f64>;
+
+/// The lines of the quality chart: what each is, its colour and its figure.
+const RATES: [(&str, u32, Rate); 3] = [
+    ("Verified", SUCCESS, |row| row.metrics.verifier_pass_rate),
+    ("First-pass CI", TEXT, |row| row.metrics.first_pass_ci_rate),
+    ("Failed", TEXT_MUTED, |row| row.metrics.fail_rate),
+];
+
+/// The three rates over the versions, 0 at the foot and 100% at the top. A
+/// version that records no rate breaks its line.
+fn quality_lines(rows: &[VersionRow]) -> gpui::Div {
+    let series: Vec<(u32, Vec<Option<f64>>)> = RATES
+        .iter()
+        .map(|(_, color, rate)| (*color, rows.iter().map(rate).collect()))
+        .collect();
+    let count = rows.len();
+    let plot = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let column = bounds.size.width / count as f32;
+            for (color, rates) in &series {
+                let at = |version: usize, rate: f64| {
+                    bounds.origin
+                        + gpui::point(
+                            column * (version as f32 + 0.5),
+                            px((1.0 - rate as f32) * (CHART_HEIGHT - 8.0) + 4.0),
+                        )
+                };
+                let mut last = None;
+                for (version, rate) in rates.iter().enumerate() {
+                    let Some(rate) = rate else {
+                        last = None;
+                        continue;
+                    };
+                    let here = at(version, *rate);
+                    let mut path = gpui::PathBuilder::stroke(px(2.0));
+                    // A lone point still shows, as a short dash.
+                    path.move_to(last.unwrap_or(here - gpui::point(px(3.0), px(0.0))));
+                    path.line_to(here);
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, rgb(*color));
+                    }
+                    last = Some(here);
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(px(CHART_HEIGHT));
+    div()
+        .debug_selector(|| "quality-lines".into())
+        .flex()
+        .flex_col()
+        .gap(px(SPACE_S1))
+        .text_size(px(CAPTION_SIZE))
+        .text_color(rgb(TEXT_MUTED))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(SPACE_S3))
+                .children(RATES.iter().map(|(name, color, _)| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(SPACE_S1))
+                        .child(div().w(px(12.0)).h(px(2.0)).bg(rgb(*color)))
+                        .child(*name)
+                })),
+        )
+        .child(plot)
+        .child(div().flex().flex_row().children(rows.iter().map(|row| {
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .justify_center()
+                .child(version_words(&row.version))
+        })))
+}
+
+/// A dot for each version that records both a cost and a verified rate: cost
+/// to the right, rate upward.
+fn cost_dots(rows: &[VersionRow]) -> Option<gpui::Div> {
+    let dots: Vec<(&VersionRow, f64, f64)> = rows
+        .iter()
+        .filter_map(|row| Some((row, row.cost?, row.metrics.verifier_pass_rate?)))
+        .collect();
+    let most = dots.iter().map(|(_, cost, _)| *cost).fold(0.0, f64::max);
+    (!dots.is_empty()).then(|| {
+        let plot = div()
+            .relative()
+            .w_full()
+            .h(px(CHART_HEIGHT))
+            .border_l_1()
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .children(dots.into_iter().map(|(row, cost, rate)| {
+                div()
+                    .absolute()
+                    // Room on the right for the dearest dot and its name.
+                    .left(relative((cost / most.max(f64::EPSILON) * 0.8) as f32))
+                    .bottom(px(rate as f32 * (CHART_HEIGHT - 16.0)))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(SPACE_S1))
+                    .child(
+                        div()
+                            .size(px(8.0))
+                            .rounded(px(RADIUS_SM))
+                            .bg(rgb(TEXT_SOFT)),
+                    )
+                    .child(version_words(&row.version))
+            }));
+        div()
+            .debug_selector(|| "cost-dots".into())
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_S1))
+            .text_size(px(CAPTION_SIZE))
+            .text_color(rgb(TEXT_MUTED))
+            .child("↑ verified")
+            .child(plot)
+            .child(div().flex().justify_end().child("cost →"))
+    })
 }
 
 /// The tallest column of the merges-per-day chart.
@@ -501,7 +640,7 @@ fn cost(report: &Report) -> gpui::Div {
             "No run in the range records a usage cost, so cost cannot be set against quality.",
         ));
     }
-    panel.children(rows)
+    panel.children(cost_dots(&report.rows)).children(rows)
 }
 
 fn bottlenecks(report: &Report) -> gpui::Div {
@@ -612,6 +751,19 @@ fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
     )))
 }
 
+/// The preset the picked days are, if they are one.
+fn preset_of(open: &Calendar, today: i64) -> Option<Option<i64>> {
+    match (open.from, open.to) {
+        _ if open.custom => None,
+        (None, None) if open.cursor == today => Some(None),
+        (Some(from), Some(to)) if to == today => {
+            let days = today - from + 1;
+            [1, 7, 30].contains(&days).then_some(Some(days))
+        }
+        _ => None,
+    }
+}
+
 /// The open date filter: presets, a month with the days a version first ran
 /// marked, and Apply.
 fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl IntoElement {
@@ -709,11 +861,22 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
                 .flex_row()
                 .flex_wrap()
                 .gap(px(SPACE_S2))
-                .children(
-                    presets.into_iter().map(|(id, label, tip, days)| {
-                        button(id, label, tip, FilterAct::Preset(days))
-                    }),
-                ),
+                .children(presets.into_iter().map(|(id, label, tip, days)| {
+                    control(
+                        format!("calendar-{id}"),
+                        tip,
+                        act(FilterAct::Preset(days)),
+                        on,
+                        chip(label.into(), preset_of(open, today) == Some(days)),
+                    )
+                }))
+                .child(control(
+                    "calendar-custom".into(),
+                    "Pick the first and last day yourself (C)",
+                    act(FilterAct::Custom),
+                    on,
+                    chip("Custom range".into(), preset_of(open, today).is_none()),
+                )),
         )
         .child(
             div()
@@ -945,7 +1108,27 @@ impl gpui::Render for Preview {
             .enumerate()
             .map(|(at, count)| (today - 4 + at as i64, count))
             .collect();
+        let row = |version: &str, verified: f64, ci: f64, cost: f64| VersionRow {
+            version: version.into(),
+            first_day: Some(today - 4),
+            metrics: spiral_core::metrics::FleetMetrics {
+                runs: 5,
+                verifier_pass_rate: Some(verified),
+                first_pass_ci_rate: Some(ci),
+                fail_rate: Some(1.0 - verified),
+                ..spiral_core::metrics::fleet_metrics(&[])
+            },
+            cost: Some(cost),
+            costed_runs: 5,
+        };
         let report = Report {
+            rows: vec![
+                row("v9", 0.62, 0.55, 9.1),
+                row("v10", 0.74, 0.66, 8.2),
+                row("v11", 0.72, 0.64, 7.4),
+                row("v12", 0.86, 0.8, 6.0),
+                row("v13", 0.94, 0.86, 4.8),
+            ],
             repos: vec!["ship".into(), "docs".into()],
             runs: 20,
             merged: Some(1_236),
@@ -961,6 +1144,7 @@ impl gpui::Render for Preview {
             cursor: today,
             from: Some(today - 4),
             to: Some(today),
+            custom: false,
         });
         let view = View {
             project: "spiral".into(),
