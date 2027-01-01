@@ -3641,6 +3641,13 @@ impl Shell {
                 .map(|(label, keys, action)| (label.into(), keys.into(), action)),
         );
         rows.extend(palette_items(&self.state, &self.palette_query));
+        // The query is in the words, so the row is not filtered away.
+        let query = self.palette_query.trim();
+        if self.unreadable && !query.is_empty() {
+            let said =
+                format!("Items for “{query}” may be missing: the trace store cannot be read");
+            rows.push((said.into(), "".into(), PaletteAction::Overview));
+        }
         matching_commands(&self.palette_query, &rows)
             .into_iter()
             .cloned()
@@ -9023,6 +9030,17 @@ mod tests {
         cx.simulate_keystrokes("down enter");
         assert_eq!(target(&shell, cx), Some(1));
         shell.read_with(cx, |shell, _| assert!(!shell.palette_open));
+        // A store that cannot be read is said among the rows.
+        shell.update(cx, |shell, _| shell.unreadable = true);
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        cx.simulate_input("merged");
+        let said = shell.read_with(cx, |shell, cx| {
+            let rows = shell.palette_keyed(cx).len();
+            let labels = shell.palette_rows(cx);
+            let cannot = "the trace store cannot be read";
+            (rows, labels.iter().any(|row| row.0.ends_with(cannot)))
+        });
+        assert!(said.0 > 0 && said.1, "{said:?}");
     }
 
     /// Rows can leave under an open palette; ↑ and ⏎ then act from the
