@@ -271,6 +271,7 @@ fn two_versions_draw_the_lines_and_the_dots(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("f");
     cx.run_until_parked();
     assert!(cx.debug_bounds("quality-lines").is_some());
+    assert!(cx.debug_bounds("cost-dots").is_some());
 }
 
 #[gpui::test]
