@@ -269,7 +269,7 @@ fn a_remote_address_names_its_repository() {
     }
 }
 
-/// Matrix W82 to W86: each panel says what it is under the pointer, and the
+/// Matrix W78 and W82 to W86: each panel says what it is under the pointer, and the
 /// keys scroll, read again and leave.
 #[gpui::test]
 fn each_panel_is_said_and_the_page_answers_the_keys(cx: &mut TestAppContext) {
@@ -277,6 +277,10 @@ fn each_panel_is_said_and_the_page_answers_the_keys(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(1440.0), gpui::px(1800.0)));
     act(&shell, cx, ShellAction::ProjectTab(Tab::Dashboard));
     for (panel, tip) in [
+        (
+            "panel-quality",
+            "Each factory version's runs: verdicts passed, CI green first time, runs failed",
+        ),
         ("panel-attention", "Human minutes per merged pull request"),
         (
             "panel-learning",

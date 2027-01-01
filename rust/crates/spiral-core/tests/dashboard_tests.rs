@@ -138,6 +138,22 @@ fn the_figures_come_from_the_spans() {
 }
 
 #[test]
+fn a_persons_action_is_counted_by_kind() {
+    let mut history = history();
+    let one = item("r", 1);
+    history.items.entry(one.clone()).or_default().push(span(
+        "2026-12-01T00:20:00Z",
+        Some(&one),
+        "force_started",
+        "aaa",
+        json!({}),
+    ));
+    let read = report(&history, &Default::default());
+    assert_eq!(read.interventions, Some(vec![("force starts", 1)]));
+    assert_eq!(read.interventions_total(), 1);
+}
+
+#[test]
 fn every_filter_narrows_every_panel() {
     let day = day_at(2026, 12, 8);
     let cases = [
