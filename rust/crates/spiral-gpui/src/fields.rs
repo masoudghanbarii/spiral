@@ -568,19 +568,19 @@ mod tests {
     #[test]
     fn a_click_stands_the_caret_where_it_landed() {
         let (_, mut edit) = edited("say hi", 6, 6);
-        assert!(edit.place(&"say hi", 4));
+        assert!(edit.place("say hi", 4));
         assert_eq!((edit.caret, edit.anchor), (4, 4));
         // A click takes whatever stood selected back.
         let (_, mut edit) = edited("say hi", 6, 0);
-        assert!(edit.place(&"say hi", 2));
+        assert!(edit.place("say hi", 2));
         assert_eq!((edit.caret, edit.anchor), (2, 2));
         // A click past the words lands at the end.
         let (_, mut edit) = edited("say hi", 0, 0);
-        assert!(edit.place(&"say hi", 9));
+        assert!(edit.place("say hi", 9));
         assert_eq!((edit.caret, edit.anchor), (6, 6));
         // A click where the caret already stands changes nothing.
         let (_, mut edit) = edited("say hi", 4, 4);
-        assert!(!edit.place(&"say hi", 4));
+        assert!(!edit.place("say hi", 4));
     }
 
     #[test]

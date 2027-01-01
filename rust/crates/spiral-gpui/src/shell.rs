@@ -408,8 +408,7 @@ impl SearchText {
         caret_in_empty: bool,
     ) -> (gpui::AnyElement, Measure) {
         if !self.active && !self.marks.is_empty() {
-            let line = gpui::StyledText::new(self.text.clone())
-                .with_highlights(self.painted(None));
+            let line = gpui::StyledText::new(self.text.clone()).with_highlights(self.painted(None));
             let measure = Measure {
                 layout: line.layout().clone(),
                 words: self.text.clone().into(),
@@ -426,8 +425,7 @@ impl SearchText {
                 color: Some(rgb(if empty { TEXT_MUTED } else { TEXT }).into()),
                 ..Default::default()
             };
-            let line =
-                gpui::StyledText::new(words).with_highlights([(0..words.len(), ink)]);
+            let line = gpui::StyledText::new(words).with_highlights([(0..words.len(), ink)]);
             let measure = Measure {
                 layout: line.layout().clone(),
                 words: words.into(),
@@ -444,8 +442,12 @@ impl SearchText {
                 )),
                 ..Default::default()
             };
-            let line = gpui::StyledText::new(self.text.clone())
-                .with_highlights([selection_span(&self.text, self.caret, self.anchor, wash)]);
+            let line = gpui::StyledText::new(self.text.clone()).with_highlights([selection_span(
+                &self.text,
+                self.caret,
+                self.anchor,
+                wash,
+            )]);
             let measure = Measure {
                 layout: line.layout().clone(),
                 words: self.text.clone().into(),
@@ -476,8 +478,7 @@ impl SearchText {
             };
             inks.push((words, muted));
         }
-        let line =
-            gpui::StyledText::new(format!("{before}{CARET}{after}")).with_highlights(inks);
+        let line = gpui::StyledText::new(format!("{before}{CARET}{after}")).with_highlights(inks);
         let measure = Measure {
             layout: line.layout().clone(),
             words: self.text.clone().into(),

@@ -56,22 +56,20 @@ pub fn find_bar(view: &View, on: &OnAction) -> impl IntoElement {
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE1))
         .text_size(px(LABEL_SIZE))
-        .child(
-            div().flex_1().min_w(px(0.0)).child({
-                let (words, measure) = view.words.measured(hint, true);
-                acts_clicked(
-                    "find-words",
-                    on,
-                    measure,
-                    clicked_on(Field::Find),
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_color(rgb(TEXT))
-                        .truncate()
-                        .child(words),
-                )
-            }),
-        )
+        .child(div().flex_1().min_w(px(0.0)).child({
+            let (words, measure) = view.words.measured(hint, true);
+            acts_clicked(
+                "find-words",
+                on,
+                measure,
+                clicked_on(Field::Find),
+                div()
+                    .font_family(FONT_MONO)
+                    .text_color(rgb(TEXT))
+                    .truncate()
+                    .child(words),
+            )
+        }))
         .child(
             div()
                 .flex_shrink_0()
