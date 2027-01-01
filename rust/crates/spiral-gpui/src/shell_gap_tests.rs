@@ -18,14 +18,17 @@ fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
 }
 
 /// Rest the pointer on a drawn part and read what comes up.
-fn tip(cx: &mut VisualTestContext, part: &'static str, words: &'static str) {
+pub(super) fn tip(cx: &mut VisualTestContext, part: &'static str, words: &'static str) {
     let at = cx.debug_bounds(part);
     assert!(at.is_some(), "{part} is not drawn");
     let at = at.map(|bounds| bounds.center()).unwrap_or_default();
-    cx.simulate_mouse_move(at, None, Modifiers::default());
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
+    // Off and back: a tooltip that is up does not give way.
+    for to in [gpui::point(gpui::px(1.0), gpui::px(1.0)), at] {
+        cx.simulate_mouse_move(to, None, Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+    }
     let shown: &'static str = format!("tip: {words}").leak();
     assert!(cx.debug_bounds(shown).is_some(), "{shown}");
 }

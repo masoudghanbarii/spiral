@@ -119,8 +119,14 @@ pub fn read_facts() -> Option<DeskFacts> {
 /// Read on in the item's newest run log: what it gained after `next` in
 /// `file` (issue #3783). `None` when the item has no log; a chunk without
 /// lines when nothing is new.
-pub fn read_log(item: &ItemRef, file: &str, next: u64) -> Option<LogChunk> {
-    let dir = daemon_dir()?;
+pub fn read_log(
+    item: &ItemRef,
+    file: &str,
+    next: u64,
+) -> Result<Option<LogChunk>, crate::log::Unreadable> {
+    let Some(dir) = daemon_dir() else {
+        return Ok(None);
+    };
     crate::log::read(&dir, item, file, next)
 }
 

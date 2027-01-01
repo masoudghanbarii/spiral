@@ -135,6 +135,32 @@ fn each_work_item_control_has_a_key_and_a_tooltip(cx: &mut TestAppContext) {
         press(cx, "escape");
         assert_eq!(pane(&shell, cx), None);
     }
+    // A run log that will not read is not one that is not there (W39).
+    press(cx, "c");
+    shell.update(cx, |shell, _| {
+        shell.follow.read = true;
+        shell.follow.failed = true;
+        shell.refresh_pane();
+        let view = shell.pane_view.as_ref();
+        assert_eq!(
+            view.map(|view| view.blank.words()),
+            Some("The run log could not be read")
+        );
+    });
+    press(cx, "escape");
+    // A browser that will not open says so, with the address (W41).
+    shell.update(cx, |shell, _| {
+        shell.browser = Some(|_| Err("no browser".into()));
+    });
+    press(cx, "o");
+    shell.update(cx, |shell, _| {
+        let said = shell.toast.take().map(|(title, _)| title);
+        assert_eq!(
+            said.as_deref(),
+            Some("The browser did not open https://github.com/no-such-owner/r/issues/3")
+        );
+        shell.browser = None;
+    });
     press(cx, "o");
     let opened = cx.opened_url();
     assert_eq!(
@@ -279,5 +305,45 @@ fn the_stream_and_the_diff_controls_are_said_and_keyed(cx: &mut TestAppContext) 
     assert!(shell.read_with(cx, |shell, _| shell.review.following));
     press(cx, "l");
     assert!(shell.read_with(cx, |shell, _| !shell.review.following));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// W36, W37 and W65: a filter that leaves nothing and a store that cannot be
+/// read are each said, and ← → open and fold a row's runs.
+#[gpui::test]
+fn the_filtered_and_unreadable_lists_say_so(cx: &mut TestAppContext) {
+    let (home, shell, cx) = window("filtered", cx);
+    shell.update(cx, |shell, cx| {
+        shell.state.items[1].indeterminate = true;
+        shell.state.selected = Some(item(2));
+        shell.refresh(cx);
+    });
+    cx.run_until_parked();
+    let expanded = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            let row = shell.rows.iter().find(|row| row.item == item(2));
+            row.is_some_and(|row| row.expanded)
+        })
+    };
+    press(cx, "right");
+    assert!(expanded(cx));
+    press(cx, "left");
+    assert!(!expanded(cx));
+    press(cx, "t");
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.rows.is_empty());
+        assert_eq!(shell.blank().words(), "No work items match");
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.state.items.clear();
+        shell.unreadable = true;
+        shell.healthy = Some(true);
+        shell.act(ShellAction::OpenFleet, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("fleet-agent-0").is_none());
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.blank().words(), "The trace store cannot be read");
+    });
     let _ = std::fs::remove_dir_all(home);
 }

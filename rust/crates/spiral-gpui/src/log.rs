@@ -15,15 +15,30 @@ const TAIL: u64 = 1024 * 1024;
 /// The first line names the run and its repository.
 const HEAD: u64 = 4096;
 
-/// What the item's newest log gained since `next` in `file`. `None` when
-/// the item has no log; a chunk without lines when nothing is new.
-pub fn read(dir: &Path, item: &ItemRef, file: &str, next: u64) -> Option<LogChunk> {
-    let path = find(dir, item)?;
+/// The item has a log, or may have one, and it cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreadable;
+
+/// What the item's newest log gained since `next` in `file`. `Ok(None)`
+/// when the item has no log; a chunk without lines when nothing is new.
+pub fn read(
+    dir: &Path,
+    item: &ItemRef,
+    file: &str,
+    next: u64,
+) -> Result<Option<LogChunk>, Unreadable> {
+    match find(dir, item)? {
+        Some(path) => chunk(&path, file, next).map(Some).ok_or(Unreadable),
+        None => Ok(None),
+    }
+}
+
+fn chunk(path: &Path, file: &str, next: u64) -> Option<LogChunk> {
     let name = path.to_string_lossy().into_owned();
-    let length = std::fs::metadata(&path).ok()?.len();
+    let length = std::fs::metadata(path).ok()?.len();
     // A new run's log, or one that was cut short, starts over.
     if name == file && next > 0 && next <= length {
-        let (lines, used) = whole_lines(&path, next, TAIL)?;
+        let (lines, used) = whole_lines(path, next, TAIL)?;
         return Some(LogChunk {
             file: name,
             from: next,
@@ -33,7 +48,7 @@ pub fn read(dir: &Path, item: &ItemRef, file: &str, next: u64) -> Option<LogChun
         });
     }
     if length <= TAIL {
-        let (lines, used) = whole_lines(&path, 0, TAIL)?;
+        let (lines, used) = whole_lines(path, 0, TAIL)?;
         return Some(LogChunk {
             file: name,
             from: 0,
@@ -43,8 +58,8 @@ pub fn read(dir: &Path, item: &ItemRef, file: &str, next: u64) -> Option<LogChun
         });
     }
     let start = length - TAIL;
-    let mut lines = plain_lines(&path, start)?;
-    let (tail, used) = whole_lines(&path, start, TAIL)?;
+    let mut lines = plain_lines(path, start)?;
+    let (tail, used) = whole_lines(path, start, TAIL)?;
     // The first one began before `start`.
     lines.extend(tail.into_iter().skip(1));
     Some(LogChunk {
@@ -94,7 +109,7 @@ fn whole_lines(path: &Path, start: u64, limit: u64) -> Option<(Vec<String>, u64)
 }
 
 /// The log of the run in flight, or the newest finished one.
-fn find(dir: &Path, item: &ItemRef) -> Option<PathBuf> {
+fn find(dir: &Path, item: &ItemRef) -> Result<Option<PathBuf>, Unreadable> {
     let repo = format!("{}/{}", item.owner, item.repo);
     let running = read_registry(dir).and_then(|registry| {
         registry
@@ -108,12 +123,16 @@ fn find(dir: &Path, item: &ItemRef) -> Option<PathBuf> {
             .find(|log| log.is_file())
     });
     if running.is_some() {
-        return running;
+        return Ok(running);
     }
     // Names start with the run's start time, so the last one is newest.
     let suffix = format!("-{}-i{}.log", item.repo, item.issue);
-    let mut logs: Vec<PathBuf> = std::fs::read_dir(dir.join("logs/runs"))
-        .ok()?
+    let runs = match std::fs::read_dir(dir.join("logs/runs")) {
+        Ok(runs) => runs,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Unreadable),
+    };
+    let mut logs: Vec<PathBuf> = runs
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.to_string_lossy().ends_with(&suffix))
@@ -121,10 +140,15 @@ fn find(dir: &Path, item: &ItemRef) -> Option<PathBuf> {
     logs.sort();
     // The name has no owner; the first line does.
     let named = format!(" repo {repo} ");
-    logs.into_iter().rev().find(|log| {
-        whole_lines(log, 0, HEAD)
-            .is_some_and(|(lines, _)| lines.first().is_some_and(|line| line.contains(&named)))
-    })
+    for log in logs.into_iter().rev() {
+        // One that will not open may be this item's newest: say so, rather
+        // than show an older run or none.
+        let (lines, _) = whole_lines(&log, 0, HEAD).ok_or(Unreadable)?;
+        if lines.first().is_some_and(|line| line.contains(&named)) {
+            return Ok(Some(log));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -145,14 +169,14 @@ mod tests {
     fn a_growing_log_is_read_once_line_by_line() -> Tested {
         let dir = scratch("grow")?;
         let item = ItemRef::parse("o/r#3")?;
-        assert!(read(&dir, &item, "", 0).is_none());
+        assert_eq!(read(&dir, &item, "", 0), Ok(None));
         let runs = dir.join("logs/runs");
         // Another owner's repository of the same name, and newer.
         std::fs::write(runs.join("3-run9-r-i3.log"), "# run 9 repo x/r issue #3\n")?;
         std::fs::write(runs.join("1-run1-r-i3.log"), "# run 1 repo o/r issue #3\n")?;
         let log = runs.join("2-run2-r-i3.log");
         std::fs::write(&log, "# run 2 repo o/r issue #3\nhal")?;
-        let first = read(&dir, &item, "", 0).ok_or("no log")?;
+        let first = read(&dir, &item, "", 0).ok().flatten().ok_or("no log")?;
         assert_eq!(first.file, log.to_string_lossy());
         assert_eq!(first.lines, ["# run 2 repo o/r issue #3"]);
 
@@ -160,12 +184,18 @@ mod tests {
             .append(true)
             .open(&log)?
             .write_all(b"f\n")?;
-        let second = read(&dir, &item, &first.file, first.next).ok_or("no log")?;
+        let second = read(&dir, &item, &first.file, first.next)
+            .ok()
+            .flatten()
+            .ok_or("no log")?;
         assert_eq!(
             (second.from, second.lines),
             (first.next, vec!["half".into()])
         );
-        let third = read(&dir, &item, &first.file, second.next).ok_or("no log")?;
+        let third = read(&dir, &item, &first.file, second.next)
+            .ok()
+            .flatten()
+            .ok_or("no log")?;
         assert!(third.lines.is_empty());
         assert_eq!(third.next, second.next);
         std::fs::remove_dir_all(&dir)?;
@@ -182,13 +212,29 @@ mod tests {
             line.repeat(1500)
         );
         std::fs::write(dir.join("logs/runs/2-run2-r-i3.log"), &text)?;
-        let chunk = read(&dir, &item, "", 0).ok_or("no log")?;
+        let chunk = read(&dir, &item, "", 0).ok().flatten().ok_or("no log")?;
         assert!(chunk.cut);
         assert_eq!(chunk.next, text.len() as u64);
         assert_eq!(chunk.lines[0], "# run 2 repo o/r issue #3");
         assert_eq!(chunk.lines[1], "# handoff");
         assert_eq!(chunk.lines[2], line.trim_end());
         assert_eq!(chunk.lines.last().map(String::as_str), Some("last"));
+        std::fs::remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_not_an_absent_one() -> Tested {
+        let dir = scratch("unreadable")?;
+        let item = ItemRef::parse("o/r#3")?;
+        // A folder where the log should be cannot be read as one.
+        std::fs::create_dir(dir.join("logs/runs/1-run1-r-i3.log"))?;
+        assert_eq!(read(&dir, &item, "", 0), Err(Unreadable));
+        std::fs::remove_dir_all(dir.join("logs"))?;
+        assert_eq!(read(&dir, &item, "", 0), Ok(None));
+        std::fs::create_dir(dir.join("logs"))?;
+        std::fs::write(dir.join("logs/runs"), "not a folder")?;
+        assert_eq!(read(&dir, &item, "", 0), Err(Unreadable));
         std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
