@@ -56,6 +56,15 @@ impl Shell {
                 Some(format!("Your own templates cannot be read: {error}")),
             ),
         };
+        match factory_panel::improving(&self.home) {
+            Ok(on) => self.improving = on,
+            Err(error) => {
+                self.toast = Some((
+                    format!("Whether the Improve layer shows did not read: {error}"),
+                    "It is hidden.",
+                ));
+            }
+        }
         match factory_panel::read(&self.home) {
             Ok(width) => self.panel_width = width,
             Err(error) => {
@@ -73,6 +82,7 @@ impl Shell {
             Act::Output(at) => self.run_output(at, cx),
             Act::PanelWidth(width) => self.set_panel_width(width as f32),
             Act::ResetPanel => self.set_panel_width(factory_panel::DRAWN),
+            Act::Improve(on) => self.set_improving(on),
             Act::Overview => self.open_overview(cx),
             Act::CloseOverview => self.close_overview(),
             Act::RefreshOverview => self.open_overview(cx),
@@ -361,6 +371,16 @@ impl Shell {
         }
     }
 
+    fn set_improving(&mut self, on: bool) {
+        self.improving = on;
+        if let Err(error) = factory_panel::keep_improving(&self.home, on) {
+            self.toast = Some((
+                format!("The Improve layer's choice was not kept: {error}"),
+                "It holds until Spiral closes.",
+            ));
+        }
+    }
+
     fn trigger_chip(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let Some(line) = self.factory().filter(|line| !line.draft.is_empty()) else {
             return;
@@ -451,6 +471,11 @@ impl Shell {
             };
             let act = ShellAction::UseTemplate(*own, id.to_string());
             self.act(act, window, cx);
+            return true;
+        }
+        if key == "m" {
+            let on = !self.improving;
+            self.act_on_factory(Act::Improve(on), cx);
             return true;
         }
         if let Some((_, mode)) = MODE_KEYS.iter().find(|(one, _)| *one == key) {

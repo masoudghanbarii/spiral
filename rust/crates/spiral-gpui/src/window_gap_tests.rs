@@ -666,3 +666,68 @@ fn a_palette_row_says_what_it_does(cx: &mut TestAppContext) {
     assert!(words.is_some(), "a row is listed");
     tip(cx, "palette-row-0", words.unwrap_or_default().leak());
 }
+
+/// K9: the Improve layer is shown by press or key, says what is recorded and
+/// is still shown after a restart.
+#[gpui::test]
+fn the_improve_layer_is_shown_kept_and_leads_to_the_overview(cx: &mut TestAppContext) {
+    let (a, _) = projects("improve");
+    let file = a.join("spiral.factory.yaml");
+    let text = spiral_core::factory_line::draft::TEMPLATES[0].1;
+    assert!(std::fs::write(&file, text).is_ok());
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    assert!(cx.debug_bounds("improve-layer").is_none());
+    click(cx, "factory-improve");
+    assert!(cx.debug_bounds("improve-layer").is_some());
+    for id in [
+        "improve-traces",
+        "improve-analysis",
+        "improve-proposal",
+        "improve-gate",
+    ] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    let home = shell.update(cx, |shell, _| shell.home.clone());
+    assert!(spiral_gpui::factory_panel::improving(&home).is_ok_and(|on| on));
+    cx.simulate_keystrokes("m");
+    assert!(cx.debug_bounds("improve-layer").is_none());
+    cx.simulate_keystrokes("m");
+    click(cx, "improve-gate");
+    shell.update(cx, |shell, _| {
+        assert!(shell.factory().is_some_and(|line| line.over.is_some()));
+    });
+    assert!(cx.debug_bounds("overview-factory").is_some());
+    click(cx, "overview-factory");
+    shell.update(cx, |shell, _| {
+        assert!(shell.factory().is_some_and(|line| line.over.is_none()));
+    });
+    clean(&a);
+}
+
+/// W74: a way out says what it does under the pointer.
+#[gpui::test]
+fn a_port_says_how_to_wire_it(cx: &mut TestAppContext) {
+    let (a, _) = projects("port");
+    let file = a.join("spiral.factory.yaml");
+    let text = spiral_core::factory_line::draft::TEMPLATES[0].1;
+    assert!(std::fs::write(&file, text).is_ok());
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    let named = shell.update(cx, |shell, _| {
+        let line = shell.factory()?;
+        let canvas = spiral_core::factory_line::canvas::canvas(line.draft.line());
+        canvas.cards.iter().find_map(|card| {
+            let out = card.ports.first()?.label().to_string();
+            Some((format!("port-{}-{out}", card.place.key()), out))
+        })
+    });
+    assert!(named.is_some());
+    if let Some((id, label)) = named {
+        let id: &'static str = id.leak();
+        let said: &'static str =
+            format!("{label}: drag to a card, or click then click a card").leak();
+        tip(cx, id, said);
+    }
+    clean(&a);
+}

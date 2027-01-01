@@ -80,10 +80,12 @@ use spiral_gpui::sidebar::{self, projects_sidebar};
 use std::time::{Duration, SystemTime};
 
 use spiral_core::span::ItemRef;
+use spiral_exec::line::overview::overview;
 use spiral_exec::line::overview::version_count;
 use spiral_exec::line::proposals;
 use spiral_exec::line::shown::{proof, shown, Shown};
 use spiral_gpui::notify::{self, NotificationPayload, Route};
+use spiral_gpui::screens::factory_improve::{Asked, Facts, Traced};
 use spiral_store::line_templates;
 use spiral_store::trace::spiral_home;
 
@@ -295,6 +297,8 @@ struct Factory {
     /// Versions of the file, and proposals that wait; `None` if they did
     /// not read.
     tally: (usize, Option<usize>),
+    /// What the Improve layer says of the line.
+    facts: Facts,
     /// How its newest run and its triggers stand, and what its steps may
     /// touch.
     shown: Shown,
@@ -461,6 +465,8 @@ struct Shell {
     templates_error: Option<String>,
     /// The canvas's YAML panel, as wide as the person made it.
     panel_width: f32,
+    /// The canvas shows the Improve layer.
+    improving: bool,
     /// Reads the shown line's file again and again.
     _factory_task: Option<Task<()>>,
     /// The projects whose folders were last looked for.
@@ -1564,6 +1570,7 @@ impl Shell {
             templates: Vec::new(),
             templates_error: None,
             panel_width: spiral_gpui::factory_panel::DRAWN,
+            improving: false,
             known: Vec::new(),
             seen: Screen::NewConversation,
             behind: Vec::new(),
@@ -1901,6 +1908,7 @@ impl Shell {
                     page: Default::default(),
                     committed: None,
                     tally: (0, Some(0)),
+                    facts: Default::default(),
                     shown: Shown::default(),
                     scopes: false,
                     over: None,
@@ -1919,9 +1927,9 @@ impl Shell {
                     let disk = line.draft.disk().map(str::to_string);
                     (line.dir.clone(), disk, line.draft.line().clone())
                 })
-                .map(|read| (read, this.home.clone()))
+                .map(|read| (read, this.home.clone(), this.improving))
             });
-            let Ok(Some(((dir, before, own), home))) = dir else {
+            let Ok(Some(((dir, before, own), home, improving))) = dir else {
                 return;
             };
             let from = dir.clone();
@@ -1931,8 +1939,29 @@ impl Shell {
                     let shown = shown(&spiral_home(), &from, &own);
                     let committed = factory_file::committed(&from);
                     let waiting = proposals::listing(&home, &from);
+                    let asked = waiting.as_ref().map_err(Clone::clone).map(|all| Asked {
+                        proposed: all.open.len() + all.past.len(),
+                        open: all.open.len(),
+                        blocked: all
+                            .open
+                            .iter()
+                            .filter(|one| !one.blocked.is_empty())
+                            .count(),
+                    });
+                    // The runs are read only while the layer shows them.
+                    let traced = improving.then(|| {
+                        overview(&home, &from, own.name()).map(|read| Traced {
+                            runs: read.runs,
+                            failed: read.ended - read.done,
+                            unreadable: read.unreadable,
+                        })
+                    });
+                    let facts = Facts {
+                        traced,
+                        asked: Some(asked),
+                    };
                     let tally = (version_count(&from), waiting.ok().map(|all| all.open.len()));
-                    (factory_file::read(&from), committed, shown, tally)
+                    (factory_file::read(&from), committed, shown, tally, facts)
                 })
                 .await;
             let taken = this.update(cx, |this, cx| {
@@ -1940,9 +1969,11 @@ impl Shell {
                 let Some(line) = line else {
                     return;
                 };
-                let (disk, committed, shown, tally) = read;
+                let (disk, committed, shown, tally, facts) = read;
                 let mut news =
                     line.committed != committed || line.shown != shown || line.tally != tally;
+                news |= line.facts != facts;
+                line.facts = facts;
                 line.tally = tally;
                 line.committed = committed;
                 line.shown = shown;
@@ -2283,6 +2314,7 @@ impl Shell {
                 return;
             }
             act @ (Act::Trigger(_)
+            | Act::Improve(_)
             | Act::Output(_)
             | Act::PanelWidth(_)
             | Act::ResetPanel
@@ -2974,6 +3006,7 @@ impl Shell {
             proven: line.shown.proven.clone(),
             unread: line.shown.unread,
             tally: line.tally,
+            improve: self.improving.then(|| line.facts.clone()),
         };
         Some((view, line.flow.clone(), line.file.clone()))
     }
@@ -3687,6 +3720,8 @@ impl Shell {
                 entries.push(("Follow the shared template".into(), Act::FollowTemplate));
                 entries.push(("Give this project its own line".into(), Act::OwnLine));
                 entries.push(("Fold or open the file panel".into(), Act::FoldPanel));
+                let improve = Act::Improve(!self.improving);
+                entries.push(("Show or hide the Improve layer".into(), improve));
             }
             Screen::FactoryFile => {
                 entries.push(("Show what each step may touch".into(), Act::Scopes));
@@ -9193,6 +9228,7 @@ mod tests {
                     page: Default::default(),
                     committed: None,
                     tally: (0, Some(0)),
+                    facts: Default::default(),
                     shown: Default::default(),
                     scopes: false,
                     over: None,

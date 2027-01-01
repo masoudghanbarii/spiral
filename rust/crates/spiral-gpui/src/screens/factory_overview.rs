@@ -193,6 +193,56 @@ fn figures(read: &Overview, now: u64) -> Div {
         .child(stat(last, "LAST RUN"))
 }
 
+/// The card's note of what waits, or of the traces that no analysis has used.
+fn waits(view: &View, runs: usize) -> Option<Div> {
+    let open = match &view.proposals {
+        Some(Ok(all)) => all.open.len(),
+        _ => return None,
+    };
+    let said = match (open, runs) {
+        (0, 0) => return None,
+        (0, runs) => format!("Traces collected from {runs} · no proposal waits"),
+        (1, _) => "1 proposal waits for you".to_string(),
+        (open, _) => format!("{open} proposals wait for you"),
+    };
+    Some(
+        words(if open > 0 { TEXT } else { TEXT_MUTED })
+            .debug_selector(|| "overview-waits".into())
+            .px(px(12.0))
+            .py(px(3.0))
+            .border_1()
+            .border_dashed()
+            .border_color(rgb(BORDER_STRONG))
+            .rounded(px(RADIUS_LG))
+            .child(said),
+    )
+}
+
+/// Project, factory and line: the factory's word leads back to the canvas.
+fn crumbs(view: &View, on: &OnAction) -> impl IntoElement {
+    let slash = || words(TEXT_MUTED).child("/");
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(words(TEXT_SOFT).child(format!("{} project", view.project)))
+        .child(slash())
+        .child(button(
+            "overview-factory",
+            "Factory",
+            "This line's canvas (⏎)",
+            on,
+            ShellAction::Factory(Act::CloseOverview),
+            false,
+        ))
+        .child(slash())
+        .child(words(TEXT).child(match view.line {
+            Some(_) => "1 line",
+            None => "No line",
+        }))
+}
+
 fn card(view: &View, line: &Template, on: &OnAction) -> impl IntoElement {
     let read = view.read.as_ref().and_then(|read| read.as_ref().ok());
     let version = read.filter(|read| read.count > 0);
@@ -235,6 +285,10 @@ fn card(view: &View, line: &Template, on: &OnAction) -> impl IntoElement {
     panel()
         .child(head)
         .child(body)
+        .children(
+            read.and_then(|read| waits(view, read.runs))
+                .map(|note| div().flex().child(note)),
+        )
         .children(
             read.filter(|read| read.unreadable > 0).map(|read| {
                 words(WARNING).child(format!("⚠ {} runs do not read.", read.unreadable))
@@ -356,6 +410,7 @@ pub fn factory_overview(view: &View, scroll: &ScrollHandle, on: &OnAction) -> im
                 .flex_col()
                 .gap(px(16.0))
                 .p(px(24.0))
+                .child(crumbs(view, on))
                 .child(
                     div()
                         .flex()

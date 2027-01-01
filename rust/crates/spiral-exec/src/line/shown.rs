@@ -30,8 +30,8 @@ pub struct Shown {
     pub held: BTreeMap<String, String>,
     /// The criteria that hold.
     pub proven: BTreeSet<String>,
-    /// The newest run is there and its record does not read, so nothing says
-    /// what it proved.
+    /// The newest run is there and its record, or a line of it, does not
+    /// read, so what it does not show as proven is not known.
     pub unread: bool,
     /// How each trigger does, in the file's order.
     pub triggers: Vec<Heard>,
@@ -66,6 +66,7 @@ pub fn shown(home: &Path, dir: &Path, line: &Line) -> Shown {
         out.unread = true;
         return out;
     };
+    out.unread = runs.damaged(&about.id).unwrap_or(true);
     let run = Run::of(&own, &events);
     let holds = run.criteria().into_iter();
     let holds = holds.filter(|(_, standing)| standing.holds());
