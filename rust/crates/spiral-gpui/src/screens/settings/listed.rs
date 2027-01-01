@@ -272,12 +272,15 @@ fn button(
 }
 
 fn said(words: impl Into<SharedString>, color: u32) -> gpui::Div {
+    let words: SharedString = words.into();
+    let read = words.clone();
     div()
+        .debug_selector(move || format!("listed: {read}"))
         .py(px(SPACE_S2))
         .text_size(px(LABEL_SIZE))
         .line_height(px(16.0))
         .text_color(rgb(color))
-        .child(words.into())
+        .child(words)
 }
 
 fn card(

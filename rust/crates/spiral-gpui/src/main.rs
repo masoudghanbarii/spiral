@@ -2774,6 +2774,10 @@ impl Shell {
                     line.draft.press(writing::Key::Type(words));
                 }
             }
+            // The canvas holds cards, not words.
+            Command::Copy | Command::Cut | Command::Paste | Command::SelectAll if !writes => {
+                return self.say_no_field(cx);
+            }
             _ => return,
         }
         if command != Command::SelectAll {
@@ -3086,11 +3090,10 @@ impl Shell {
             | Command::Cut
             | Command::Copy
             | Command::SelectAll => self.edit_command(command, cx),
-            Command::ClearField => {
-                if let Some(field) = self.field {
-                    self.set_field(field, String::new(), cx);
-                }
-            }
+            Command::ClearField => match self.field {
+                Some(field) => self.set_field(field, String::new(), cx),
+                None => self.say_no_field(cx),
+            },
             Command::FocusTerminal => self.show(Screen::Terminal, window, cx),
             Command::Find => self.act(ShellAction::Edit(Field::Items), window, cx),
             Command::TogglePanel => self.toggle_panel(window, cx),
@@ -3532,6 +3535,11 @@ impl Shell {
                 ("Files of this project", Command::FilesPalette),
                 ("Show the project explorer", Command::ProjectExplorer),
                 ("Go to line in the factory file", Command::GoToLine),
+                ("About Spiral", Command::Settings(SettingsTab::About)),
+                ("Invite people", Command::Settings(SettingsTab::Referrals)),
+                ("Privacy policy", Command::Settings(SettingsTab::Privacy)),
+                ("AI rules", Command::Settings(SettingsTab::Knowledge)),
+                ("MCP servers", Command::Settings(SettingsTab::McpServers)),
             ];
             rows.extend(
                 lines.map(|(label, command)| {
@@ -4503,12 +4511,18 @@ impl Shell {
 
     fn edit_command(&mut self, command: Command, cx: &mut Context<Self>) {
         let Some(field) = self.edit_target() else {
-            return;
+            return self.say_no_field(cx);
         };
         let mut text = self.field_text(field).to_string();
         if self.edit_of(field).run(command, &mut text, cx) {
             self.set_field(field, text, cx);
         }
+    }
+
+    /// An Edit line with nothing to type into says so.
+    fn say_no_field(&mut self, cx: &mut Context<Self>) {
+        self.toast = Some(("Nothing to edit".into(), "Click into a field first."));
+        cx.notify();
     }
 
     /// What the keys type into once a field is done with. The Projects search

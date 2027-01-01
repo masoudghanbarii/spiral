@@ -2758,6 +2758,7 @@ pub fn command_palette(
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))
                 .text_color(rgb(TEXT_MUTED))
+                .debug_selector(move || format!("palette-none: {none}"))
                 .child(none),
         );
     } else {

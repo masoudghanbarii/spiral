@@ -2073,6 +2073,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// Matrix MI4, MI5, MI32 and MI33: the pages those lines open say when
+    /// they have nothing, and when the file does not read.
+    #[gpui::test]
+    fn the_rules_and_servers_pages_say_what_they_lack(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        let show = |cx: &mut VisualTestContext, tab| {
+            view.update(cx, |view, cx| view.show(tab, cx));
+            cx.run_until_parked();
+        };
+        show(cx, SettingsTab::Knowledge);
+        assert!(cx
+            .debug_bounds("listed: Open a project first: its rules live in its folder.")
+            .is_some());
+        show(cx, SettingsTab::McpServers);
+        assert!(cx.debug_bounds("listed: No server is named yet.").is_some());
+        assert!(std::fs::write(home.join("mcp.toml"), "not toml [").is_ok());
+        show(cx, SettingsTab::Knowledge);
+        show(cx, SettingsTab::McpServers);
+        let why = view.read_with(cx, |view, _| view.listed.error.clone());
+        let why: &'static str = format!("listed: {}", why.unwrap_or_default()).leak();
+        assert!(cx.debug_bounds(why).is_some(), "{why}");
+        assert!(cx.debug_bounds("listed: No server is named yet.").is_none());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     fn connect(
         view: &mut SettingsWindow,
         name: &'static str,

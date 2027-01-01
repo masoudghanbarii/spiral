@@ -413,3 +413,155 @@ fn a_new_canvas_keeps_what_was_put_on_it(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
     let _ = std::fs::remove_dir_all(b);
 }
+
+/// MI9, MI42, MI64, MI70 to MI72, MI77, MI78, MI85 to MI87, MI93 and
+/// MI107, and the Settings lines MI4, MI5, MI32, MI33, MI52, MI53 and MI57:
+/// each is done from the keyboard alone.
+#[gpui::test]
+fn the_menu_lines_are_done_from_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(native::bind);
+    let (a, b) = projects("by-keys");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    let screen = |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.screen);
+    let by_name = |cx: &mut VisualTestContext, words: &str| {
+        cx.simulate_keystrokes("cmd-p");
+        cx.simulate_input(words);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    };
+    let said = |cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, _| shell.toast.take().map(|(title, _)| title))
+    };
+    // The Edit lines' keys on the Terminal.
+    cx.simulate_keystrokes("cmd-2");
+    assert!(screen(cx) == Screen::Terminal);
+    cx.simulate_input("half typed");
+    cx.simulate_keystrokes("escape");
+    shell.read_with(cx, |shell, _| assert!(shell.command_line.is_empty()));
+    cx.simulate_keystrokes("cmd-]");
+    assert!(screen(cx) == Screen::NewConversation);
+    cx.simulate_keystrokes("cmd-]");
+    assert!(screen(cx) == Screen::Terminal);
+    cx.simulate_keystrokes("cmd-1");
+    assert!(screen(cx) == Screen::NewConversation);
+    cx.simulate_keystrokes("cmd-f");
+    assert!(screen(cx) == Screen::Fleet);
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.field == Some(super::Field::Items));
+    });
+    cx.simulate_keystrokes("escape");
+
+    // The lines with no key of their own, by name.
+    for (words, answer) in [
+        ("select all blocks", "No block to select"),
+        ("rename the current tab", "No tab to rename"),
+        ("close other tabs", "No tab to close"),
+        ("close tabs below", "No tab to close"),
+        ("show command history", "No command yet"),
+    ] {
+        by_name(cx, words);
+        assert_eq!(said(cx).as_deref(), Some(answer), "{words}");
+    }
+    cx.simulate_keystrokes("ctrl-shift-right");
+    assert_eq!(said(cx).as_deref(), Some("The tab stays where it is"));
+    let compact = || spiral_gpui::look::current().compact;
+    let was = compact();
+    by_name(cx, "compact mode");
+    assert_ne!(compact(), was);
+    by_name(cx, "compact mode");
+    for (words, tab) in [
+        ("about spiral", SettingsTab::About),
+        ("invite people", SettingsTab::Referrals),
+        ("privacy policy", SettingsTab::Privacy),
+        ("ai rules", SettingsTab::Knowledge),
+        ("mcp servers", SettingsTab::McpServers),
+    ] {
+        by_name(cx, words);
+        let shown = cx.update(|_, cx| {
+            let window = cx.default_global::<super::Windows>().settings?;
+            window.read_with(cx, |settings, _| settings.tab()).ok()
+        });
+        assert_eq!(shown, Some(tab), "{words}");
+    }
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+}
+
+/// MI36 to MI42: with nothing to type into, an Edit line says so.
+#[gpui::test]
+fn an_edit_line_with_no_field_says_so(cx: &mut TestAppContext) {
+    let (a, b) = projects("no-field");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    let lines = [
+        Command::Undo,
+        Command::Redo,
+        Command::Cut,
+        Command::Copy,
+        Command::Paste,
+        Command::SelectAll,
+        Command::ClearField,
+    ];
+    act(&shell, cx, ShellAction::OpenTemplates);
+    for line in lines {
+        shell.update_in(cx, |shell, window, cx| {
+            assert!(shell.field.is_none());
+            shell.toast = None;
+            shell.run_menu(line, window, cx);
+            assert!(shell.toast.is_some(), "{line:?}");
+        });
+    }
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+}
+
+/// MI80, MI84, MI86 and MI88: what each opens says when it holds nothing.
+#[gpui::test]
+fn what_the_view_lines_open_says_when_it_is_empty(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    shell.update(cx, |shell, _| shell.healthy = Some(false));
+    cx.dispatch_action(MenuCommand(Command::Palette));
+    cx.simulate_input("no such line");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("palette-none: No commands").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.dispatch_action(MenuCommand(Command::Find));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.blank(), super::Blank::Said("No work items yet"));
+    });
+    cx.dispatch_action(MenuCommand(Command::ProjectExplorer));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("no-projects").is_some());
+}
+
+/// MI93 to MI96: a choice that cannot be saved says so and changes nothing.
+#[gpui::test]
+fn a_look_that_cannot_be_saved_says_so(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    let home = shell.read_with(cx, |shell, _| shell.home.clone());
+    // Away from 100%, so that Reset Zoom has something to save.
+    assert!(std::fs::create_dir_all(&home).is_ok());
+    shell.update_in(cx, |shell, window, cx| {
+        shell.run_menu(Command::ZoomIn, window, cx);
+    });
+    let file = home.join("settings.json");
+    assert!(std::fs::remove_file(&file).is_ok());
+    assert!(std::fs::create_dir_all(&file).is_ok());
+    let was = spiral_gpui::look::current();
+    for line in [
+        Command::CompactMode,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
+    ] {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.toast = None;
+            shell.run_menu(line, window, cx);
+            let body = shell.toast.as_ref().map(|toast| toast.1);
+            assert_eq!(
+                body,
+                Some("The choice is not saved, so nothing changed."),
+                "{line:?}"
+            );
+        });
+    }
+    assert!(spiral_gpui::look::current() == was);
+}
