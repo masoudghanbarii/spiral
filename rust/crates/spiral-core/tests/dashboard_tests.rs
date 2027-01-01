@@ -292,3 +292,31 @@ fn analysis_passes_are_counted_for_the_repositories_they_looked_at() {
     };
     assert_eq!((of("o/r"), of("o/other")), (1, 0));
 }
+
+#[test]
+fn a_kept_improvement_is_the_learning_figure() {
+    let mut history = history();
+    let baseline = spiral_core::metrics::fleet_metrics(&[]);
+    let trial = item("r", 4);
+    history.items.insert(
+        trial.clone(),
+        vec![
+            span(
+                "2026-12-01T00:00:00Z",
+                Some(&trial),
+                "experiment_started",
+                "aaa",
+                json!({"baseline": baseline}),
+            ),
+            span(
+                "2026-12-03T00:00:00Z",
+                Some(&trial),
+                "experiment_kept",
+                "aaa",
+                json!({}),
+            ),
+        ],
+    );
+    let seen = report(&history, &Default::default());
+    assert_eq!(seen.learning, Some((2.0 * 86_400.0, 1)));
+}
