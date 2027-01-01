@@ -444,7 +444,9 @@ pub fn validate_page(
         if page.spans.is_empty() {
             return Err(PageValidationError::StalledPage);
         }
-        let last = page.spans.last().expect("non-empty checked above");
+        let Some(last) = page.spans.last() else {
+            return Err(PageValidationError::StalledPage);
+        };
         let expected_next = cursor_after(last);
         match &page.next_cursor {
             Some(nc) if *nc == expected_next => {}
