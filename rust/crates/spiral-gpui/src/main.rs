@@ -2929,6 +2929,8 @@ impl Shell {
                 .collect(),
             live: worded(&line.shown.live),
             held: worded(&line.shown.held),
+            past: worded(&line.shown.past),
+            unread: line.shown.unread,
             ran: line.shown.run.is_some(),
             scopes: factory_yaml::scopes_of(&line.shown.scopes),
             scopes_shown: line.scopes,

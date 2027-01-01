@@ -66,6 +66,10 @@ pub struct View {
     pub live: BTreeMap<String, SharedString>,
     /// The steps that go no further by themselves, and why.
     pub held: BTreeMap<String, SharedString>,
+    /// The steps the newest run got through, done or failed.
+    pub past: BTreeMap<String, SharedString>,
+    /// The newest run's record does not read.
+    pub unread: bool,
     /// There is a run whose proof can be saved.
     pub ran: bool,
     /// What each step may touch: whether it may now, and its words. The list
@@ -689,8 +693,14 @@ fn step_row(view: &View, at: usize, step: &Step, on: &OnAction) -> impl IntoElem
     let (state, color) = match (view.held.contains_key(&step.id), live) {
         (true, _) => ("■ blocked".into(), WARNING),
         (false, Some(live)) => (format!("● {live}").into(), GOLD500),
-        (false, None) => (waits_for(step), TEXT_MUTED),
+        (false, None) => match view.past.get(&step.id) {
+            Some(word) if word.as_ref() == "failed" => (word.clone(), WARNING),
+            Some(word) => (word.clone(), SUCCESS),
+            None if view.unread => ("not read".into(), WARNING),
+            None => (waits_for(step, view.ran), TEXT_MUTED),
+        },
     };
+    let said = format!("step-state-{}: {state}", step.id);
     let row = div()
         .flex()
         .flex_row()
@@ -732,6 +742,7 @@ fn step_row(view: &View, at: usize, step: &Step, on: &OnAction) -> impl IntoElem
                 .truncate()
                 .text_size(px(CAPTION_SIZE))
                 .text_color(rgb(color))
+                .debug_selector(move || said)
                 .child(state),
         );
     acts(
@@ -745,7 +756,7 @@ fn step_row(view: &View, at: usize, step: &Step, on: &OnAction) -> impl IntoElem
 
 /// What the file says a step waits for, or is: the last thing in its row
 /// while no run has got to it.
-fn waits_for(step: &Step) -> SharedString {
+fn waits_for(step: &Step, ran: bool) -> SharedString {
     if let Some(after) = step.text("after") {
         return format!("after {after}").into();
     }
@@ -758,6 +769,7 @@ fn waits_for(step: &Step) -> SharedString {
     }
     match step.block.starts_with("gate.") {
         true => "gate".into(),
+        false if ran => "not run".into(),
         false => "no run yet".into(),
     }
 }

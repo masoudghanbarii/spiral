@@ -514,6 +514,21 @@ fn validate_proposal_rejects_the_violations() {
         &factory
     )
     .is_err());
+    // However it is spelled, a frozen file is the same file.
+    for spelled in [
+        "./factory/invariants.toml",
+        "factory//invariants.toml",
+        "/factory/invariants.toml",
+        "docs/../factory/invariants.toml",
+        "./.github/workflows/ci.yml",
+    ] {
+        let tried = proposal("owner/name", "test", &[spelled]);
+        assert!(validate_proposal(&tried, &factory).is_err(), "{spelled}");
+        assert_eq!(
+            spiral_core::signatures::frozen_path(&tried, &factory),
+            Some(spelled)
+        );
+    }
     // An unfrozen path is fine.
     assert!(validate_proposal(
         &proposal("owner/name", "tool", &["docs/guide.md"]),
