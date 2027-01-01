@@ -195,6 +195,16 @@ impl TerminalBlocks {
         true
     }
 
+    /// A click on the block at `at` in [`Self::cards`]: it alone is
+    /// selected, and a second click lets it go.
+    pub fn pick(&mut self, at: usize) {
+        if at >= self.blocks.len() {
+            return;
+        }
+        let at = self.dropped + at as u64;
+        self.picked = (self.picked != Some((at, at))).then_some((at, at));
+    }
+
     /// Select every block. `false` when there is none.
     pub fn pick_all(&mut self) -> bool {
         let end = self.dropped + self.blocks.len() as u64;

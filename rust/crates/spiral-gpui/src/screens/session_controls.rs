@@ -224,7 +224,7 @@ pub fn changes_panel(
                     .flex_col()
                     .flex_1()
                     .min_h(px(0.0))
-                    .child(card_list(view.clone(), scroll, SPACE_S4))
+                    .child(card_list(view.clone(), scroll, SPACE_S4, None))
                     .when(*hidden > 0, |body| {
                         body.child(
                             div()
