@@ -5333,7 +5333,7 @@ impl Shell {
                     cards: change
                         .map(|change| change.cards.clone())
                         .unwrap_or_default(),
-                    key: format!("{item} diff {}", self.review.revision),
+                    key: format!("{item} diff\n{}", self.review.revision),
                     dropped: 0,
                     follow,
                     picked: None,
@@ -6148,7 +6148,7 @@ impl Shell {
                     title: String::new(),
                     subtitle: summary,
                     cards: change.cards,
-                    key: format!("changes {}", self.changes_revision),
+                    key: format!("changes {}\n{}", dir.display(), self.changes_revision),
                     dropped: 0,
                     blank: Blank::default(),
                     follow: None,
@@ -9720,6 +9720,44 @@ mod tests {
             }
             shell.toggle_follow(cx);
             assert_eq!(shell.pane_scroll.top(), 0, "starting goes to the file");
+        });
+    }
+
+    #[gpui::test]
+    fn a_fresh_read_of_a_diff_keeps_the_readers_place(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (shell, cx) = window(cx);
+        shell.update(cx, |shell, cx| {
+            shell.screen = Screen::Fleet;
+            shell.state.selected = Some(item(3));
+            shell.toggle_pane(Pane::Diff, cx);
+            shell.review.item = shell.desk_target();
+            shell.review.read = Some(shell.now_secs());
+            let read = |shell: &mut Shell, files: &[&str]| {
+                let diff: String = files
+                    .iter()
+                    .map(|f| format!("diff --git a/{f} b/{f}\n@@ -0,0 +1 @@\n+{f}\n"))
+                    .collect();
+                shell.review.change = Some(spiral_core::run_diff::Change::new(None, None, &diff));
+                shell.review.revision += 1;
+                shell.refresh_pane();
+            };
+            read(shell, &["b", "c", "d"]);
+            shell.pane_scroll.scroll_to_line(1, Some(5));
+            let place = (shell.pane_scroll.top(), shell.pane_scroll.into_top());
+            read(shell, &["b", "c", "d"]);
+            assert_eq!(
+                (shell.pane_scroll.top(), shell.pane_scroll.into_top()),
+                place
+            );
+            read(shell, &["a", "b", "c", "d"]);
+            assert_eq!(shell.pane_scroll.top(), 2, "it stays on the same file");
+            read(shell, &["a", "d"]);
+            assert_eq!(
+                shell.pane_scroll.top(),
+                1,
+                "its file left: the nearest card"
+            );
         });
     }
 

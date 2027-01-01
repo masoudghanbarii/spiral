@@ -1218,7 +1218,8 @@ pub struct PaneView {
     pub subtitle: String,
     pub cards: Vec<Card>,
     /// Names the list: while it stays, cards only leave at the front and
-    /// arrive at the end.
+    /// arrive at the end. A diff's name ends in a line break and the number
+    /// of its read, and a new read keeps the reader's file.
     pub key: String,
     /// Cards that already left at the front.
     pub dropped: u64,
@@ -1318,6 +1319,8 @@ fn line_color(tone: Tone) -> u32 {
 pub struct PaneScroll {
     key: String,
     dropped: u64,
+    /// The titles of a diff's cards, by which the next read finds its place.
+    titles: Vec<String>,
     list: ListState,
 }
 
@@ -1326,6 +1329,7 @@ impl Default for PaneScroll {
         Self {
             key: String::new(),
             dropped: 0,
+            titles: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.0)),
         }
     }
@@ -1338,6 +1342,7 @@ impl PaneScroll {
         let known = self.list.item_count();
         let gone = usize::try_from(view.dropped.saturating_sub(self.dropped)).unwrap_or(known);
         if view.key != self.key || known == 0 || gone > known || known - gone > count {
+            let place = self.place_in(view);
             self.list.reset(count);
             self.list.set_follow_mode(match view.pane {
                 Pane::Conversation => FollowMode::Tail,
@@ -1348,6 +1353,8 @@ impl PaneScroll {
                     item_ix,
                     offset_in_item: px(0.0),
                 });
+            } else if let Some(place) = place {
+                self.list.scroll_to(place);
             }
         } else {
             self.list.splice(0..gone, 0);
@@ -1358,6 +1365,31 @@ impl PaneScroll {
         }
         self.key.clone_from(&view.key);
         self.dropped = view.dropped;
+        if view.pane == Pane::Diff {
+            self.titles = view.cards.iter().map(|card| card.title.clone()).collect();
+        }
+    }
+
+    /// Where the reader stands in `view`, when it is another read of the
+    /// diff on show: the same file, or the nearest card once it left.
+    fn place_in(&self, view: &PaneView) -> Option<ListOffset> {
+        let name = |key: &str| key.split_once('\n').map(|(name, _)| name.to_string());
+        if view.pane != Pane::Diff || name(&view.key)? != name(&self.key)? {
+            return None;
+        }
+        let top = self.list.logical_scroll_top();
+        let title = self.titles.get(top.item_ix);
+        let same = view
+            .cards
+            .iter()
+            .position(|card| Some(&card.title) == title);
+        Some(match same {
+            Some(item_ix) => ListOffset { item_ix, ..top },
+            None => ListOffset {
+                item_ix: top.item_ix.min(view.cards.len().checked_sub(1)?),
+                offset_in_item: px(0.0),
+            },
+        })
     }
 
     /// Bring a card into view.
