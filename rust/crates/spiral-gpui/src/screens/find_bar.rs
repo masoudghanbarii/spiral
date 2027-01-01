@@ -7,7 +7,9 @@ use gpui::{div, rgb};
 use crate::kit::press::Feel;
 use crate::kit::{compact_button, ButtonKind};
 use crate::look::px;
-use crate::shell::{acts, tipped, Field, OnAction, SearchText, ShellAction};
+use crate::shell::{
+    acts, acts_clicked, clicked_on, tipped, Field, OnAction, SearchText, ShellAction,
+};
 use crate::theme::{BORDER, FONT_MONO, LABEL_SIZE, RADIUS_MD, SURFACE1, TEXT, TEXT_MUTED};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,17 +57,20 @@ pub fn find_bar(view: &View, on: &OnAction) -> impl IntoElement {
         .bg(rgb(SURFACE1))
         .text_size(px(LABEL_SIZE))
         .child(
-            div().flex_1().min_w(px(0.0)).child(acts(
-                "find-words",
-                on,
-                ShellAction::Edit(Field::Find),
-                Feel::Field,
-                div()
-                    .font_family(FONT_MONO)
-                    .text_color(rgb(TEXT))
-                    .truncate()
-                    .child(view.words.element(hint, true)),
-            )),
+            div().flex_1().min_w(px(0.0)).child({
+                let (words, measure) = view.words.measured(hint, true);
+                acts_clicked(
+                    "find-words",
+                    on,
+                    measure,
+                    clicked_on(Field::Find),
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_color(rgb(TEXT))
+                        .truncate()
+                        .child(words),
+                )
+            }),
         )
         .child(
             div()

@@ -52,6 +52,9 @@ pub(crate) const MENUS: [&str; 10] = [
 pub enum ShellAction {
     /// Type into a search field.
     Edit(Field),
+    /// The pointer clicked a field's line: the field takes the keys, and
+    /// the caret stands where the click landed (issue #6874).
+    Click(Field, Spot),
     ToggleAgent(String),
     /// Show or hide the archived work items (issue #5180).
     ToggleArchived,
@@ -179,6 +182,18 @@ pub enum Field {
     Find,
 }
 
+/// Where a click on a field's line landed (issue #6874): the place in
+/// the words, and how often the pointer had clicked down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spot {
+    /// Where the click landed, in characters into the words.
+    pub at: usize,
+    /// How many times the pointer had clicked down in a row: one stands
+    /// the caret on the spot, two take the word under it, three the
+    /// whole line.
+    pub clicks: usize,
+}
+
 /// Where the painters send their [`ShellAction`]s.
 pub type OnAction = Rc<dyn Fn(ShellAction, &mut Window, &mut App)>;
 
@@ -259,6 +274,44 @@ pub(crate) fn acts_said(
     })
 }
 
+/// [`acts`] where the field's line answers where its click landed (issue
+/// #6874): a click stands the caret on the spot it landed on, and
+/// `click` builds the action with that spot - `None` when a keyboard or
+/// touch press took the field, which says no place on the line.
+/// `measure` is the line's own, from [`SearchText::measured`].
+pub(crate) fn acts_clicked(
+    id: impl Into<gpui::ElementId>,
+    on: &OnAction,
+    measure: Measure,
+    click: impl Fn(Option<Spot>) -> ShellAction + 'static,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let on = on.clone();
+    press(
+        div().id(id).flex_shrink_0().child(content),
+        Feel::Field,
+        move |event, window, cx| {
+            let spot = match event {
+                gpui::ClickEvent::Mouse(press) => Some(Spot {
+                    at: measure.place(press.down.position),
+                    clicks: press.down.click_count,
+                }),
+                _ => None,
+            };
+            on(click(spot), window, cx)
+        },
+    )
+}
+
+/// A field's own answer to its line's clicks: the mouse's spot as much
+/// as the keys' plain take of it (issue #6874).
+pub(crate) fn clicked_on(field: Field) -> impl Fn(Option<Spot>) -> ShellAction + 'static {
+    move |spot| match spot {
+        Some(spot) => ShellAction::Click(field, spot),
+        None => ShellAction::Edit(field),
+    }
+}
+
 /// A search field's line (issue #3947): what it holds, whether the
 /// keyboard types into it, and where its caret stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -292,6 +345,47 @@ const DARK: gpui::HighlightStyle = gpui::HighlightStyle {
     fade_out: Some(1.0),
 };
 
+/// What a painted field line answers a click through (issue #6874): the
+/// line's laid-out measure of itself, its words as painted, and where the
+/// caret's mark stood in the painted string, to read the clicked place
+/// back in the words alone.
+#[derive(Clone)]
+pub(crate) struct Measure {
+    layout: gpui::TextLayout,
+    /// The words the line painted, without the mark. An inactive line
+    /// paints its placeholder in the words' place, and that is what the
+    /// click is read against; the field's own click carries the caret
+    /// there all the same, for the field's words hold nothing.
+    words: std::rc::Rc<str>,
+    /// The mark's byte in the painted string; `None` when the line
+    /// painted no mark (nothing was selected, or the caret is standing
+    /// in an inactive line, or a selection stood instead).
+    mark: Option<usize>,
+}
+
+impl Measure {
+    /// The place a click at `at` (a [`gpui::ClickEvent`]'s down place on
+    /// the window) landed on, in characters into the words: the painted
+    /// string's own nearest place, carried back over the mark.
+    pub(crate) fn place(&self, at: gpui::Point<gpui::Pixels>) -> usize {
+        let painted = match self.layout.index_for_position(at) {
+            Ok(painted) | Err(painted) => painted,
+        };
+        let bytes = match self.mark {
+            // The mark stands where the words split for the caret: a
+            // place past its start carries back over it, to the words
+            // alone, and a place on its edge lands at its own line.
+            Some(mark) => match painted > mark {
+                true => mark.max(painted.saturating_sub(CARET.len())),
+                false => painted,
+            },
+            None => painted,
+        }
+        .min(self.words.len());
+        self.words[..bytes].chars().count()
+    }
+}
+
 impl SearchText {
     /// The field's line as an element. With `caret_in_empty`, an active
     /// empty field shows the caret mark alone - the way the title bar
@@ -302,24 +396,44 @@ impl SearchText {
         placeholder: &'static str,
         caret_in_empty: bool,
     ) -> gpui::AnyElement {
+        self.measured(placeholder, caret_in_empty).0
+    }
+
+    /// The line as it paints, with what a click on it answers through
+    /// (issue #6874): the [`Measure`] of the painted words, taken at
+    /// this paint, answers a later click's place in them as they stood.
+    pub(crate) fn measured(
+        &self,
+        placeholder: &'static str,
+        caret_in_empty: bool,
+    ) -> (gpui::AnyElement, Measure) {
         if !self.active && !self.marks.is_empty() {
-            return gpui::StyledText::new(self.text.clone())
-                .with_highlights(self.painted(None))
-                .into_any_element();
+            let line = gpui::StyledText::new(self.text.clone())
+                .with_highlights(self.painted(None));
+            let measure = Measure {
+                layout: line.layout().clone(),
+                words: self.text.clone().into(),
+                mark: None,
+            };
+            return (line.into_any_element(), measure);
         }
         if !self.active {
-            return div()
-                .text_color(rgb(if self.text.is_empty() {
-                    TEXT_MUTED
-                } else {
-                    TEXT
-                }))
-                .child(if self.text.is_empty() {
-                    placeholder.to_string()
-                } else {
-                    self.text.clone()
-                })
-                .into_any_element();
+            let (empty, words) = match self.text.is_empty() {
+                true => (true, placeholder),
+                false => (false, self.text.as_str()),
+            };
+            let ink = gpui::HighlightStyle {
+                color: Some(rgb(if empty { TEXT_MUTED } else { TEXT }).into()),
+                ..Default::default()
+            };
+            let line =
+                gpui::StyledText::new(words).with_highlights([(0..words.len(), ink)]);
+            let measure = Measure {
+                layout: line.layout().clone(),
+                words: words.into(),
+                mark: None,
+            };
+            return (line.into_any_element(), measure);
         }
         if self.selected() {
             // The selection carries the wash; the caret mark only stands
@@ -330,9 +444,14 @@ impl SearchText {
                 )),
                 ..Default::default()
             };
-            return gpui::StyledText::new(self.text.clone())
-                .with_highlights([selection_span(&self.text, self.caret, self.anchor, wash)])
-                .into_any_element();
+            let line = gpui::StyledText::new(self.text.clone())
+                .with_highlights([selection_span(&self.text, self.caret, self.anchor, wash)]);
+            let measure = Measure {
+                layout: line.layout().clone(),
+                words: self.text.clone().into(),
+                mark: None,
+            };
+            return (line.into_any_element(), measure);
         }
         let at = byte_of(&self.text, self.caret);
         let (before, mut after) = self.text.split_at(at);
@@ -357,9 +476,14 @@ impl SearchText {
             };
             inks.push((words, muted));
         }
-        gpui::StyledText::new(format!("{before}{CARET}{after}"))
-            .with_highlights(inks)
-            .into_any_element()
+        let line =
+            gpui::StyledText::new(format!("{before}{CARET}{after}")).with_highlights(inks);
+        let measure = Measure {
+            layout: line.layout().clone(),
+            words: self.text.clone().into(),
+            mark: Some(at),
+        };
+        (line.into_any_element(), measure)
     }
 
     /// The marks as they are painted, moved aside for a caret standing at
@@ -1917,22 +2041,25 @@ pub(crate) fn rename_control(
                 .flex_col()
                 .gap(px(6.0))
                 .mt(px(6.0))
-                .child(acts(
-                    "rename-field",
-                    on,
-                    ShellAction::Edit(Field::Rename),
-                    Feel::Field,
-                    div()
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(RADIUS_CONTROL))
-                        .border_1()
-                        .border_color(rgb(BORDER_STRONG))
-                        .bg(rgb(GROUND))
-                        .text_size(px(LABEL_SIZE))
-                        .line_height(px(16.0))
-                        .child(line.element("New name", true)),
-                ))
+                .child({
+                    let (line, measure) = line.measured("New name", true);
+                    acts_clicked(
+                        "rename-field",
+                        on,
+                        measure,
+                        clicked_on(Field::Rename),
+                        div()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(RADIUS_CONTROL))
+                            .border_1()
+                            .border_color(rgb(BORDER_STRONG))
+                            .bg(rgb(GROUND))
+                            .text_size(px(LABEL_SIZE))
+                            .line_height(px(16.0))
+                            .child(line),
+                    )
+                })
                 .children(
                     error
                         .clone()
@@ -2780,6 +2907,7 @@ pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
 
 pub fn command_palette(
     query: &SearchText,
+    on: &OnAction,
     selected: usize,
     entries: &[(SharedString, SharedString, PaletteAction)],
     placeholder: &'static str,
@@ -2876,20 +3004,27 @@ pub fn command_palette(
                 .bg(rgb(SURFACE2))
                 .overflow_hidden()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .h(px(44.0))
-                        .px(px(14.0))
-                        .border_b_1()
-                        .border_color(rgb(BORDER))
-                        .text_size(px(BODY_SIZE))
-                        .text_color(rgb(TEXT))
-                        .cursor_text()
-                        .child(query.element(placeholder, true)),
-                )
+                .child({
+                    let (query, measure) = query.measured(placeholder, true);
+                    acts_clicked(
+                        "palette-line",
+                        on,
+                        measure,
+                        clicked_on(Field::Palette),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .h(px(44.0))
+                            .px(px(14.0))
+                            .border_b_1()
+                            .border_color(rgb(BORDER))
+                            .text_size(px(BODY_SIZE))
+                            .text_color(rgb(TEXT))
+                            .cursor_text()
+                            .child(query),
+                    )
+                })
                 .child(list),
         )
 }
@@ -2922,6 +3057,7 @@ impl Render for PalettePreview {
             ))
             .child(command_palette(
                 &SearchText::default(),
+                &inert(),
                 0,
                 &entries,
                 "Type a command…",

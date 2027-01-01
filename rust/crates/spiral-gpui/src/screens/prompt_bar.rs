@@ -11,7 +11,10 @@ use crate::kit::{compact_button, mono_chip, ButtonKind};
 use crate::look::px;
 use crate::prefs::{self, Switch};
 use crate::session::{Act, Menu};
-use crate::shell::{acts, tipped, Field, OnAction, SearchText, ShellAction, WorkingTree};
+use crate::shell::{
+    acts, acts_clicked, clicked_on, tipped, Field, OnAction, SearchText, ShellAction,
+    WorkingTree,
+};
 use crate::theme::RADIUS_CONTROL;
 use crate::theme::{
     BORDER, CAPTION_SIZE, CODE_SIZE, FONT_MONO, GOLD400, RADIUS_MD, SPACE_S2, SPACE_S4, SURFACE1,
@@ -60,23 +63,26 @@ pub(super) fn prompt_bar(
             middle_pastes(field, on).child(tipped(
                 "prompt-tip",
                 tip,
-                acts(
-                    "prompt",
-                    on,
-                    ShellAction::Edit(field),
-                    Feel::Field,
-                    div()
-                        .debug_selector(|| "prompt-line".into())
-                        .w_full()
-                        .border_l_2()
-                        .border_color(rgb(GOLD400))
-                        .pl(px(10.0))
-                        .font_family(FONT_MONO)
-                        .text_size(px(CODE_SIZE))
-                        .line_height(px(17.0))
-                        .text_color(rgb(TEXT))
-                        .child(prompt.element(placeholder, false)),
-                ),
+                {
+                    let (prompt, measure) = prompt.measured(placeholder, false);
+                    acts_clicked(
+                        "prompt",
+                        on,
+                        measure,
+                        clicked_on(field),
+                        div()
+                            .debug_selector(|| "prompt-line".into())
+                            .w_full()
+                            .border_l_2()
+                            .border_color(rgb(GOLD400))
+                            .pl(px(10.0))
+                            .font_family(FONT_MONO)
+                            .text_size(px(CODE_SIZE))
+                            .line_height(px(17.0))
+                            .text_color(rgb(TEXT))
+                            .child(prompt),
+                    )
+                },
             )),
         )
         .child(chips)

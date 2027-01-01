@@ -72,7 +72,7 @@ use spiral_gpui::shell::{
     matching_commands, not_built, palette_entries, palette_items, pane_panel, title_bar_with,
     toast, window_options, work_items_panel, working_tree, Blank, DeskAction, Field,
     InspectorActions, OnAction, OnPick, PaletteAction, Pane, PaneScroll, PaneView, Rename,
-    SearchText, ShellAction, TitleBarStatus, WorkItems, WorkingTree,
+    SearchText, ShellAction, Spot, TitleBarStatus, WorkItems, WorkingTree,
 };
 use spiral_gpui::shelve;
 use spiral_gpui::shortcuts as keys_in_force;
@@ -1814,17 +1814,10 @@ impl Shell {
                 self.toast = Some(not_built(&what));
             }
             ShellAction::StopCommand => self.stop_command(cx),
-            ShellAction::Edit(field) => {
-                if field == Field::Items {
-                    // The search is over the list, so the list must show.
-                    self.drop_wires();
-                    self.screen = Screen::Fleet;
-                    self.overlay = None;
-                    self.close_pane(cx);
-                }
-                self.field = Some(field);
-                window.focus(&self.root_focus, cx);
-                cx.notify();
+            ShellAction::Edit(field) => self.keyed(field, window, cx),
+            ShellAction::Click(field, spot) => {
+                self.keyed(field, window, cx);
+                self.spot_on(field, &spot, cx);
             }
             ShellAction::ToggleAgent(name) if self.screen == Screen::Overview => {
                 self.act(ShellAction::OpenAgent(name), window, cx)
@@ -2104,8 +2097,11 @@ impl Shell {
                 self.inspect(place, cx);
                 return;
             }
-            Act::Field(at) => {
+            Act::Field(at, spot) => {
                 self.focus_setting(at, cx);
+                if let Some(spot) = spot {
+                    self.spot_on(Field::Setting, &spot, cx);
+                }
                 return;
             }
             Act::Choose(at, word) => {
@@ -4595,6 +4591,41 @@ impl Shell {
         cx.notify();
     }
 
+    /// Make `field` the one the keyboard types into: the keys' own answer
+    /// on the field, as much as a click's (issue #6874).
+    fn keyed(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        if field == Field::Items {
+            // The search is over the list, so the list must show.
+            self.drop_wires();
+            self.screen = Screen::Fleet;
+            self.overlay = None;
+            self.close_pane(cx);
+        }
+        self.field = Some(field);
+        window.focus(&self.root_focus, cx);
+        cx.notify();
+    }
+
+    /// What a click's answer on `field` leaves the line standing as: the
+    /// caret on the spot the click landed on, the double's word under it,
+    /// the triple the whole line (issue #6874).
+    fn spot_on(&mut self, field: Field, spot: &Spot, cx: &mut Context<Self>) {
+        let text = self.field_text(field).to_string();
+        let edit = self.edit_of(field);
+        match spot.clicks {
+            2 => {
+                edit.select_word(&text, spot.at);
+            }
+            3.. => {
+                edit.select_all(&text);
+            }
+            _ => {
+                edit.place(&text, spot.at);
+            }
+        }
+        cx.notify();
+    }
+
     /// The edit standing for a field: where its caret is, kept inside
     /// whatever text it now holds (issue #3947). The caret starts at the
     /// end, where typing lands.
@@ -6956,6 +6987,7 @@ impl Render for Shell {
                         caret_dark: self.blink.dark(),
                         marks: Vec::new(),
                     },
+                    &on,
                     self.palette_selected,
                     &entries,
                     placeholder,

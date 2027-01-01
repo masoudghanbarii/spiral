@@ -20,7 +20,9 @@ use crate::library::Kind;
 
 use crate::look::px;
 use crate::menus::Command;
-use crate::shell::{acts, state_parts, Field, OnAction, SearchText, ShellAction};
+use crate::shell::{
+    acts, acts_clicked, clicked_on, state_parts, Field, OnAction, SearchText, ShellAction,
+};
 use crate::theme::{
     BORDER, CAPTION_SIZE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GOLD400, GOLD500, LABEL_SIZE,
     RADIUS_CONTROL, RADIUS_MD, SIDEBAR_TITLE_SIZE, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
@@ -263,14 +265,15 @@ fn remove_press(at: usize, key: String, on: &OnAction) -> impl IntoElement {
 }
 
 fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
+    let (words, measure) = search.measured("⌕ Search projects", true);
     div().flex_shrink_0().mb(px(8.0)).child(said(
         "search-projects-tip",
         "Filter the projects by name (Esc clears it)",
-        acts(
+        acts_clicked(
             "search-projects",
             on,
-            ShellAction::Edit(Field::Projects),
-            Feel::Field,
+            measure,
+            clicked_on(Field::Projects),
             div()
                 .py(px(6.0))
                 .px(px(10.0))
@@ -283,7 +286,7 @@ fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .child(search.element("⌕ Search projects", true)),
+                .child(words),
         ),
     ))
 }

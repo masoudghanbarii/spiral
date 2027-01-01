@@ -28,8 +28,8 @@ use crate::screens::factory_start::{self, Start};
 
 use crate::look::px;
 use crate::shell::{
-    acts, acts_said, framed_screen, inert, rename_control, OnAction, Rename, SearchText,
-    ShellAction,
+    acts, acts_clicked, acts_said, framed_screen, inert, rename_control, OnAction, Rename,
+    SearchText, ShellAction,
 };
 use crate::theme::{
     BADGE_SIZE, BODY_SIZE, BORDER, BORDER_STRONG, CAPTION_LINE, CAPTION_SIZE, FONT_DISPLAY,
@@ -101,8 +101,9 @@ pub enum Act {
     SaveProof,
     /// Open a card's settings.
     Inspect(Place),
-    /// Type in this field of the open settings.
-    Field(usize),
+    /// Type in this field of the open settings; the spot a click landed
+    /// on its line, when a click took it (issue #6874).
+    Field(usize, Option<crate::shell::Spot>),
     /// Give a field that takes set words one of them.
     Choose(usize, &'static str),
     /// Put the settings in the line.
@@ -852,11 +853,12 @@ fn inspector(open: &Settings, on: &OnAction) -> impl IntoElement {
         let value: gpui::AnyElement = match field.words {
             None => {
                 let selector = format!("factory-setting-{}", field.name);
-                let field_box = acts(
+                let (line, measure) = field.line.measured("Not set", true);
+                let field_box = acts_clicked(
                     ("factory-setting", at),
                     on,
-                    act(Act::Field(at)),
-                    Feel::Field,
+                    measure,
+                    move |spot| act(Act::Field(at, spot)),
                     div()
                         .debug_selector(move || selector.clone())
                         .w_full()
@@ -870,7 +872,7 @@ fn inspector(open: &Settings, on: &OnAction) -> impl IntoElement {
                         }))
                         .bg(rgb(GROUND))
                         .text_color(rgb(TEXT))
-                        .child(field.line.element("Not set", true)),
+                        .child(line),
                 );
                 div()
                     .id(("factory-setting-tip", at))

@@ -104,6 +104,49 @@ impl Edit {
         true
     }
 
+    /// Stand the caret where a click on the line landed (`at`, in
+    /// characters), taking any selection back (issue #6874). `false`
+    /// when it already stands there alone.
+    pub fn place(&mut self, text: &str, at: usize) -> bool {
+        let at = at.min(text.chars().count());
+        if !self.selected() && self.caret == at {
+            return false;
+        }
+        self.move_caret(at, false);
+        true
+    }
+
+    /// Select the word a double click landed on (`at`, in characters),
+    /// the whole run of letters and numbers holding the click (issue
+    /// #6874). A click on the space between or after words selects
+    /// nothing, the way editors answer; a click past the words takes
+    /// the last one. `false` when the selection stays as it stands.
+    pub fn select_word(&mut self, text: &str, at: usize) -> bool {
+        let chars = chars_of(text);
+        let at = at.min(chars.len());
+        let inside = at < chars.len() && chars[at].is_alphanumeric();
+        let past = chars.last().is_some_and(|end| end.is_alphanumeric()) && at == chars.len();
+        if !inside && !past {
+            return false;
+        }
+        let (mut start, mut end) = match inside {
+            true => (at, at + 1),
+            false => (at, at),
+        };
+        while start > 0 && chars[start - 1].is_alphanumeric() {
+            start -= 1;
+        }
+        while end < chars.len() && chars[end].is_alphanumeric() {
+            end += 1;
+        }
+        if self.caret == end && self.anchor == start {
+            return false;
+        }
+        self.caret = end;
+        self.anchor = start;
+        true
+    }
+
     /// Remember the text as it stands, before one key undoes.
     pub fn observe(&mut self, text: &str) {
         self.undo.push(Shot {
@@ -520,5 +563,63 @@ mod tests {
     fn select_all_over_an_empty_field_changes_nothing() {
         let (text, mut edit) = edited("", 0, 0);
         assert!(!edit.select_all(&text));
+    }
+
+    #[test]
+    fn a_click_stands_the_caret_where_it_landed() {
+        let (_, mut edit) = edited("say hi", 6, 6);
+        assert!(edit.place(&"say hi", 4));
+        assert_eq!((edit.caret, edit.anchor), (4, 4));
+        // A click takes whatever stood selected back.
+        let (_, mut edit) = edited("say hi", 6, 0);
+        assert!(edit.place(&"say hi", 2));
+        assert_eq!((edit.caret, edit.anchor), (2, 2));
+        // A click past the words lands at the end.
+        let (_, mut edit) = edited("say hi", 0, 0);
+        assert!(edit.place(&"say hi", 9));
+        assert_eq!((edit.caret, edit.anchor), (6, 6));
+        // A click where the caret already stands changes nothing.
+        let (_, mut edit) = edited("say hi", 4, 4);
+        assert!(!edit.place(&"say hi", 4));
+    }
+
+    #[test]
+    fn a_double_click_takes_the_word_under_the_click() {
+        let (_, mut edit) = edited("say hi", 3, 3);
+        assert!(edit.select_word("say hi", 2));
+        assert_eq!(edit.selection_in("say hi"), "say", "inside the word");
+        let (_, mut edit) = edited("say hi", 3, 3);
+        assert!(edit.select_word("say hi", 4));
+        assert_eq!(edit.selection_in("say hi"), "hi", "the second word");
+        let (_, mut edit) = edited("say hi", 3, 3);
+        assert!(edit.select_word("say hi", 6));
+        assert_eq!(
+            edit.selection_in("say hi"),
+            "hi",
+            "past the words takes the last one"
+        );
+        let (_, mut edit) = edited("say hi", 3, 3);
+        assert!(edit.select_word("say hi", 0));
+        assert_eq!(edit.selection_in("say hi"), "say", "the line's first word");
+    }
+
+    #[test]
+    fn a_double_click_on_the_space_between_words_takes_nothing() {
+        let (_, mut edit) = edited("say hi", 3, 3);
+        assert!(!edit.select_word("say hi", 3), "the space itself");
+        // A selection stands on anyhow: it is not taken back either.
+        let (_, mut edit) = edited("say hi", 3, 6);
+        assert!(!edit.select_word("say hi", 3));
+    }
+
+    #[test]
+    fn a_double_click_takes_whole_words_again() {
+        let (_, mut edit) = edited("one-here too", 3, 3);
+        assert!(edit.select_word("one-here too", 0));
+        assert_eq!(edit.selection_in("one-here too"), "one");
+        assert!(
+            !edit.select_word("one-here too", 1),
+            "the word is taken already"
+        );
     }
 }
