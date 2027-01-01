@@ -223,6 +223,18 @@ pub fn headline(report: &Report) -> [(&'static str, Said); 5] {
     ]
 }
 
+/// What each figure along the top counts, in `headline`'s order.
+const ABOUT: [(&str, &str); 5] = [
+    ("figure-merged", "Pull requests merged in the range"),
+    ("figure-time", "From queued to merged, the median"),
+    ("figure-every", "The average time between two merges"),
+    (
+        "figure-done",
+        "Verifier verdicts that passed, of all of them",
+    ),
+    ("figure-eval", "A run's eval score, once Spiral records one"),
+];
+
 fn card(title: &'static str, id: &'static str, tip: &'static str) -> gpui::Div {
     div()
         .flex()
@@ -448,6 +460,20 @@ fn per_run(rows: &[VersionRow]) -> Vec<(&VersionRow, f64, f64)> {
 }
 
 /// A dot for each version: cost per run to the right, rate upward.
+/// One dot for versions that fall on the same spot, named for all of them,
+/// so that no name covers another.
+fn named(dots: Vec<(&VersionRow, f64, f64)>) -> Vec<(String, f64, f64)> {
+    let mut out: Vec<(String, f64, f64)> = Vec::new();
+    for (row, cost, rate) in dots {
+        let name = version_words(&row.version);
+        match out.iter_mut().find(|dot| (dot.1, dot.2) == (cost, rate)) {
+            Some(dot) => dot.0 = format!("{}, {name}", dot.0),
+            None => out.push((name, cost, rate)),
+        }
+    }
+    out
+}
+
 fn cost_dots(rows: &[VersionRow]) -> Option<gpui::Div> {
     let dots = per_run(rows);
     let most = dots.iter().map(|(_, cost, _)| *cost).fold(0.0, f64::max);
@@ -459,7 +485,7 @@ fn cost_dots(rows: &[VersionRow]) -> Option<gpui::Div> {
             .border_l_1()
             .border_b_1()
             .border_color(rgb(BORDER))
-            .children(dots.into_iter().map(|(row, cost, rate)| {
+            .children(named(dots).into_iter().map(|(names, cost, rate)| {
                 div()
                     .absolute()
                     // Room on the right for the dearest dot and its name.
@@ -475,7 +501,7 @@ fn cost_dots(rows: &[VersionRow]) -> Option<gpui::Div> {
                             .rounded(px(RADIUS_SM))
                             .bg(rgb(TEXT_SOFT)),
                     )
-                    .child(version_words(&row.version))
+                    .child(names)
             }));
         div()
             .debug_selector(|| "cost-dots".into())
@@ -760,6 +786,17 @@ fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
     )))
 }
 
+/// The days marked in the open calendar, as Apply would take them.
+fn picked_words(from: Option<i64>, to: Option<i64>) -> String {
+    match (from, to) {
+        (Some(from), Some(to)) if to != from => {
+            format!("{} – {} selected", short_day(from), short_day(to))
+        }
+        (Some(day), _) => format!("{} selected", short_day(day)),
+        (None, _) => "No day selected".into(),
+    }
+}
+
 /// The preset the picked days are, if they are one.
 fn preset_of(open: &Calendar, today: i64) -> Option<Option<i64>> {
     match (open.from, open.to) {
@@ -935,6 +972,11 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
             "● first run of a factory version · ○ release · arrows move, ⏎ picks an end",
         ))
         .child(
+            note(picked_words(open.from, open.to))
+                .debug_selector(|| "calendar-picked".into())
+                .text_color(rgb(TEXT)),
+        )
+        .child(
             div()
                 .flex()
                 .flex_row()
@@ -1048,28 +1090,36 @@ pub fn dashboard(view: &View, scroll: &gpui::ScrollHandle, on: &OnAction) -> imp
                 .flex_row()
                 .flex_shrink_0()
                 .gap(px(SPACE_S3))
-                .children(headline(&report).into_iter().map(|(title, said)| {
-                    let (value, words) = match said {
-                        Ok((value, words)) => (value, words),
-                        Err(why) => ("n/a".to_string(), why.to_string()),
-                    };
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .p(px(SPACE_S3))
-                        .rounded(px(RADIUS_LG))
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(SURFACE1))
-                        .child(
+                .children(
+                    headline(&report)
+                        .into_iter()
+                        .zip(ABOUT)
+                        .map(|(figured, about)| {
+                            let ((title, said), (id, tip)) = (figured, about);
+                            let (value, words) = match said {
+                                Ok((value, words)) => (value, words),
+                                Err(why) => ("n/a".to_string(), why.to_string()),
+                            };
                             div()
-                                .text_size(px(CAPTION_SIZE))
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(title),
-                        )
-                        .child(figure(value).text_size(px(PAGE_TITLE_SIZE)))
-                        .child(note(words))
-                })),
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .p(px(SPACE_S3))
+                                .rounded(px(RADIUS_LG))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .bg(rgb(SURFACE1))
+                                .child(self::said(
+                                    id.into(),
+                                    tip,
+                                    div()
+                                        .text_size(px(CAPTION_SIZE))
+                                        .text_color(rgb(TEXT_MUTED))
+                                        .child(title),
+                                ))
+                                .child(figure(value).text_size(px(PAGE_TITLE_SIZE)))
+                                .child(note(words))
+                        }),
+                ),
         )
         .child(
             div()

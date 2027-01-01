@@ -286,7 +286,7 @@ fn cards_chips_and_settings_say_what_they_are_and_what_failed(cx: &mut TestAppCo
     tip(
         cx,
         "card-trigger.card",
-        "Double-click or press I for settings",
+        "Drag or ⌥ arrows move it; double-click or I for settings",
     );
     // With no card picked, I says so.
     factory_act(&shell, cx, Act::Pick(Place::Done));
@@ -579,6 +579,58 @@ fn the_done_card_shows_evidence_only_for_what_a_run_proved(cx: &mut TestAppConte
     cx.run_until_parked();
     assert!(cx.debug_bounds(unread).is_some(), "{unread}");
     assert!(cx.debug_bounds(waiting).is_none(), "{waiting}");
+    clean(&a);
+}
+
+/// W77: a run whose record did not read is said, not shown as still waiting.
+#[gpui::test]
+fn the_done_card_says_when_the_runs_record_did_not_read(cx: &mut TestAppContext) {
+    let (a, _) = projects("unread");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("done-unread").is_none());
+    shell.update(cx, |shell, cx| {
+        if let Some(line) = shell.factory() {
+            line.shown.unread = true;
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("done-unread").is_some());
+    clean(&a);
+}
+
+/// K16: the version chip counts the file's commits and opens the overview.
+#[gpui::test]
+fn the_version_chip_opens_the_overview(cx: &mut TestAppContext) {
+    let (a, _) = projects("chip");
+    let file = a.join("spiral.factory.yaml");
+    let text = spiral_core::factory_line::draft::TEMPLATES[0].1;
+    assert!(std::fs::write(&file, text).is_ok());
+    for args in [
+        &["add", "spiral.factory.yaml"][..],
+        &["commit", "-qm", "line"][..],
+    ] {
+        let git = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&a)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .status();
+        assert!(git.is_ok_and(|status| status.success()));
+    }
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    let open = |cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, _| {
+            shell.factory().is_some_and(|line| line.over.is_some())
+        })
+    };
+    assert!(!open(cx));
+    click(cx, "factory-version");
+    assert!(open(cx), "the overview stands over the canvas");
     clean(&a);
 }
 
