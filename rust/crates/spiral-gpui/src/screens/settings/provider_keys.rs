@@ -26,6 +26,16 @@ pub enum Provider {
 
 impl Provider {
     pub const ALL: [Provider; 2] = [Provider::Anthropic, Provider::OpenAi];
+    /// The order the frame has the fields in.
+    pub const SHOWN: [Provider; 2] = [Provider::OpenAi, Provider::Anthropic];
+
+    /// What the frame prints in the empty field.
+    fn shape(self) -> &'static str {
+        match self {
+            Provider::Anthropic => "sk-ant- \u{2026}",
+            Provider::OpenAi => "sk- \u{2026}",
+        }
+    }
 
     /// The agent that reads this key.
     fn agent(self) -> &'static str {
@@ -154,10 +164,10 @@ pub(super) fn section(view: &View, cursor: &Cursor, on: &OnAction) -> impl IntoE
                 .text_color(rgb(ERROR))
                 .child(why)
         }))
-        .children(Provider::ALL.map(|provider| {
+        .children(Provider::SHOWN.map(|provider| {
             let at = provider.at();
             let saved = view.saved[at];
-            let empty = if saved { "Saved in the keychain" } else { "Paste a key, then Save" };
+            let empty = if saved { "Saved in the keychain" } else { provider.shape() };
             let field = &view.fields[at];
             div()
                 .flex()

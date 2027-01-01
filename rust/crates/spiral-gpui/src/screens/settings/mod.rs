@@ -25,7 +25,7 @@ use crate::theme::{
     BORDER, BORDER_STRONG, CONTROL_LINE, CONTROL_SIZE, FONT_DISPLAY, FONT_UI, GROUND,
     HEADING_WEIGHT, INFO, LABEL_SIZE, LABEL_WEIGHT, PAGE_TITLE_LINE, PAGE_TITLE_SIZE,
     RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_LINE, SECTION_TITLE_SIZE, SPACE_S2,
-    SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED, TITLE_WEIGHT,
+    SPACE_S3, SPACE_S4, SPACE_S6, SURFACE1, TEXT, TEXT_MUTED, TEXT_SOFT, TITLE_WEIGHT,
 };
 
 mod about;
@@ -324,6 +324,33 @@ fn layout(chrome: Chrome, view: &View, shown: &[&'static Page], on: &OnAction) -
         )
 }
 
+/// The frame gives the search line and a group's heading more room than a
+/// tab, and hangs the heading's chevron under its words.
+const NAV_SEARCH_LINE: f32 = 26.0;
+const NAV_GROUP_HEIGHT: f32 = 34.0;
+
+fn group_heading(name: &'static str) -> gpui::Div {
+    div()
+        .relative()
+        .flex_shrink_0()
+        .h(px(NAV_GROUP_HEIGHT))
+        .child(nav_item(
+            name.into(),
+            NavItem::Top { heading: false },
+            false,
+        ))
+        .child(
+            div()
+                .absolute()
+                .top(px(13.0))
+                .right(px(10.0))
+                .text_size(px(CONTROL_SIZE))
+                .line_height(px(CONTROL_LINE))
+                .text_color(rgb(TEXT_SOFT))
+                .child("⌄"),
+        )
+}
+
 fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
     let entries = entries(&view.search.text);
     div()
@@ -355,7 +382,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                         .pb(px(6.0))
                         .px(px(10.0))
                         .text_size(px(CONTROL_SIZE))
-                        .line_height(px(CONTROL_LINE))
+                        .line_height(px(NAV_SEARCH_LINE))
                         .text_color(rgb(TEXT))
                         .truncate()
                         .child(view.search.element("⌕ Search", true)),
@@ -383,10 +410,7 @@ fn side_list(view: &View, on: &OnAction) -> impl IntoElement {
                 })
                 .children(entries.into_iter().map(|entry| {
                     match entry {
-                        Entry::Group(name) => {
-                            nav_item(name.into(), NavItem::Top { heading: true }, false)
-                                .into_any_element()
-                        }
+                        Entry::Group(name) => group_heading(name).into_any_element(),
                         Entry::Tab { tab, grouped } => hint(
                             ("settings-tab-tip", tab as usize),
                             format!("Open {} (↑ ↓ step through the tabs)", tab.label()),

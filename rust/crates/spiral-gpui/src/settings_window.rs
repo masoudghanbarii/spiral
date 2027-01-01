@@ -1262,7 +1262,7 @@ impl SettingsWindow {
                     Control::Submission,
                     Control::Changelog,
                 ];
-                let keys = provider_keys::Provider::ALL
+                let keys = provider_keys::Provider::SHOWN
                     .into_iter()
                     .flat_map(|provider| {
                         use provider_keys::Act;

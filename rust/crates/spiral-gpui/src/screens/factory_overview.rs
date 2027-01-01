@@ -127,6 +127,53 @@ fn stat(value: String, name: &'static str) -> impl IntoElement {
         )
 }
 
+fn caption(words: &'static str) -> Div {
+    div()
+        .text_size(px(CAPTION_SIZE))
+        .line_height(px(CAPTION_LINE))
+        .text_color(rgb(TEXT_MUTED))
+        .child(words)
+}
+
+/// The line's steps as the frame's small chips, joined by arrows.
+fn flow(steps: &[&str]) -> Div {
+    let chips = steps.iter().enumerate().map(|(at, step)| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .when(at > 0, |step| step.child(words(TEXT_MUTED).child("→")))
+            .child(
+                words(TEXT_SOFT)
+                    .py(px(2.0))
+                    .px(px(8.0))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .rounded(px(RADIUS_CONTROL))
+                    .child(step.to_string()),
+            )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .py(px(8.0))
+        .px(px(12.0))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .rounded(px(RADIUS_MD))
+        .child(caption("MINI FLOW PREVIEW"))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(4.0))
+                .children(chips),
+        )
+}
+
 /// The three figures, or why there is none.
 fn figures(read: &Overview, now: u64) -> Div {
     if read.runs == 0 {
@@ -170,7 +217,7 @@ fn card(view: &View, line: &Template, on: &OnAction) -> impl IntoElement {
                 .child(line.title.clone()),
         )
         .children(version.map(|read| {
-            words(TEXT_SOFT)
+            words(GOLD400)
                 .px(px(8.0))
                 .border_1()
                 .border_color(rgb(BORDER_STRONG))
@@ -193,7 +240,7 @@ fn card(view: &View, line: &Template, on: &OnAction) -> impl IntoElement {
                 words(WARNING).child(format!("⚠ {} runs do not read.", read.unreadable))
             }),
         )
-        .child(words(TEXT_MUTED).child(steps.join(" → ")))
+        .child(flow(&steps))
         .children(
             line.problem
                 .clone()
@@ -208,14 +255,18 @@ fn card(view: &View, line: &Template, on: &OnAction) -> impl IntoElement {
                 .pt(px(9.0))
                 .border_t_1()
                 .border_color(rgb(BORDER))
-                .child(words(TEXT_SOFT).flex_1().min_w(px(0.0)).child(match story {
-                    Some(last) => format!(
-                        "Last version: {} · {}",
-                        last.subject,
-                        ago(view.now, last.at)
-                    ),
-                    None => "No committed version yet.".into(),
-                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(caption("LAST VERSION STORY"))
+                        .child(words(TEXT_SOFT).child(match story {
+                            Some(last) => {
+                                format!("{} · {}", last.subject, ago(view.now, last.at))
+                            }
+                            None => "No committed version yet.".into(),
+                        })),
+                )
                 .child(button(
                     "overview-canvas",
                     "Open canvas ›",
