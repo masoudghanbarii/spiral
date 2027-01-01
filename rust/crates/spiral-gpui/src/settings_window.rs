@@ -3245,6 +3245,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// Matrix SF3, SF5, SF7, SF26 and SF30: what the pages and the GitHub
+    /// sheet say on hover, on a failure and with nothing to show.
+    #[gpui::test]
+    fn the_listed_pages_and_the_github_sheet_say_tips_errors_and_empties(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        let project = home.join("project");
+        assert!(std::fs::create_dir_all(project.join("AGENTS.md")).is_ok());
+        let folder = project.clone();
+        view.update(cx, |view, _| {
+            view.outside.folder = Rc::new(move |_| Some(folder.clone()));
+            view.outside.edit = Rc::new(|_| Ok(()));
+        });
+        // Knowledge: nothing yet, then a file that cannot be made, then one.
+        open_tab(&view, SettingsTab::Knowledge, cx);
+        assert!(cx.debug_bounds("listed-none").is_some());
+        hovers(cx, "listed-add-1", "Make AGENTS.md in the project's folder");
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(said(&view, cx).as_deref(), Some("The file did not open"));
+        assert!(std::fs::remove_dir(project.join("AGENTS.md")).is_ok());
+        view.update(cx, |view, _| view.toast = None);
+        open_tab(&view, SettingsTab::Knowledge, cx);
+        cx.simulate_keystrokes("tab enter");
+        cx.run_until_parked();
+        assert_eq!(said(&view, cx), None);
+        open_tab(&view, SettingsTab::Knowledge, cx);
+        hovers(cx, "listed-edit-0", "Open this file in your editor");
+        // Profiles: the Edit tip, a file that does not read, and no rows.
+        open_tab(&view, SettingsTab::Profiles, cx);
+        view.update(cx, |view, cx| {
+            let claude = listed::drawn();
+            view.listed = claude;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        hovers(cx, "listed-edit-0", "Open agents.toml in your editor");
+        view.update(cx, |view, cx| {
+            view.listed = Default::default();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("listed-none").is_some());
+        assert!(std::fs::write(home.join("agents.toml"), "not toml [").is_ok());
+        open_tab(&view, SettingsTab::Profiles, cx);
+        let why = view.read_with(cx, |view, _| view.listed.error.clone());
+        let why: &'static str = format!("listed: {}", why.unwrap_or_default()).leak();
+        assert!(cx.debug_bounds(why).is_some(), "{why}");
+        // Privacy is words alone: they are there.
+        open_tab(&view, SettingsTab::Privacy, cx);
+        assert!(cx
+            .debug_bounds("listed: A crash writes a report to the crashes folder in Spiral's home, on this computer only.")
+            .is_some());
+        // The sheet: each button and the field say what they do, and Enter on
+        // the empty field is refused with the reason.
+        open_tab(&view, SettingsTab::Connectors, cx);
+        view.update_in(cx, |view, window, cx| connect(view, "GitHub", window, cx));
+        cx.run_until_parked();
+        let said_of = |does| match does {
+            Does::Close => "Close the sheet (esc)",
+            Does::Authorize => "Sign in, or allow it",
+            Does::MakeKey => "Open the page where a key is made",
+            Does::UseToken => "Write a key in place of signing in (Tab)",
+            Does::SaveToken => "Check the key and keep it (Enter)",
+            Does::Disconnect => "Take the key and the grant away",
+            Does::Reach => "Choose which projects may use it",
+        };
+        for round in 0..2 {
+            let buttons = view.read_with(cx, |view, _| {
+                let sheet = view.connectors.sheet.as_ref();
+                sheet.map_or_else(Vec::new, |sheet| sheet.buttons())
+            });
+            assert!(!buttons.is_empty());
+            for (at, (_, does)) in buttons.into_iter().enumerate() {
+                hovers(cx, &format!("connect-sheet-button-{at}"), said_of(does));
+            }
+            if round == 0 {
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+            }
+        }
+        let key = format!("connect-sheet-tip-{}", Field::Key.at());
+        hovers(cx, &key, "Write or paste it; Enter connects");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(matches!(step(view), Some(sheet::Step::Refused(_))));
+            assert!(view.connectors.connections.is_empty());
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     /// Tab until the sheet is writing into `field`.
     fn tab_to_field(view: &gpui::Entity<SettingsWindow>, cx: &mut VisualTestContext, field: Field) {
         for _ in 0..12 {
