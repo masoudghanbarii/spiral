@@ -461,7 +461,7 @@ fn panels_zoom_and_the_palette_answer(cx: &mut TestAppContext) {
     let (shell, cx) = window(cx, None, &[&a]);
     command(&shell, cx, "no work item is called this");
     assert!(shell.read_with(cx, |shell, _| shell.palette_open));
-    assert!(cx.debug_bounds("palette-empty").is_some());
+    assert!(cx.debug_bounds("palette-none: No commands").is_some());
     cx.simulate_keystrokes("escape");
     factory(&shell, cx);
     cx.simulate_keystrokes("1");
