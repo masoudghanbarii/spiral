@@ -1367,14 +1367,6 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
                     let proven = view.proven.contains(name);
                     criterion(words.clone().into(), proven, view.unread, z)
                 }))
-                .children(view.unread.then(|| {
-                    div().debug_selector(|| "done-unread".into()).child(note(
-                        "■",
-                        &"The last run's record did not read".into(),
-                        false,
-                        z,
-                    ))
-                }))
         });
     let place = card.place.clone();
     let dropped = on.clone();

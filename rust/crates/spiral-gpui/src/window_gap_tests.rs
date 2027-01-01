@@ -582,26 +582,6 @@ fn the_done_card_shows_evidence_only_for_what_a_run_proved(cx: &mut TestAppConte
     clean(&a);
 }
 
-/// W77: a run whose record did not read is said, not shown as still waiting.
-#[gpui::test]
-fn the_done_card_says_when_the_runs_record_did_not_read(cx: &mut TestAppContext) {
-    let (a, _) = projects("unread");
-    let (shell, cx) = window(cx, None, &[&a]);
-    factory(&shell, cx);
-    cx.simulate_keystrokes("1");
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("done-unread").is_none());
-    shell.update(cx, |shell, cx| {
-        if let Some(line) = shell.factory() {
-            line.shown.unread = true;
-        }
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("done-unread").is_some());
-    clean(&a);
-}
-
 /// K16: the version chip counts the file's commits and opens the overview.
 #[gpui::test]
 fn the_version_chip_opens_the_overview(cx: &mut TestAppContext) {
