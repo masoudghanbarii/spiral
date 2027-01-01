@@ -29,6 +29,7 @@
 use crate::client_bundle;
 use crate::client_bundle::ClientState;
 use crate::dora::dora_payload;
+use crate::failure_log::{self, FailureMetadata};
 use crate::metrics::metrics_payload;
 use crate::observe;
 use serde_json::json;
@@ -286,8 +287,9 @@ fn write_persisted_port(home: &Path, port: u16) {
     let written = spiral_store::settings_file::update(home, |fields| {
         fields.insert("dashboard_port".to_string(), port.into());
     });
-    if let Err(error) = written {
-        eprintln!("spiral serve: the port is not saved to settings.json: {error}");
+    if written.is_err() {
+        // Log copy boundary: fixed message + closed metadata only.
+        failure_log::log_failure(&FailureMetadata::new("serve.settings", -1, 0, 0));
     }
 }
 
@@ -1259,6 +1261,12 @@ pub enum StartError {
 impl StartError {
     /// The one line a failed start prints (issue #5246): plain words, no
     /// variant or type name.
+    /// Closed-set metadata for failure logs (issue #5375); `message()`
+    /// remains the unchanged user-facing copy.
+    pub fn failure_log_metadata(&self) -> FailureMetadata {
+        FailureMetadata::new("serve.start", self.exit_code(), 0, 0)
+    }
+
     pub fn message(&self) -> String {
         match self {
             StartError::ForeignBind(host) => refusal_message(host).trim_end().to_string(),
@@ -1739,8 +1747,8 @@ fn migrate_legacy_credentials_once(options: &Options) {
                 report.generation
             );
         }
-        Err(e) => {
-            eprintln!("spiral serve: credential migration deferred: {e}");
+        Err(_) => {
+            failure_log::log_failure(&FailureMetadata::new("serve.credentials", -1, 0, 0));
         }
     }
 }
@@ -2227,8 +2235,8 @@ impl AgentDashboard {
                             );
                         }
                     }
-                    Err(e) => {
-                        eprintln!("spiral serve: store initialization failed: {e}");
+                    Err(_) => {
+                        failure_log::log_failure(&FailureMetadata::new("serve.store", -1, 0, 0));
                     }
                 }
             }
@@ -3005,16 +3013,19 @@ pub fn workitems_payload(home: &str) -> Value {
     // full-cause line in the server's log are correlated by the same id.
     let attempt = new_sync_attempt_id();
     let on_error = |attempt: &SyncAttemptId, reason: String| {
-        // The sanitized surface (issue #198): the safe taxonomy sentence
-        // - bounded to the field's historical 200-char shape - plus the
-        // classification name and the attempt id. The failure's cause
-        // (`reason`) never rides the payload; it goes to the log beside
-        // the same attempt id, where a full cause belongs.
+        // The sanitized surface (issue #198) stays byte-identical; log copy
+        // (issue #5375) is fixed text plus closed metadata, never `reason`.
+        let reason_bytes = reason.len();
         let taxonomy = SyncPlanError::Internal {
             attempt: attempt.clone(),
             reason,
         };
-        eprintln!("workitems {}", taxonomy.detail());
+        failure_log::log_failure(&FailureMetadata::new(
+            "serve.workitems",
+            -1,
+            0,
+            reason_bytes,
+        ));
         serde_json::json!({
             "items": [],
             "parse_errors": 0,
@@ -3040,15 +3051,12 @@ pub fn workitems_payload(home: &str) -> Value {
     };
     let trace_reads = batch.stats.store_ops;
     // Items whose history exists and could not be read (issue #5002):
-    // named, never passed off as empty. The path and cause stay in the log.
+    // named, never passed off as empty. Only lengths reach the log (#5375).
     let unreadable: Vec<String> = batch
         .unreadable()
         .into_iter()
         .map(|(item, fault)| {
-            eprintln!(
-                "workitems attempt {}: unreadable trace for {item}: {fault}",
-                attempt.as_str()
-            );
+            failure_log::log_failure(&FailureMetadata::new("serve.workitems", -1, 0, fault.len()));
             item.to_string()
         })
         .collect();
@@ -3499,9 +3507,9 @@ fn api_memory_search(
     };
     let (canon, spans_by_item) = match read() {
         Ok(read) => read,
-        // The cause (a path, an OS error) goes to the log, never the payload.
-        Err(e) => {
-            eprintln!("memory search: {e}");
+        // Log copy gets closed metadata only; the payload (user copy) is unchanged.
+        Err(_) => {
+            failure_log::log_failure(&FailureMetadata::new("serve.memory", -1, 0, 0));
             return answer(500, serde_json::json!({"error": "memory_unreadable"}));
         }
     };
@@ -3556,10 +3564,15 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
     } else {
         PathBuf::from(home)
     };
-    // The cause (a path, an OS error) goes to the log, never the payload
-    // (issue #5015).
+    // Only stream length reaches the log; the payload copy is unchanged
+    // (issue #5015, #5375).
     let on_error = |cause: String| {
-        eprintln!("scorecards read failed: {cause}");
+        failure_log::log_failure(&FailureMetadata::new(
+            "serve.scorecards",
+            -1,
+            0,
+            cause.len(),
+        ));
         serde_json::json!({
             "scorecards": [],
             "error": "the trace store could not be read",
@@ -3581,7 +3594,12 @@ fn scorecards_payload_for(home: &str, credential: Option<&RequestCredential>) ->
         .unreadable()
         .into_iter()
         .map(|(item, fault)| {
-            eprintln!("scorecards: unreadable trace for {item}: {fault}");
+            failure_log::log_failure(&FailureMetadata::new(
+                "serve.scorecards",
+                -1,
+                0,
+                fault.len(),
+            ));
             item.to_string()
         })
         .collect();
@@ -6225,10 +6243,8 @@ pub fn desktop_manager_for(options: &Options) -> Arc<crate::desktop::DesktopMana
         Ok(store) => store,
         Err(_) => match spiral_store::trace::TraceStore::open(std::env::temp_dir()) {
             Ok(store) => store,
-            Err(error) => {
-                eprintln!(
-                    "spiral serve: desktop manager has no store ({error}); spans will not persist"
-                );
+            Err(_) => {
+                failure_log::log_failure(&FailureMetadata::new("serve.store", -1, 0, 0));
                 // The temp dir is a real directory and open() only
                 // creates subdirectories under it; if that failed too
                 // the process could not run at all. Try once more and
@@ -9190,8 +9206,8 @@ fn api_interrupted_control(
             None,
             None,
         );
-        if let Err(e) = store.append(&resumed) {
-            eprintln!("spiral serve: trace store append failed: {e}");
+        if store.append(&resumed).is_err() {
+            failure_log::log_failure(&FailureMetadata::new("serve.trace_append", -1, 0, 0));
         } else {
             spans.push(resumed);
         }
