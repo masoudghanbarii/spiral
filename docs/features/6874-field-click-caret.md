@@ -1,6 +1,6 @@
 ---
 issue: 6874
-pr: 000
+pr: 6876
 area: ui
 status: shipped
 date: 2026-12-31
