@@ -395,14 +395,10 @@ pub fn validate_proposal(
             proposal.title
         ));
     }
-    for path in &proposal.paths {
-        for frozen in &factory.frozen.paths {
-            if glob_match(frozen, path) {
-                return Err(format!(
-                    "path {path} is under the frozen path {frozen} (ADR-0001 D11)"
-                ));
-            }
-        }
+    if let Some((path, frozen)) = frozen_match(proposal, factory) {
+        return Err(format!(
+            "path {path} is under the frozen path {frozen} (ADR-0001 D11)"
+        ));
     }
     Ok(())
 }
@@ -413,13 +409,32 @@ pub fn frozen_path<'a>(
     proposal: &'a Proposal,
     factory: &crate::factory::Factory,
 ) -> Option<&'a str> {
-    let mut paths = proposal.paths.iter();
-    paths
-        .find(|path| {
-            let mut frozen = factory.frozen.paths.iter();
-            frozen.any(|frozen| glob_match(frozen, path))
-        })
-        .map(String::as_str)
+    frozen_match(proposal, factory).map(|(path, _)| path)
+}
+
+/// A frozen path of `proposal` and the rule it is under. The paths are a
+/// model's words, so each is matched as the file it names: `./a`, `a//b`
+/// and `x/../a` are all `a`.
+fn frozen_match<'a, 'f>(
+    proposal: &'a Proposal,
+    factory: &'f crate::factory::Factory,
+) -> Option<(&'a str, &'f str)> {
+    proposal.paths.iter().find_map(|path| {
+        let mut named = Vec::new();
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    named.pop();
+                }
+                part => named.push(part),
+            }
+        }
+        let named = named.join("/");
+        let mut frozen = factory.frozen.paths.iter();
+        let frozen = frozen.find(|frozen| glob_match(frozen, &named))?;
+        Some((path.as_str(), frozen.as_str()))
+    })
 }
 
 /// The fact that a proposal was stopped at the boundary (matrix W84): a

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use spiral_core::connectors::grants::{reach, Reached};
 use spiral_core::credential_session::format_rfc3339_utc_secs;
-use spiral_core::factory_line::engine::Run;
+use spiral_core::factory_line::engine::{Run, State};
 use spiral_core::factory_line::proof::{Action, Of, Proof};
 use spiral_core::factory_line::triggers::Trigger;
 use spiral_core::factory_line::Line;
@@ -28,6 +28,8 @@ pub struct Shown {
     pub live: BTreeMap<String, String>,
     /// The steps that go no further by themselves, and why.
     pub held: BTreeMap<String, String>,
+    /// The steps the newest run got through, done or failed.
+    pub past: BTreeMap<String, String>,
     /// The criteria that hold.
     pub proven: BTreeSet<String>,
     /// The newest run is there and its record, or a line of it, does not
@@ -71,6 +73,14 @@ pub fn shown(home: &Path, dir: &Path, line: &Line) -> Shown {
     let holds = run.criteria().into_iter();
     let holds = holds.filter(|(_, standing)| standing.holds());
     out.proven = holds.map(|(name, _)| name).collect();
+    for (at, step) in own.steps.iter().enumerate() {
+        let word = match run.last(at).map(|turn| turn.state) {
+            Some(State::Done) => "done",
+            Some(State::Failed) => "failed",
+            _ => continue,
+        };
+        out.past.insert(step.id.clone(), word.into());
+    }
     if run.ended.is_none() {
         let blocked = runs.blocked(&about.id);
         let driven = runs.driven(&about.id);

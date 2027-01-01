@@ -761,3 +761,30 @@ fn the_file_view_says_and_keys_its_presses(cx: &mut TestAppContext) {
     assert!(screen(&shell, cx) == Screen::Factory);
     clean(&a);
 }
+
+/// The file view's step list says what the newest run did with each step.
+#[gpui::test]
+fn the_step_list_says_what_the_newest_run_did(cx: &mut TestAppContext) {
+    let (a, _) = projects("steps-past");
+    let file = a.join("spiral.factory.yaml");
+    let text = spiral_core::factory_line::draft::TEMPLATES[0].1;
+    assert!(std::fs::write(&file, text).is_ok());
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("cmd-shift-y");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("step-state-build: no run yet").is_some());
+    shell.update(cx, |shell, cx| {
+        if let Some(line) = shell.factory() {
+            line.shown.run = Some("r1".into());
+            line.shown.past.insert("build".into(), "done".into());
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("step-state-build: done").is_some());
+    assert!(cx
+        .debug_bounds("step-state-review-draft: not run")
+        .is_some());
+    clean(&a);
+}

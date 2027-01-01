@@ -565,6 +565,12 @@ fn the_standard_line_ships_from_prompt_to_slack() -> Try {
     let again = shop.runner.drive(&id, &patience())?;
     assert_eq!(again.map(|(how, _)| how), Some(How::Done));
     assert_eq!(shop.services.asked("chat.postMessage"), 1);
+    // The newest run's steps read as done, once it has ended too.
+    let line = read(SHIP).map_err(|error| format!("{error:?}"))?;
+    let home = shop.at.path().join("home");
+    let seen = super::shown::shown(&home, &shop.project, &line);
+    assert_eq!(seen.past.get("build").map(String::as_str), Some("done"));
+    assert!(seen.live.is_empty() && seen.held.is_empty());
     Ok(())
 }
 
