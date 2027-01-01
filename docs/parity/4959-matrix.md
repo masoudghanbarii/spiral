@@ -18,13 +18,13 @@ Row IDs are frozen: new rows are appended, retired IDs are not reused. Settings 
 
 | Section | Rows | By status |
 |---|---|---|
-| A. Kite: Main window (20 of 20) | 20 | 7 removed, 7 unverified, 6 works |
-| A. Kite: Menus (10 of 10) | 10 | 10 unverified |
+| A. Kite: Main window (20 of 20) | 20 | 7 removed, 4 unverified, 9 works |
+| A. Kite: Menus (10 of 10) | 10 | 10 works |
 | A. Kite: Settings (30 of 30) | 30 | 10 removed, 6 unverified, 14 works |
 | B. Menu items | 107 | 37 removed, 16 unverified, 54 works |
 | C. Settings items | 291 | 8 blocked, 159 removed, 58 unverified, 66 works |
 | D. Main window controls | 100 | 2 blocked, 3 removed, 20 unverified, 75 works |
-| **Total** | **558** | 10 blocked, 216 removed, 117 unverified, 215 works |
+| **Total** | **558** | 10 blocked, 216 removed, 104 unverified, 228 works |
 
 Click-through of 12-30 (commit 4d990d38, fresh `SPIRAL_HOME`, background control): hover and typing could not be exercised reliably, so no tooltip was proven. W13, W14 and W20 rest on the TKEE and test already recorded on the row plus this click-through.
 
