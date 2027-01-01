@@ -542,6 +542,16 @@ fn the_standard_line_ships_from_prompt_to_slack() -> Try {
     let shown = shown::shown(&home, &shop.project, &read(SHIP)?);
     assert_eq!((shown.proven.len(), shown.live.len()), (5, 0));
     assert!(shown.scopes.iter().all(|row| row.blocked.is_empty()));
+    // A record that does not read is said to be unread, not waiting.
+    let events = spiral_store::line_runs::LineRuns::open(&home)
+        .folder(&id)
+        .map_err(words)?;
+    let events = events.join("events.jsonl");
+    let aside = events.with_extension("aside");
+    std::fs::rename(&events, &aside).map_err(words)?;
+    let lost = shown::shown(&home, &shop.project, &read(SHIP)?);
+    assert!(lost.unread && lost.proven.is_empty() && !shown.unread);
+    std::fs::rename(&aside, &events).map_err(words)?;
     // The same delivery again is the same run, and it is over.
     assert_eq!(shop.begin(SHIP)?, id);
     let again = shop.runner.drive(&id, &patience())?;

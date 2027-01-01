@@ -287,6 +287,8 @@ pub struct View {
     pub heard: Vec<(bool, SharedString)>,
     /// The criteria a run has proven.
     pub proven: BTreeSet<String>,
+    /// The newest run's record does not read.
+    pub unread: bool,
     /// Commits of the file, and proposals that wait.
     pub tally: (usize, Option<usize>),
     /// The templates to choose from, while the project has no line.
@@ -1362,7 +1364,8 @@ fn card(view: &View, at: usize, flow: &ScrollHandle, on: &OnAction) -> impl Into
         .when(!card.criteria.is_empty(), |look| {
             look.child(div().h(px(6.0 * z)))
                 .children(card.criteria.iter().map(|(name, words)| {
-                    criterion(words.clone().into(), view.proven.contains(name), z)
+                    let proven = view.proven.contains(name);
+                    criterion(words.clone().into(), proven, view.unread, z)
                 }))
         });
     let place = card.place.clone();
@@ -1697,10 +1700,11 @@ fn kind_line(card: &Card, live: Option<&SharedString>, held: bool, z: f32) -> im
         })
 }
 
-fn criterion(words: SharedString, proven: bool, z: f32) -> impl IntoElement {
-    let (sign, color, state) = match proven {
-        true => ("✓", SUCCESS, "evidence"),
-        false => ("○", TEXT_MUTED, "waiting"),
+fn criterion(words: SharedString, proven: bool, unread: bool, z: f32) -> impl IntoElement {
+    let (sign, color, state) = match (proven, unread) {
+        (true, _) => ("✓", SUCCESS, "evidence"),
+        (false, true) => ("!", WARNING, "not read"),
+        (false, false) => ("○", TEXT_MUTED, "waiting"),
     };
     let said = format!("criterion-{state}: {words}");
     div()
@@ -2047,6 +2051,7 @@ done:
                 (false, "Not looked yet".into()),
             ],
             proven: ["tests-green".to_string()].into(),
+            unread: false,
             tally: (0, Some(0)),
             ..View::default()
         };
@@ -2077,6 +2082,7 @@ impl Render for Preview {
             text: FRAME_FILE.into(),
             live: BTreeMap::from([("build".into(), "building".into())]),
             proven: line.criteria().into_iter().map(str::to_string).collect(),
+            unread: false,
             tally: (12, Some(2)),
             ..View::default()
         };
