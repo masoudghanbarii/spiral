@@ -292,6 +292,7 @@ fn section(group: Section, searching: bool, cursor: &Cursor, on: &OnAction) -> A
                 ),
             )
             .id((gpui::ElementId::from("connectors-more-tip"), title))
+            .debug_selector(move || format!("connectors-more-tip-{title}"))
             .tooltip(|_, cx| cx.new(|_| Tip("Show the whole group".into())).into())
             .into_any_element(),
         _ => hint.into_any_element(),
