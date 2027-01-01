@@ -1168,6 +1168,8 @@ impl SettingsWindow {
                     if line.edit.run(command, &mut line.text, cx) {
                         cx.notify();
                     }
+                } else {
+                    self.say("Nothing to edit", "Click into a field first.", cx);
                 }
             }
             Command::ClearField => {
@@ -2071,6 +2073,17 @@ mod tests {
         });
         cx.run_until_parked();
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix MI36 to MI41: an Edit line with no field says so here too.
+    #[gpui::test]
+    fn an_edit_line_with_no_field_is_said_in_settings(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        view.update_in(cx, |view, window, cx| view.run(Command::Undo, window, cx));
+        view.read_with(cx, |view, _| {
+            let title = view.toast.as_ref().map(|toast| toast.0.to_string());
+            assert_eq!(title.as_deref(), Some("Nothing to edit"));
+        });
     }
 
     /// Matrix MI4, MI5, MI32 and MI33: the pages those lines open say when
