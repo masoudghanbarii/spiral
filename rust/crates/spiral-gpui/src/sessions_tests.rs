@@ -433,3 +433,40 @@ fn a_command_that_fails_says_how(cx: &mut TestAppContext) {
         assert!(card.is_some_and(|card| card.meta.contains("exit 3")));
     });
 }
+
+#[gpui::test]
+fn a_block_is_selected_by_a_click_and_let_go_by_another(cx: &mut TestAppContext) {
+    let (shell, cx, _) = project(cx, "pick");
+    shell.update_in(cx, |shell, window, cx| {
+        shell.show(Screen::Terminal, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("block-pick-0").is_none(), "no block yet");
+    cx.simulate_input("echo picked");
+    cx.simulate_keystrokes("enter");
+    for _ in 0..200 {
+        cx.executor().advance_clock(super::LISTEN_EVERY);
+        cx.run_until_parked();
+        if !shell.read_with(cx, |shell, _| shell.blocks.running()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    says(
+        cx,
+        "block-pick-0",
+        "Click to select this block, again to let it go",
+    );
+    click(cx, "block-pick-0");
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.blocks.picked()),
+        Some(0..=0)
+    );
+    shell.update_in(cx, |shell, window, cx| {
+        shell.run_menu(super::Command::CopyBlock, window, cx)
+    });
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.is_some_and(|text| text.contains("picked")), "copied");
+    click(cx, "block-pick-0");
+    assert_eq!(shell.read_with(cx, |shell, _| shell.blocks.picked()), None);
+}

@@ -97,6 +97,8 @@ pub enum ShellAction {
     Find(crate::screens::find_bar::Act),
     /// Show the end of a block that runs out of sight.
     JumpToBottom(usize),
+    /// Select the Terminal block clicked, or let it go.
+    PickBlock(usize),
     /// A control, a line or a switch that has nothing behind it yet.
     NotBuilt(std::borrow::Cow<'static, str>),
     /// Pick a folder to add as a project.
@@ -1304,7 +1306,14 @@ fn card_gap() -> f32 {
 }
 
 /// A pane's cards, `pad` from both sides. It fills what is left of a column.
-pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> impl IntoElement {
+/// With `pick`, a click on a card's first line selects the card.
+pub(crate) fn card_list(
+    view: Rc<PaneView>,
+    scroll: &PaneScroll,
+    pad: f32,
+    pick: Option<&OnAction>,
+) -> impl IntoElement {
+    let pick = pick.cloned();
     let look = crate::look::current();
     let first = if look.compact { 12.0 } else { 40.0 };
     let features = font_features(crate::prefs::on(Switch::Ligatures));
@@ -1318,14 +1327,19 @@ pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> im
                     .px(px(pad))
                     .pt(px(if index == 0 { first } else { 0.0 }))
                     .pb(px(card_gap()))
-                    .child(block_card({
-                        let mut block = block_of(card);
-                        if view.picked.as_ref().is_some_and(|all| all.contains(&index)) {
-                            block.border = GOLD400;
-                        }
-                        mark(&mut block, &view, index);
-                        block
-                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .child(block_card({
+                                let mut block = block_of(card);
+                                if view.picked.as_ref().is_some_and(|all| all.contains(&index)) {
+                                    block.border = GOLD400;
+                                }
+                                mark(&mut block, &view, index);
+                                block
+                            }))
+                            .children(pick.as_ref().map(|on| pick_zone(index, on))),
+                    )
                     .when(divided, |row| {
                         row.child(
                             div()
@@ -1345,6 +1359,30 @@ pub(crate) fn card_list(view: Rc<PaneView>, scroll: &PaneScroll, pad: f32) -> im
     .min_h(px(0.0));
     cards.style().text.font_features = features;
     cards
+}
+
+/// The unseen part over a Terminal block's command line that selects it.
+fn pick_zone(index: usize, on: &OnAction) -> impl IntoElement {
+    let on = on.clone();
+    let zone = div()
+        .id(("block-pick", index))
+        .debug_selector(move || format!("block-pick-{index}"))
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(px(if crate::look::current().compact {
+            28.0
+        } else {
+            44.0
+        }))
+        .tooltip(|_, cx| {
+            cx.new(|_| Tip("Click to select this block, again to let it go".into()))
+                .into()
+        });
+    press(zone, Feel::Fitted(RADIUS_LG), move |_, window, cx| {
+        on(ShellAction::PickBlock(index), window, cx)
+    })
 }
 
 /// What the blocks' text asks of its font: nothing, or ligatures off.
@@ -1379,7 +1417,7 @@ pub fn pane_panel(
             .child(view.blank.words())
             .into_any_element()
     } else {
-        card_list(view.clone(), scroll, 32.0).into_any_element()
+        card_list(view.clone(), scroll, 32.0, None).into_any_element()
     };
     let back = compact_button("‹ Work items".into(), ButtonKind::Secondary, 12.0, 4.0);
     let back = match on_close {

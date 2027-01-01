@@ -72,7 +72,12 @@ pub(crate) fn block_list(
         .flex_col()
         .flex_1()
         .min_h(px(0.0))
-        .child(card_list(view.clone(), scroll, pad))
+        .child(card_list(
+            view.clone(),
+            scroll,
+            pad,
+            (view.key == "terminal").then_some(on),
+        ))
         .children(sticky_header(&view, scroll, pad))
         .children(button)
         .into_any_element()
