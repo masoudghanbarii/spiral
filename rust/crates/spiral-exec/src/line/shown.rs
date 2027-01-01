@@ -73,7 +73,10 @@ pub fn shown(home: &Path, dir: &Path, line: &Line) -> Shown {
     let holds = run.criteria().into_iter();
     let holds = holds.filter(|(_, standing)| standing.holds());
     out.proven = holds.map(|(name, _)| name).collect();
-    for (at, step) in own.steps.iter().enumerate() {
+    // While a run goes, a loop may send it back, and an earlier turn's end
+    // no longer says how a step stands.
+    let over = run.ended.is_some();
+    for (at, step) in own.steps.iter().enumerate().filter(|_| over) {
         let word = match run.last(at).map(|turn| turn.state) {
             Some(State::Done) => "done",
             Some(State::Failed) => "failed",

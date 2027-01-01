@@ -413,28 +413,50 @@ pub fn frozen_path<'a>(
 }
 
 /// A frozen path of `proposal` and the rule it is under. The paths are a
-/// model's words, so each is matched as the file it names: `./a`, `a//b`
-/// and `x/../a` are all `a`.
+/// model's words, so the match errs toward refusing: case, spaces,
+/// backticks, backslashes and a line number do not count, nor does what
+/// stands before the frozen part. A wildcard, and a folder that holds a
+/// frozen file, are refused too.
 fn frozen_match<'a, 'f>(
     proposal: &'a Proposal,
     factory: &'f crate::factory::Factory,
 ) -> Option<(&'a str, &'f str)> {
     proposal.paths.iter().find_map(|path| {
-        let mut named = Vec::new();
-        for part in path.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    named.pop();
-                }
-                part => named.push(part),
-            }
-        }
-        let named = named.join("/");
-        let mut frozen = factory.frozen.paths.iter();
-        let frozen = frozen.find(|frozen| glob_match(frozen, &named))?;
+        let named = named(path);
+        let wild = named.iter().any(|part| part.contains(['*', '?', '{', '[']));
+        let frozen = factory.frozen.paths.iter().find(|frozen| {
+            let rule = frozen.to_lowercase();
+            wild || (0..named.len()).any(|from| {
+                let tail = named[from..].join("/");
+                glob_match(&rule, &tail) || rule.starts_with(&format!("{tail}/"))
+            })
+        })?;
         Some((path.as_str(), frozen.as_str()))
     })
+}
+
+/// The segments of the file a proposal's words name, in lower case.
+fn named(path: &str) -> Vec<String> {
+    let plain = path.replace('`', "").replace('\\', "/").to_lowercase();
+    let mut plain = plain.trim();
+    // `file:12` and `file:12:3` name `file`.
+    while let Some((file, line)) = plain.rsplit_once(':') {
+        if line.is_empty() || !line.chars().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        plain = file;
+    }
+    let mut named: Vec<String> = Vec::new();
+    for part in plain.split('/') {
+        match part.trim() {
+            "" | "." => {}
+            ".." => {
+                named.pop();
+            }
+            part => named.push(part.to_string()),
+        }
+    }
+    named
 }
 
 /// The fact that a proposal was stopped at the boundary (matrix W84): a

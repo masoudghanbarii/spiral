@@ -480,7 +480,7 @@ fn factory() -> spiral_core::factory::Factory {
          [release]\nquiet_minutes = 60\n\
          [watch]\nminutes = 10\n\
          [improve]\nmax_open = 3\ntrial_items = 10\nmin_count = 3\nwindow_items = 30\nevery_hours = 24\n\
-         [frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\"]\n\
+         [frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\", \"scripts/ci.sh\"]\n\
          [[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n",
     )
     .expect("the test factory parses")
@@ -521,6 +521,19 @@ fn validate_proposal_rejects_the_violations() {
         "/factory/invariants.toml",
         "docs/../factory/invariants.toml",
         "./.github/workflows/ci.yml",
+        "Factory/Invariants.toml",
+        ".GitHub/workflows/ci.yml",
+        "spiral/factory/invariants.toml",
+        "a/scripts/ci.sh",
+        "/Users/x/spiral/scripts/ci.sh",
+        "../spiral/scripts/ci.sh",
+        " scripts/ci.sh ",
+        "`scripts/ci.sh`",
+        "factory\\invariants.toml",
+        "scripts/ci.sh:12",
+        "scripts/*.sh",
+        "factory/",
+        ".github",
     ] {
         let tried = proposal("owner/name", "test", &[spelled]);
         assert!(validate_proposal(&tried, &factory).is_err(), "{spelled}");
@@ -528,6 +541,10 @@ fn validate_proposal_rejects_the_violations() {
             spiral_core::signatures::frozen_path(&tried, &factory),
             Some(spelled)
         );
+    }
+    for free in ["scripts/ci.sh.md", "docs/factory/notes.md"] {
+        let tried = proposal("owner/name", "tool", &[free]);
+        assert!(validate_proposal(&tried, &factory).is_ok(), "{free}");
     }
     // An unfrozen path is fine.
     assert!(validate_proposal(
