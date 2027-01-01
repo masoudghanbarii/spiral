@@ -2968,6 +2968,7 @@ impl Shell {
                 .map(|one| (one.works, one.words.clone().into()))
                 .collect(),
             proven: line.shown.proven.clone(),
+            unread: line.shown.unread,
             tally: line.tally,
         };
         Some((view, line.flow.clone(), line.file.clone()))

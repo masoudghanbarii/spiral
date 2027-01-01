@@ -30,6 +30,9 @@ pub struct Shown {
     pub held: BTreeMap<String, String>,
     /// The criteria that hold.
     pub proven: BTreeSet<String>,
+    /// The newest run is there and its record does not read, so nothing says
+    /// what it proved.
+    pub unread: bool,
     /// How each trigger does, in the file's order.
     pub triggers: Vec<Heard>,
     pub scopes: Vec<Reached>,
@@ -60,6 +63,7 @@ pub fn shown(home: &Path, dir: &Path, line: &Line) -> Shown {
     };
     let own = runs.yaml(&about.id).ok().and_then(|yaml| read(&yaml).ok());
     let (Some(own), Ok(events)) = (own, runs.events(&about.id)) else {
+        out.unread = true;
         return out;
     };
     let run = Run::of(&own, &events);

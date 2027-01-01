@@ -568,6 +568,17 @@ fn the_done_card_shows_evidence_only_for_what_a_run_proved(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds(proven).is_some(), "{proven}");
+    let unread: &'static str = format!("criterion-not read: {words}").leak();
+    shell.update(cx, |shell, cx| {
+        if let Some(line) = shell.factory() {
+            line.shown.proven.clear();
+            line.shown.unread = true;
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(unread).is_some(), "{unread}");
+    assert!(cx.debug_bounds(waiting).is_none(), "{waiting}");
     clean(&a);
 }
 
