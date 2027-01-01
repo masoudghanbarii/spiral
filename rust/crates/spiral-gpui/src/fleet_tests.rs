@@ -135,6 +135,32 @@ fn each_work_item_control_has_a_key_and_a_tooltip(cx: &mut TestAppContext) {
         press(cx, "escape");
         assert_eq!(pane(&shell, cx), None);
     }
+    // A run log that will not read is not one that is not there (W39).
+    press(cx, "c");
+    shell.update(cx, |shell, _| {
+        shell.follow.read = true;
+        shell.follow.failed = true;
+        shell.refresh_pane();
+        let view = shell.pane_view.as_ref();
+        assert_eq!(
+            view.map(|view| view.blank.words()),
+            Some("The run log could not be read")
+        );
+    });
+    press(cx, "escape");
+    // A browser that will not open says so, with the address (W41).
+    shell.update(cx, |shell, _| {
+        shell.browser = Some(|_| Err("no browser".into()));
+    });
+    press(cx, "o");
+    shell.update(cx, |shell, _| {
+        let said = shell.toast.take().map(|(title, _)| title);
+        assert_eq!(
+            said.as_deref(),
+            Some("The browser did not open https://github.com/no-such-owner/r/issues/3")
+        );
+        shell.browser = None;
+    });
     press(cx, "o");
     let opened = cx.opened_url();
     assert_eq!(

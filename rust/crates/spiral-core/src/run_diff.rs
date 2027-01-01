@@ -137,6 +137,12 @@ impl Change {
         }
     }
 
+    /// A pull request's files are shown, and what its base branch froze
+    /// could not be read, so none of them is marked.
+    pub fn frozen_unread(&self) -> bool {
+        self.pull.is_some() && self.frozen.is_none() && self.files > 0
+    }
+
     /// `+996 −104 · 29 files`, as the frame's "Diff" row.
     pub fn summary(&self) -> String {
         let files = if self.files == 1 { "file" } else { "files" };
@@ -323,6 +329,18 @@ mod tests {
             .collect();
         assert_eq!(marked, [true, false, true]);
         assert!(frozen_paths("not toml [").is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_whose_frozen_paths_went_unread_says_so() {
+        let pull = PullFacts {
+            number: 1,
+            ..PullFacts::default()
+        };
+        let read = |frozen| Change::guarded(None, Some(pull.clone()), DIFF, frozen);
+        assert!(read(None).frozen_unread());
+        assert!(!read(Some(Vec::new())).frozen_unread());
+        assert!(!Change::new(None, None, DIFF).frozen_unread());
     }
 
     #[test]

@@ -1648,7 +1648,9 @@ fn criterion(words: SharedString, proven: bool, z: f32) -> impl IntoElement {
         true => ("✓", SUCCESS, "evidence"),
         false => ("○", TEXT_MUTED, "waiting"),
     };
+    let said = format!("criterion-{state}: {words}");
     div()
+        .debug_selector(move || said)
         .flex()
         .flex_row()
         .items_center()
@@ -1775,7 +1777,14 @@ fn panel(view: &View, file: &ScrollHandle, on: &OnAction) -> impl IntoElement {
                 .text_color(rgb(TEXT))
                 .child(spiral_core::factory_line::FILE_NAME),
         )
-        .child(div().text_color(rgb(state.1)).child(state.0));
+        .child(
+            div()
+                .when(view.problems > 0, |state| {
+                    state.debug_selector(|| "factory-problems".into())
+                })
+                .text_color(rgb(state.1))
+                .child(state.0),
+        );
     let head = div()
         .flex()
         .flex_row()

@@ -35,7 +35,7 @@ use spiral_core::factory_line::{
 use spiral_core::harness::Program;
 use spiral_core::projects::{self, NoStart, OwnKind, OwnSession};
 use spiral_core::run_diff::Change;
-use spiral_core::run_log::{self, LogChunk, RunLog};
+use spiral_core::run_log::{self, RunLog};
 use spiral_core::settings_tabs::SettingsTab;
 use spiral_core::shortcuts::{context, Id};
 use spiral_core::state::fold_batch;
@@ -142,10 +142,16 @@ const FOLLOW_EVERY_SECONDS: u64 = 2;
 const NOTICE_SECONDS: u64 = 15;
 
 /// The agent, the level and the folder the thinking chip speaks of.
+/// Opens a page in the system's browser.
+type Opener = fn(&str) -> Result<(), String>;
+
 type Thought = (Option<String>, &'static str, Option<std::path::PathBuf>);
 
 /// The commands ↑ walks back through, before the oldest one is left.
 const HISTORY_LINES: usize = 100;
+
+/// How far one ⌥ arrow moves the picked card, on the canvas's own scale.
+const NUDGE: i64 = 20;
 
 /// The run log the window follows (issue #3783): the Inspector item's
 /// newest log, read a chunk at a time.
@@ -156,6 +162,8 @@ struct Follow {
     reading: bool,
     /// The first read ended: an empty log now means there is none.
     read: bool,
+    /// The last read failed.
+    failed: bool,
     log: RunLog,
 }
 
@@ -403,6 +411,9 @@ struct Shell {
     session: Screen,
     /// What the last click has to say.
     toast: Option<(String, &'static str)>,
+    /// Hands an address to the system's browser and says whether it took it.
+    /// `None` leaves that to the platform, which says nothing back.
+    browser: Option<Opener>,
     /// The Projects sidebar shows where there is room for it: the person's
     /// own choice, which the window's width never writes (issue #4673).
     left_panel: bool,
@@ -1523,6 +1534,7 @@ impl Shell {
             screen: Screen::NewConversation,
             session: Screen::NewConversation,
             toast: None,
+            browser: (!cfg!(test)).then_some(system_browser as Opener),
             left_panel: true,
             overlay: None,
             logo_menu: false,
@@ -1823,7 +1835,7 @@ impl Shell {
                 window.focus(&self.root_focus, cx);
                 self.edit_command(Command::Paste, cx);
             }
-            ShellAction::OpenChangelog => cx.open_url(CHANGELOG_URL),
+            ShellAction::OpenChangelog => self.browse(CHANGELOG_URL.into(), cx),
             ShellAction::StopReply => self.stop_reply(cx),
             ShellAction::CloseNotice => self.conversation_notice = None,
             // The Settings window's own.
@@ -2646,6 +2658,7 @@ impl Shell {
             return true;
         }
         let back = self.session;
+        let settings_open = self.settings.is_some();
         let Some(line) = self.factory() else {
             return false;
         };
@@ -2673,6 +2686,16 @@ impl Shell {
             "-" if command && !writes => zoom_to(line, line.zoom.farther()),
             "0" if command && !writes => zoom_to(line, Default::default()),
             "space" if !command && !writes => self.hand = true,
+            // Tab walks the cards, so that one can be picked by keys.
+            "tab" if !command && !writes && line.draft.armed.is_none() && !settings_open => {
+                pick_next(line, keys.modifiers.shift)
+            }
+            "left" | "right" | "up" | "down"
+                if keys.modifiers.alt && !command && !writes && line.draft.picked.is_some() =>
+            {
+                let moved = nudge(line, &keys.key);
+                self.say_problem(moved, "The card is where it was.");
+            }
             "left" | "right" | "up" | "down" if !command && !writes => pan_by(line, &keys.key),
             "i" if !command && !writes => match line.draft.picked.clone() {
                 Some(place) => self.inspect(place, cx),
@@ -3060,9 +3083,9 @@ impl Shell {
         self.logo_menu = false;
         match command {
             Command::Settings(tab) => open_settings(Some(tab), cx),
-            Command::Changelog => cx.open_url(CHANGELOG_URL),
-            Command::Documentation => cx.open_url(DOCUMENTATION_URL),
-            Command::ReportIssue => cx.open_url(REPORT_ISSUE_URL),
+            Command::Changelog => self.browse(CHANGELOG_URL.into(), cx),
+            Command::Documentation => self.browse(DOCUMENTATION_URL.into(), cx),
+            Command::ReportIssue => self.browse(REPORT_ISSUE_URL.into(), cx),
             Command::SettingsFile => {
                 self.toast = open_settings_file(cx).map(|(title, body)| (title.into(), body));
             }
@@ -4923,7 +4946,7 @@ impl Shell {
         let next = self.follow.log.next;
         let read_item = item.clone();
         let task = cx.spawn(async move |this, cx| {
-            let chunk: Option<LogChunk> = cx
+            let chunk = cx
                 .background_executor()
                 .spawn(async move { desk::read_log(&read_item, &file, next) })
                 .await;
@@ -4931,14 +4954,16 @@ impl Shell {
                 let mut news = false;
                 if this.follow.item.as_ref() == Some(&item) {
                     let log = &this.follow.log;
-                    let had = (this.follow.read, log.next, log.file.clone());
+                    let had = (this.follow.read, this.follow.failed);
+                    let was = (log.next, log.file.clone());
                     this.follow.reading = false;
                     this.follow.read = true;
-                    if let Some(chunk) = chunk {
+                    this.follow.failed = chunk.is_err();
+                    if let Ok(Some(chunk)) = chunk {
                         this.follow.log.apply(chunk);
                     }
                     let log = &this.follow.log;
-                    news = had != (true, log.next, log.file.clone());
+                    news = had != (true, this.follow.failed) || was != (log.next, log.file.clone());
                 }
                 this.refresh_pane();
                 if news || !this.quiet() {
@@ -5075,7 +5100,39 @@ impl Shell {
             None => ("issues", item.issue),
         };
         let repo = format!("{}/{}", item.owner, item.repo);
-        cx.open_url(&format!("https://github.com/{repo}/{kind}/{number}"));
+        self.browse(format!("https://github.com/{repo}/{kind}/{number}"), cx);
+    }
+
+    /// Open a page, and say so when the system will not (#4959).
+    fn browse(&mut self, page: String, cx: &mut Context<Self>) {
+        let Some(open) = self.browser else {
+            cx.open_url(&page);
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let asked = page.clone();
+            let opened = cx
+                .background_executor()
+                .spawn(async move { open(&asked) })
+                .await;
+            if let Err(why) = opened {
+                eprintln!("spiral-gpui: {why}");
+                let _ = this.update(cx, |this, cx| {
+                    let said = format!("The browser did not open {page}");
+                    this.toast = Some((said, "Open that address by hand."));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The Settings window did not open: say it where the person is.
+    fn no_settings(&mut self, why: String, cx: &mut Context<Self>) {
+        eprintln!("spiral-gpui: no Settings window: {why}");
+        let said = "The Settings window did not open".to_string();
+        self.toast = Some((said, "Choose Settings again."));
+        cx.notify();
     }
 
     /// The item's pull request: as just read, else as the trace has it.
@@ -5154,6 +5211,11 @@ impl Shell {
                         .map(Change::summary)
                         .into_iter()
                         .chain(failed.then(|| "refresh failed".into()))
+                        .chain(
+                            change
+                                .filter(|change| change.frozen_unread())
+                                .map(|_| "frozen paths not read".into()),
+                        )
                         .chain(checked)
                         .collect::<Vec<_>>()
                         .join(" · "),
@@ -5186,7 +5248,15 @@ impl Shell {
                 } else {
                     Vec::new()
                 };
-                let blank = if known && self.follow.read {
+                let failed = known && self.follow.failed;
+                // What is shown from an earlier read stays, and says its age.
+                let subtitle = match failed && !cards.is_empty() {
+                    true => format!("{subtitle} · refresh failed"),
+                    false => subtitle,
+                };
+                let blank = if failed {
+                    Blank::Said("The run log could not be read")
+                } else if known && self.follow.read {
                     Blank::Said("No run log for this item")
                 } else {
                     Blank::Reading("Reading the run log…")
@@ -6971,7 +7041,15 @@ fn open_settings(tab: Option<SettingsTab>, cx: &mut App) {
                             }
                         });
                     }
-                    Err(error) => eprintln!("spiral-gpui: no Settings window: {error:#}"),
+                    Err(error) => {
+                        let why = format!("{error:#}");
+                        match cx.default_global::<Windows>().main {
+                            Some(main) => {
+                                let _ = main.update(cx, |shell, _, cx| shell.no_settings(why, cx));
+                            }
+                            None => eprintln!("spiral-gpui: no Settings window: {why}"),
+                        }
+                    }
                 }
             });
         })
@@ -7126,6 +7204,20 @@ fn answer_quit(cx: &mut App) {
 }
 
 /// Open the settings file, or say why not.
+/// Hand a page to the system's browser, and wait for its answer.
+fn system_browser(page: &str) -> Result<(), String> {
+    let program = match cfg!(target_os = "macos") {
+        true => "open",
+        false => "xdg-open",
+    };
+    let status = std::process::Command::new(program).arg(page).status();
+    match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("{program} {page}: {status}")),
+        Err(error) => Err(format!("{program} {page}: {error}")),
+    }
+}
+
 fn open_settings_file(cx: &mut App) -> Option<(&'static str, &'static str)> {
     let home = spiral_home();
     let explained = prefs::explain(&home);
@@ -7257,6 +7349,60 @@ fn pan_by(line: &mut Factory, key: &str) {
     let to = line.flow.offset() + gpui::point(px(x), px(y));
     line.flow
         .set_offset(gpui::point(to.x.min(px(0.0)), to.y.min(px(0.0))));
+}
+
+/// ⌥ and an arrow move the picked card one step, as a drag does: every
+/// other card is held where it is drawn.
+fn nudge(line: &mut Factory, key: &str) -> Result<(), spiral_core::factory_line::Problem> {
+    use spiral_core::factory_line::canvas;
+    let Some(picked) = line.draft.picked.clone() else {
+        return Ok(());
+    };
+    let shown = canvas::canvas(line.draft.line());
+    let drawn = line.drawn.borrow().clone();
+    let mut held: Vec<(Place, (i64, i64))> = shown
+        .cards
+        .iter()
+        .filter_map(|card| Some((card.place.clone(), *drawn.get(&card.place.key())?)))
+        .collect();
+    let Some(at) = held.iter().position(|(place, _)| *place == picked) else {
+        return Ok(());
+    };
+    let (place, (x, y)) = held.remove(at);
+    let to = match key {
+        "left" => (x - NUDGE, y),
+        "right" => (x + NUDGE, y),
+        "up" => (x, y - NUDGE),
+        _ => (x, y + NUDGE),
+    };
+    // Last, so that it stays the picked one.
+    held.push((place, to));
+    line.draft.put_cards(&held)?;
+    reveal(line);
+    Ok(())
+}
+
+/// Pick the card after the picked one, or before it.
+fn pick_next(line: &mut Factory, back: bool) {
+    let shown = spiral_core::factory_line::canvas::canvas(line.draft.line());
+    let count = shown.cards.len();
+    if count == 0 {
+        return;
+    }
+    let at = shown
+        .cards
+        .iter()
+        .position(|card| Some(&card.place) == line.draft.picked.as_ref());
+    let to = match (at, back) {
+        (None, false) => 0,
+        (None, true) => count - 1,
+        (Some(at), false) => (at + 1) % count,
+        (Some(at), true) => (at + count - 1) % count,
+    };
+    if let Some(card) = shown.cards.get(to) {
+        line.draft.pick(card.place.clone());
+        reveal(line);
+    }
 }
 
 /// The canvas's keys for wiring. `w` takes the picked card's next port in
@@ -8762,6 +8908,16 @@ mod tests {
         assert_eq!(target(&shell, cx), Some(2));
         shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
         cx.simulate_input("merged");
+        // W100: the row says what ⏎ does, and on which item.
+        cx.run_until_parked();
+        let words = shell.read_with(cx, |shell, cx| {
+            let rows = shell.palette_rows(cx);
+            rows.first()
+                .map(|(label, status, _)| format!("Open {label} ({status})"))
+        });
+        assert!(words.is_some(), "the item is listed");
+        let words = words.unwrap_or_default().leak();
+        super::shell_gap_tests::tip(cx, "palette-row-0", words);
         cx.simulate_keystrokes("down enter");
         assert_eq!(target(&shell, cx), Some(1));
         shell.read_with(cx, |shell, _| assert!(!shell.palette_open));

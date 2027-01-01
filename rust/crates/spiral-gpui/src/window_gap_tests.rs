@@ -476,3 +476,144 @@ fn panels_zoom_and_the_palette_answer(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("said: Add a project folder").is_some());
     clean(&a);
 }
+
+/// W4 and W25: what the system would not open is said in the window.
+#[gpui::test]
+fn a_window_or_a_page_that_will_not_open_is_said(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    shell.update(cx, |shell, cx| shell.no_settings("no display".into(), cx));
+    heard(&shell, cx, "The Settings window did not open");
+    shell.update(cx, |shell, _| {
+        shell.browser = Some(|_| Err("no browser".into()));
+    });
+    act(&shell, cx, ShellAction::OpenChangelog);
+    heard(&shell, cx, "The browser did not open https://");
+    assert!(cx.opened_url().is_none());
+}
+
+/// W45: Tab picks a card and ⌥ with an arrow moves it, into the file.
+#[gpui::test]
+fn a_card_is_picked_and_moved_by_keys(cx: &mut TestAppContext) {
+    let (a, _) = projects("nudge");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    let picked = |cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, _| {
+            let line = shell.factory()?;
+            let place = line.draft.picked.clone()?;
+            let at = line.drawn.borrow().get(&place.key()).copied()?;
+            Some((place, at))
+        })
+    };
+    assert!(picked(cx).is_none(), "nothing is picked yet");
+    let before = line(&shell, cx);
+    cx.simulate_keystrokes("alt-right");
+    assert_eq!(line(&shell, cx), before, "no card, no move");
+    cx.simulate_keystrokes("tab tab");
+    let second = picked(cx).map(|one| one.0);
+    cx.simulate_keystrokes("shift-tab");
+    assert_ne!(picked(cx).map(|one| one.0), second);
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    let was = picked(cx);
+    assert!(was.is_some(), "a card is picked");
+    let Some((place, (x, y))) = was else { return };
+    cx.simulate_keystrokes("alt-right");
+    cx.run_until_parked();
+    assert_eq!(picked(cx), Some((place.clone(), (x + 20, y))));
+    cx.simulate_keystrokes("alt-down");
+    cx.run_until_parked();
+    assert_eq!(picked(cx), Some((place, (x + 20, y + 20))));
+    assert_ne!(line(&shell, cx), before, "the place is in the file");
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    let saved = std::fs::read_to_string(a.join("spiral.factory.yaml")).unwrap_or_default();
+    assert_eq!(saved, line(&shell, cx));
+    clean(&a);
+}
+
+/// W77: a criterion of the Done card waits until a run has proven it.
+#[gpui::test]
+fn the_done_card_shows_evidence_only_for_what_a_run_proved(cx: &mut TestAppContext) {
+    let (a, _) = projects("done");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    let first = shell.update(cx, |shell, _| {
+        let line = shell.factory()?;
+        let shown = spiral_core::factory_line::canvas::canvas(line.draft.line());
+        let mut criteria = shown.cards.iter().flat_map(|card| card.criteria.clone());
+        criteria.next()
+    });
+    assert!(first.is_some(), "the template says when it is done");
+    let Some((name, words)) = first else { return };
+    let waiting: &'static str = format!("criterion-waiting: {words}").leak();
+    let proven: &'static str = format!("criterion-evidence: {words}").leak();
+    assert!(cx.debug_bounds(waiting).is_some(), "{waiting}");
+    assert!(cx.debug_bounds(proven).is_none());
+    shell.update(cx, |shell, cx| {
+        if let Some(line) = shell.factory() {
+            line.shown.proven.insert(name);
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(proven).is_some(), "{proven}");
+    clean(&a);
+}
+
+/// W66: the canvas and the file both say a line that does not read.
+#[gpui::test]
+fn switching_views_keeps_saying_what_is_wrong(cx: &mut TestAppContext) {
+    let (a, _) = projects("wrong");
+    let file = a.join("spiral.factory.yaml");
+    assert!(std::fs::write(&file, "nonsense: [").is_ok());
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    assert!(cx.debug_bounds("factory-problems").is_some(), "the canvas");
+    cx.simulate_keystrokes("cmd-shift-y");
+    cx.run_until_parked();
+    assert!(screen(&shell, cx) == Screen::FactoryFile);
+    cx.simulate_keystrokes("cmd-shift-y");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("factory-problems").is_some(), "and back");
+    clean(&a);
+}
+
+/// W104: a store that cannot be read is said, and nothing offers an archive.
+#[gpui::test]
+fn an_unreadable_store_offers_no_archive(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    command(&shell, cx, "focus work items");
+    shell.update(cx, |shell, cx| {
+        shell.healthy = Some(false);
+        shell.unreadable = true;
+        assert!(shell.state.items.is_empty());
+        assert_eq!(shell.blank().words(), "The trace store cannot be read");
+        assert!(shell.archived_chip().is_none());
+        cx.notify();
+    });
+}
+
+/// W35: a palette row says what it is and its key under the pointer.
+#[gpui::test]
+fn a_palette_row_says_what_it_does(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_palette(window, cx);
+    });
+    cx.simulate_input("settings");
+    cx.run_until_parked();
+    let words = shell.update(cx, |shell, cx| {
+        let rows = shell.palette_rows(cx);
+        rows.first().map(|(label, keys, _)| match keys.is_empty() {
+            true => label.to_string(),
+            false => format!("{label} ({keys})"),
+        })
+    });
+    assert!(words.is_some(), "a row is listed");
+    tip(cx, "palette-row-0", words.unwrap_or_default().leak());
+}

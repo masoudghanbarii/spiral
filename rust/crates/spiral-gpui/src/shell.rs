@@ -2799,6 +2799,15 @@ pub fn command_palette(
                 row
             };
             // A click runs the row under it, as ⏎ does (issue #3950).
+            // The whole of a row the palette cuts short, and what ⏎ does.
+            let tip: SharedString = match (&action, shortcut.is_empty()) {
+                (PaletteAction::OpenItem { .. }, _) => format!("Open {label} ({shortcut})").into(),
+                (_, true) => label.clone(),
+                (_, false) => format!("{label} ({shortcut})").into(),
+            };
+            let row = row
+                .debug_selector(move || format!("palette-row-{index}"))
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into());
             list = list.child(press(row, Feel::Fitted(0.0), move |_, window, cx| {
                 on_pick(action.clone(), window, cx)
             }));
