@@ -38,6 +38,8 @@ fn sticky_header(view: &PaneView, scroll: &PaneScroll, pad: f32) -> Option<gpui:
             .font_family(FONT_MONO)
             .text_size(px(CAPTION_SIZE))
             .truncate()
+            // A click here is not one on the block that lies under it.
+            .block_mouse_except_scroll()
             .debug_selector(|| "sticky-header".into())
             .child(card.title.clone()),
     )
