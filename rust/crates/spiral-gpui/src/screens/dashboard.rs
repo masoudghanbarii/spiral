@@ -424,7 +424,7 @@ fn interventions(report: &Report) -> gpui::Div {
         ));
     };
     let total = report.interventions_total();
-    let per_run = (report.runs > 0).then(|| total as f64 / report.runs as f64);
+    let per_run = (report.runs > 0).then_some(total as f64 / report.runs as f64);
     panel
         .child(figure(match per_run {
             Some(rate) => format!("{rate:.1} per run"),

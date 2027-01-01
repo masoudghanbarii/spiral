@@ -1,7 +1,7 @@
 //! The Settings window: a window of its own beside the main one, as the Kite
 //! frame "Settings - Pop-up window" draws it. It never blocks the main window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -77,9 +77,44 @@ pub type Folder = Rc<dyn Fn(&mut App) -> Option<PathBuf>>;
 /// What the window needs from outside it.
 #[derive(Clone)]
 pub struct Outside {
+    pub edit: EditFile,
+    pub pick: PickFolder,
     pub forward: Forward,
     pub folder: Folder,
     pub connector: Connector,
+}
+
+/// Shows a file in the text editor.
+pub type EditFile = Rc<dyn Fn(&Path) -> Result<(), String>>;
+
+/// Asks for a folder; `None` is the person saying no.
+pub type PickFolder = Rc<dyn Fn(&mut App) -> Task<Result<Option<PathBuf>, String>>>;
+
+/// The real [`EditFile`].
+pub fn edit_file(path: &Path) -> Result<(), String> {
+    let mut child = listed::editor(path)
+        .spawn()
+        .map_err(|why| why.to_string())?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// The real [`PickFolder`]: the system's folder picker.
+pub fn pick_folder(cx: &mut App) -> Task<Result<Option<PathBuf>, String>> {
+    let asked = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Allow".into()),
+    });
+    cx.background_executor().spawn(async move {
+        match asked.await {
+            Ok(Ok(chosen)) => Ok(chosen.and_then(|all| all.into_iter().next())),
+            Ok(Err(why)) => Err(why.to_string()),
+            // The window went away with the question.
+            Err(_) => Ok(None),
+        }
+    })
 }
 
 /// The connecting under way. Dropping it stops the wait.
@@ -274,12 +309,11 @@ impl SettingsWindow {
                 let folder = (self.outside.folder)(cx);
                 let home = self.outside.connector.home();
                 match listed::prepare(file, home, folder.as_deref()) {
-                    Ok(path) => match listed::editor(&path).spawn() {
-                        Ok(mut child) => {
-                            std::thread::spawn(move || child.wait());
+                    Ok(path) => {
+                        if let Err(why) = (self.outside.edit)(&path) {
+                            self.say("The file did not open", why, cx);
                         }
-                        Err(why) => self.say("The file did not open", why.to_string(), cx),
-                    },
+                    }
                     Err(why) => self.say("The file did not open", why, cx),
                 }
                 self.read_page(cx);
@@ -622,16 +656,17 @@ impl SettingsWindow {
 
     /// Ask which folder a run may put files into, then allow it.
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Allow".into()),
-        });
+        let chosen = (self.outside.pick)(cx);
         cx.spawn(async move |this, cx| {
-            let chosen = chosen.await.ok().and_then(Result::ok).flatten();
-            let Some(folder) = chosen.and_then(|all| all.into_iter().next()) else {
-                return;
+            let folder = match chosen.await {
+                Ok(Some(folder)) => folder,
+                Ok(None) => return,
+                Err(why) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.say("The folder picker did not open", why, cx)
+                    });
+                    return;
+                }
             };
             let _ = this.update(cx, |this, cx| {
                 // Another sheet may be open by now, and it was not asked.
@@ -1561,6 +1596,8 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&home);
         let outside = Outside {
+            edit: Rc::new(|_| Ok(())),
+            pick: Rc::new(|_| Task::ready(Ok(None))),
             forward,
             folder: Rc::new(|_| None),
             connector: Connector::new(home, vault, http),
@@ -2906,5 +2943,325 @@ mod tests {
             assert!(std::fs::remove_file(home.join("connections.json")).is_ok());
         }
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Tab until the keyboard is on `want`, on the sheet while one is open.
+    fn tab_to(view: &gpui::Entity<SettingsWindow>, cx: &mut VisualTestContext, want: ShellAction) {
+        for _ in 0..90 {
+            cx.simulate_keystrokes("tab");
+            let at = view.read_with(cx, |view, _| match view.connectors.sheet {
+                Some(_) => view.sheet_cursor.clone(),
+                None => view.tab_at.at.clone(),
+            });
+            if at.as_ref() == Some(&want) {
+                return;
+            }
+        }
+        panic!("Tab never reaches {want:?}");
+    }
+
+    fn said(view: &gpui::Entity<SettingsWindow>, cx: &VisualTestContext) -> Option<String> {
+        view.read_with(cx, |view, _| {
+            view.toast.as_ref().map(|toast| toast.0.to_string())
+        })
+    }
+
+    /// Matrix SI143, SI144 and SI298: each button opens its file in the
+    /// editor, by the keys, and says why when the editor does not.
+    #[gpui::test]
+    fn each_add_and_edit_button_opens_its_file_by_the_keys(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        let toml = "[servers.docs]\ncommand = [\"d\"]\n";
+        assert!(std::fs::write(home.join("mcp.toml"), toml).is_ok());
+        let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+        let seen = opened.clone();
+        view.update(cx, |view, _| {
+            view.outside.edit = Rc::new(move |path| {
+                seen.borrow_mut().push(path.to_path_buf());
+                Ok(())
+            });
+        });
+        for (tab, file) in [
+            (SettingsTab::Profiles, "agents.toml"),
+            (SettingsTab::McpServers, "mcp.toml"),
+        ] {
+            open_tab(&view, tab, cx);
+            let buttons: Vec<ShellAction> = view.read_with(cx, |view, _| {
+                let stops = view.stops().into_iter();
+                stops
+                    .filter(|stop| matches!(stop, ShellAction::Listed(listed::Act::Open(_))))
+                    .collect()
+            });
+            assert!(!buttons.is_empty(), "{tab:?} has no button");
+            for button in buttons {
+                open_tab(&view, tab, cx);
+                let before = opened.borrow().len();
+                tab_to(&view, cx, button);
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                assert_eq!(opened.borrow().len(), before + 1);
+                assert!(opened
+                    .borrow()
+                    .last()
+                    .is_some_and(|path| path.ends_with(file)));
+                assert!(home.join(file).is_file(), "{file} is made first");
+                assert_eq!(said(&view, cx), None);
+            }
+        }
+        view.update(cx, |view, _| {
+            view.outside.edit = Rc::new(|_| Err("no editor".into()));
+        });
+        open_tab(&view, SettingsTab::Profiles, cx);
+        cx.simulate_keystrokes("tab enter");
+        assert_eq!(said(&view, cx).as_deref(), Some("The file did not open"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI220: the keys ask for a folder, which is then the one allowed;
+    /// a picker that does not open says so and one turned down allows nothing.
+    #[gpui::test]
+    fn a_folder_is_picked_by_the_keys(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        let folder = home.join("project");
+        assert!(std::fs::create_dir_all(&folder).is_ok());
+        let act = ShellAction::Connectors;
+        let answer: Rc<RefCell<Result<Option<PathBuf>, String>>> = Rc::new(RefCell::new(Ok(None)));
+        let given = answer.clone();
+        view.update(cx, |view, cx| {
+            view.outside.pick = Rc::new(move |_| Task::ready(given.borrow().clone()));
+            for group in spiral_core::connectors::page::sections(
+                &Default::default(),
+                Default::default(),
+                "",
+                &Default::default(),
+            ) {
+                let open = spiral_core::connectors::page::Fold::Open;
+                view.connectors.folds.insert(group.title, open);
+            }
+            cx.notify();
+        });
+        open_tab(&view, SettingsTab::Connectors, cx);
+        view.update(cx, |view, cx| {
+            for group in spiral_core::connectors::page::sections(
+                &Default::default(),
+                Default::default(),
+                "",
+                &Default::default(),
+            ) {
+                let open = spiral_core::connectors::page::Fold::Open;
+                view.connectors.folds.insert(group.title, open);
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        hovers(cx, "connect-tip-Folders", "Connect Folders");
+        tab_to(&view, cx, act(Act::Connect("Folders")));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        hovers(cx, "connect-sheet-button-1", "Sign in, or allow it");
+        let allow = |view: &gpui::Entity<SettingsWindow>, cx: &mut VisualTestContext| {
+            tab_to(view, cx, act(Act::Sheet(Does::Authorize)));
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        allow(&view, cx);
+        assert_eq!(said(&view, cx), None);
+        view.read_with(cx, |view, _| {
+            assert!(view.connectors.connections.is_empty())
+        });
+        *answer.borrow_mut() = Err("no picker".into());
+        allow(&view, cx);
+        assert_eq!(
+            said(&view, cx).as_deref(),
+            Some("The folder picker did not open")
+        );
+        *answer.borrow_mut() = Ok(Some(folder.clone()));
+        allow(&view, cx);
+        view.read_with(cx, |view, _| {
+            let kept = view.connectors.connections.get(connect::FOLDERS);
+            let allowed = kept.and_then(|one| std::fs::canonicalize(&one.account).ok());
+            assert_eq!(allowed, std::fs::canonicalize(&folder).ok());
+            assert!(allowed.is_some());
+        });
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Matrix SI222 to SI289: for every connector, the keys alone connect it,
+    /// narrow it, take it away and connect it again, and each button says what
+    /// it does. The service is a stand-in that takes any key: only a real
+    /// token shows that the real one takes it.
+    #[gpui::test]
+    fn every_connector_answers_the_keys_and_says_what_it_does(cx: &mut TestAppContext) {
+        use spiral_exec::connect::vault::Vault;
+        let vault = Arc::new(Memory::default());
+        let (view, _, cx) = window_of(cx, Arc::new(Anyone), vault.clone());
+        let home = view.read_with(cx, |view, _| view.outside.connector.home().to_path_buf());
+        let project = home.join("project");
+        assert!(std::fs::create_dir_all(&project).is_ok());
+        let folder = project.clone();
+        let allowed = project.clone();
+        view.update(cx, |view, _| {
+            view.outside.folder = Rc::new(move |_| Some(folder.clone()));
+            view.outside.pick = Rc::new(move |_| Task::ready(Ok(Some(allowed.clone()))));
+        });
+        let act = ShellAction::Connectors;
+        for manifest in spiral_core::connectors::manifests() {
+            let (name, id) = (manifest.name.as_str(), manifest.id.as_str());
+            let name: &'static str = name.to_string().leak();
+            open_tab(&view, SettingsTab::Connectors, cx);
+            view.update(cx, |view, cx| {
+                for group in spiral_core::connectors::page::sections(
+                    &Default::default(),
+                    Default::default(),
+                    "",
+                    &Default::default(),
+                ) {
+                    let open = spiral_core::connectors::page::Fold::Open;
+                    view.connectors.folds.insert(group.title, open);
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            hovers(
+                cx,
+                &format!("connect-tip-{name}"),
+                &format!("Connect {name}"),
+            );
+            // Twice over: the second time is the reconnect.
+            for _ in 0..2 {
+                tab_to(&view, cx, act(Act::Connect(name)));
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                let fields = view.read_with(cx, |view, _| {
+                    let sheet = view.connectors.sheet.as_ref();
+                    sheet.map(|sheet| (sheet.step == sheet::Step::Ready, sheet.fields()))
+                });
+                let Some((signs_in, mut fields)) = fields else {
+                    panic!("{name} opens no sheet");
+                };
+                let local = manifest.auth().is_some_and(|auth| auth.flow == Flow::Local);
+                if local {
+                    tab_to(&view, cx, act(Act::Sheet(Does::Authorize)));
+                } else if signs_in {
+                    // Tab asks for a key in place of signing in.
+                    cx.simulate_keystrokes("tab");
+                    fields = view.read_with(cx, |view, _| {
+                        view.connectors
+                            .sheet
+                            .as_ref()
+                            .map_or_else(Vec::new, |s| s.fields())
+                    });
+                }
+                for field in fields {
+                    tab_to_field(&view, cx, field);
+                    cx.simulate_input(match field {
+                        Field::Host if id == "jira" => "acme.atlassian.net",
+                        Field::Host => "api.example.com",
+                        Field::Account => "ada@example.com",
+                        Field::Key => "s3cretkey",
+                    });
+                }
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                view.read_with(cx, |view, _| {
+                    assert!(view.connectors.connections.contains_key(id), "{name}");
+                });
+                hovers(
+                    cx,
+                    "connect-sheet-reach-tip-0",
+                    "Choose which projects may use it",
+                );
+                tab_to(&view, cx, act(Act::Sheet(Does::Reach)));
+                cx.simulate_keystrokes("enter");
+                view.read_with(cx, |view, _| {
+                    let reach = view.connectors.connections.get(id).map(|one| &one.reach);
+                    assert!(matches!(reach, Some(Reach::Projects(_))), "{name}");
+                });
+                hovers(
+                    cx,
+                    "connect-sheet-button-0",
+                    "Take the key and the grant away",
+                );
+                tab_to(&view, cx, act(Act::Sheet(Does::Disconnect)));
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                view.read_with(cx, |view, _| {
+                    assert!(view.connectors.connections.is_empty(), "{name}");
+                });
+                assert_eq!(vault.get(id).map(|key| key.is_some()), Ok(false), "{name}");
+            }
+        }
+        // With no project there is nothing to narrow to, and no link for it.
+        view.update(cx, |view, _| view.outside.folder = Rc::new(|_| None));
+        view.update_in(cx, |view, window, cx| {
+            view.show(SettingsTab::Connectors, cx);
+            connect(view, "GitHub", window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("connect-sheet-reach-tip-0").is_none());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Tab until the sheet is writing into `field`.
+    fn tab_to_field(view: &gpui::Entity<SettingsWindow>, cx: &mut VisualTestContext, field: Field) {
+        for _ in 0..12 {
+            let on = view.read_with(cx, |view, _| view.typing);
+            if on == Some(Search::Sheet(field)) {
+                return;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        panic!("Tab never writes into {field:?}");
+    }
+
+    /// Matrix SI155, SI179, SI181, SI184, SI165 and SI166: what each switch and
+    /// key field of the agent page says, and what an empty key field shows.
+    #[gpui::test]
+    fn the_agent_page_says_each_control_and_an_empty_key(cx: &mut TestAppContext) {
+        let (view, _, cx) = window(cx);
+        open_tab(&view, SettingsTab::SpiralAgent, cx);
+        for (part, tip) in [
+            ("hints", "The hints and the placeholder of the prompt bar"),
+            ("tips", "The keys a new conversation tells about"),
+            ("changelog", "The latest updates card of a new conversation"),
+            (
+                "submission",
+                "Press to change what a prompt does during a reply",
+            ),
+        ] {
+            hovers(cx, &format!("tipped-setting-{part}"), tip);
+        }
+        for at in 0..2 {
+            let empty: &'static str = format!("key-empty-{at}").leak();
+            assert!(cx.debug_bounds(empty).is_some(), "{empty}");
+            hovers(
+                cx,
+                &format!("key-tip-{at}"),
+                "Write or paste the key; Enter saves it",
+            );
+            hovers(
+                cx,
+                &format!("key-save-{at}"),
+                "Keep the key in the keychain",
+            );
+        }
+        // Enter on an empty field keeps nothing, and says why.
+        tab_to(
+            &view,
+            cx,
+            ShellAction::Key(provider_keys::Act::Save(provider_keys::Provider::Anthropic)),
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.saved.0, [false, false]);
+            assert!(
+                view.toast.is_some() || view.saved.1.is_some(),
+                "nothing is said"
+            );
+        });
     }
 }

@@ -337,7 +337,17 @@ fn the_thinking_chip_opens_the_levels_and_picks_one(cx: &mut TestAppContext) {
     );
     click(cx, "pick-0");
     assert_eq!(level(cx), Some("low"));
-    // An agent with no levels says so.
+    // An agent with no levels says so, to ⇧↑ as in the picker.
+    shell.update(cx, |shell, cx| {
+        assert!(shell.talk.choose(Some(("cat".into(), Program::Custom))));
+        shell.conversation_notice = None;
+        cx.notify();
+    });
+    press(cx, Id::ThinkingUp);
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.conversation_notice.map(|one| one.0)),
+        Some("No thinking level here")
+    );
     shell.update_in(cx, |shell, window, cx| {
         assert!(shell.talk.choose(Some(("cat".into(), Program::Custom))));
         shell.open_picker(Menu::Thinking, window, cx);

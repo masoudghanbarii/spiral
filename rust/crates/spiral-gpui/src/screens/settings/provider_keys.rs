@@ -187,6 +187,9 @@ pub(super) fn section(view: &View, cursor: &Cursor, on: &OnAction) -> impl IntoE
                                     div()
                                         .line_height(px(16.0))
                                         .text_color(rgb(TEXT))
+                                        .when(field.text.is_empty(), |line| {
+                                            line.debug_selector(move || format!("key-empty-{at}"))
+                                        })
                                         .child(field.element(empty, true)),
                                 ),
                             )),
