@@ -197,6 +197,29 @@ fn the_mouse_buttons_go_back_and_forward(cx: &mut TestAppContext) {
     }
 }
 
+/// W61: a click anywhere on New session keeps the project; Remove has its own
+/// room beside it.
+#[gpui::test]
+fn new_session_never_takes_the_project_off(cx: &mut TestAppContext) {
+    let (a, b) = projects("overlap");
+    let (shell, cx) = window(cx, None, &[&a, &b]);
+    let folders =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.state.desk.folders.len());
+    let row = cx.debug_bounds("said: Start a blank session; the others stay");
+    let remove = cx.debug_bounds("project-remove-0");
+    let (Some(row), Some(remove)) = (row, remove) else {
+        panic!("the open project draws both presses");
+    };
+    assert!(row.right() <= remove.left(), "{row:?} {remove:?}");
+    let end = gpui::point(row.right() - gpui::px(2.0), row.center().y);
+    for at in [row.center(), end] {
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(folders(cx), 2);
+    }
+    let _ = std::fs::remove_dir_all(a.parent().unwrap_or(&a));
+}
+
 /// W10, W61 and M9: the sidebar's and the logo's buttons say what they do,
 /// and the palette adds and removes a project.
 #[gpui::test]

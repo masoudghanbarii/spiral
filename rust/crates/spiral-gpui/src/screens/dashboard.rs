@@ -851,11 +851,13 @@ pub fn dashboard(view: &View, scroll: &gpui::ScrollHandle, on: &OnAction) -> imp
                     .relative()
                     .flex_shrink_0()
                     .h(px(0.0))
+                    // Takes back the gap above it, so nothing moves.
+                    .mt(px(-SPACE_S3))
                     .child(gpui::deferred(
                         div()
                             .absolute()
                             .right(px(0.0))
-                            .top(px(-SPACE_S2))
+                            .top(px(SPACE_S3 - SPACE_S2))
                             .occlude()
                             .child(calendar(open, &report, view.today, on)),
                     )),

@@ -240,9 +240,7 @@ fn said(
 fn remove_press(at: usize, key: String, on: &OnAction) -> impl IntoElement {
     let on = on.clone();
     div()
-        .absolute()
-        .right(px(0.0))
-        .top(px(0.0))
+        .flex_shrink_0()
         .opacity(0.0)
         .group_hover(OPEN_PROJECT, |press| press.opacity(1.0))
         .child(press(
@@ -368,9 +366,13 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
             },
         )
         .child(
+            // Side by side: a press that lay over New session would take the
+            // project off with the same click.
             div()
-                .relative()
-                .child(said(
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(div().flex_1().min_w(px(0.0)).child(said(
                     ("new-session-tip", at),
                     "Start a blank session; the others stay",
                     acts(
@@ -380,7 +382,7 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
                         Feel::Fitted(RADIUS_CONTROL),
                         new_session(),
                     ),
-                ))
+                )))
                 .child(remove_press(at, project.key.clone(), on)),
         )
         .child(
