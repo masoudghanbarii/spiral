@@ -2754,6 +2754,7 @@ pub fn command_palette(
     if filtered.is_empty() {
         list = list.child(
             div()
+                .debug_selector(|| "palette-empty".into())
                 .py(px(10.0))
                 .px(px(14.0))
                 .text_size(px(CODE_SIZE))

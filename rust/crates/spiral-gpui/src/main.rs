@@ -14,6 +14,8 @@ mod shell_library;
 mod shell_search;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod window_gap_tests;
 
 use gpui::{
     div, prelude::*, rgb, size, App, Bounds, Context, FocusHandle, KeyDownEvent, ListOffset,
@@ -1159,16 +1161,19 @@ impl Shell {
             let Some(folder) = chosen.and_then(|all| all.into_iter().next()) else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                match folders::add(&this.home, &folder, &this.known) {
-                    // Read again at once.
-                    Ok(()) => this.follow_folders(cx),
-                    Err(why) => this.toast = Some((why, "The project was not added.")),
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.add_folder(&folder, cx));
         })
         .detach();
+    }
+
+    /// Keep the picked folder, or say why not.
+    fn add_folder(&mut self, folder: &std::path::Path, cx: &mut Context<Self>) {
+        match folders::add(&self.home, folder, &self.known) {
+            // Read again at once.
+            Ok(()) => self.follow_folders(cx),
+            Err(why) => self.toast = Some((why, "The project was not added.")),
+        }
+        cx.notify();
     }
 
     /// The folder new sessions work in. `None` when the project the window is
@@ -1683,7 +1688,11 @@ impl Shell {
     }
 
     fn act(&mut self, action: ShellAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.toast = None;
+        // The pointer crossing a card or a port is no click: what the last
+        // one had to say stands.
+        if !matches!(action, ShellAction::Factory(factory::Act::Hover(..))) {
+            self.toast = None;
+        }
         let menu_was_open = std::mem::take(&mut self.logo_menu);
         if !matches!(action, ShellAction::PickRow(_)) {
             self.close_picker();
@@ -3590,6 +3599,7 @@ impl Shell {
                 ShellAction::Factory(factory::Act::Overview),
             ));
         }
+        pages.extend(self.factory_entries());
         if self.screen == Screen::Templates {
             for one in self.templates_view().all {
                 let use_it = ShellAction::UseTemplate(one.own, one.id);
@@ -3603,6 +3613,39 @@ impl Shell {
         pages
             .into_iter()
             .map(|(label, act)| (label.into(), "".into(), PaletteAction::Shell(act)))
+            .collect()
+    }
+
+    /// The factory's pointer-only controls, by the keyboard. Nothing while
+    /// no line shows: the canvas offers its templates by number then.
+    fn factory_entries(&self) -> Vec<(String, ShellAction)> {
+        use factory::Act;
+        let Some(line) = self.shown_factory().filter(|line| !line.draft.is_empty()) else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        match self.screen {
+            Screen::Factory if line.over.is_none() => {
+                for shelf in spiral_core::factory_line::canvas::palette() {
+                    for (new, name) in shelf.items {
+                        entries.push((format!("Add block: {name}"), Act::Append(new)));
+                    }
+                }
+                entries.push(("Follow the shared template".into(), Act::FollowTemplate));
+                entries.push(("Give this project its own line".into(), Act::OwnLine));
+                entries.push(("Fold or open the file panel".into(), Act::FoldPanel));
+            }
+            Screen::FactoryFile => {
+                entries.push(("Show what each step may touch".into(), Act::Scopes));
+                if line.shown.run.is_some() {
+                    entries.push(("Save the newest run's proof".into(), Act::SaveProof));
+                }
+            }
+            _ => {}
+        }
+        entries
+            .into_iter()
+            .map(|(label, act)| (label, ShellAction::Factory(act)))
             .collect()
     }
 

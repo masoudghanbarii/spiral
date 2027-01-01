@@ -1,0 +1,478 @@
+//! Matrix section D: the tooltips, keyboard paths, error states and empty
+//! states the main window's controls still lacked (#4959).
+
+use std::path::Path;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use spiral_core::factory_line::canvas::Place;
+use spiral_gpui::screens::factory::Act;
+use spiral_gpui::shell::ShellAction;
+
+use super::shell_gap_tests::tip;
+use super::shell_tests::{act, click, command, projects, says, window};
+use super::{Screen, Shell};
+
+fn toast(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    shell.read_with(cx, |shell, _| {
+        let said = shell.toast.as_ref();
+        said.map_or_else(String::new, |(title, body)| format!("{title} {body}"))
+    })
+}
+
+fn heard(shell: &Entity<Shell>, cx: &mut VisualTestContext, words: &str) {
+    let said = toast(shell, cx);
+    assert!(said.contains(words), "{words:?} not in {said:?}");
+    shell.update(cx, |shell, _| shell.toast = None);
+}
+
+fn screen(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Screen {
+    shell.read_with(cx, |shell, _| shell.screen)
+}
+
+fn line(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    shell.update(cx, |shell, _| {
+        let line = shell.factory();
+        line.map(|line| line.draft.text().to_string())
+            .unwrap_or_default()
+    })
+}
+
+fn factory_act(shell: &Entity<Shell>, cx: &mut VisualTestContext, what: Act) {
+    act(shell, cx, ShellAction::Factory(what));
+}
+
+/// The first project's canvas, by the keyboard.
+fn factory(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("ctrl-4");
+    cx.run_until_parked();
+    assert!(screen(shell, cx) == Screen::Factory);
+}
+
+fn break_list(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.read_with(cx, |shell, _| {
+        assert!(std::fs::write(shell.home.join("projects.json"), "nonsense").is_ok());
+    });
+}
+
+fn clean(project: &Path) {
+    let _ = std::fs::remove_dir_all(project.parent().unwrap_or(project));
+}
+
+/// W2: a fresh install shows no stream; one that cannot be read says so,
+/// and says what it is under the pointer.
+#[gpui::test]
+fn the_stream_state_is_absent_until_there_is_one(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    command(&shell, cx, "focus work items");
+    shell.update(cx, |shell, cx| {
+        shell.healthy = Some(false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tipped-stream-state").is_none(), "empty");
+    shell.update(cx, |shell, cx| {
+        shell.unreadable = true;
+        assert_eq!(shell.stream(), Some(false));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    tip(
+        cx,
+        "tipped-stream-state",
+        "Whether the agent's stream is arriving",
+    );
+}
+
+/// W9, W10 and W61: a first run offers the folder picker by pointer and key;
+/// a list that does not read is said, and nothing is added or removed.
+#[gpui::test]
+fn adding_and_removing_a_project_say_what_went_wrong(cx: &mut TestAppContext) {
+    let (a, _) = projects("add-remove");
+    {
+        let (shell, cx) = window(cx, None, &[]);
+        assert!(shell.read_with(cx, |shell, _| shell.state.desk.folders.is_empty()));
+        tip(cx, "said: Add a project folder", "Add a project folder");
+        assert!(!cx.did_prompt_for_paths());
+        command(&shell, cx, "add project folder");
+        assert!(cx.did_prompt_for_paths(), "the key opens the picker");
+        break_list(&shell, cx);
+        shell.update(cx, |shell, cx| shell.add_folder(&a, cx));
+        heard(&shell, cx, "The project was not added.");
+        shell.update(cx, |shell, cx| shell.follow_folders(cx));
+        cx.run_until_parked();
+        heard(&shell, cx, "It is left as it is.");
+    }
+    let (shell, cx) = window(cx, None, &[&a]);
+    let key = shell.read_with(cx, |shell, _| {
+        shell.state.desk.folders.keys().next().cloned()
+    });
+    break_list(&shell, cx);
+    act(
+        &shell,
+        cx,
+        ShellAction::RemoveProject(key.unwrap_or_default()),
+    );
+    heard(&shell, cx, "The project was not removed.");
+    assert_eq!(
+        shell.read_with(cx, |shell, _| shell.state.desk.folders.len()),
+        1
+    );
+    clean(&a);
+}
+
+/// W17, W52, W54, W56 and W59: ⌃4 opens the factory; a file that cannot be
+/// read or written is said, and an empty project has no line to save.
+#[gpui::test]
+fn a_factory_file_that_will_not_read_or_write_is_said(cx: &mut TestAppContext) {
+    let (a, _) = projects("bad-file");
+    let file = a.join("spiral.factory.yaml");
+    assert!(std::fs::create_dir(&file).is_ok());
+    let (shell, cx) = window(cx, None, &[&a]);
+    cx.simulate_keystrokes("ctrl-4");
+    cx.run_until_parked();
+    assert!(screen(&shell, cx) != Screen::Factory);
+    heard(&shell, cx, "The factory file cannot be read");
+    assert!(std::fs::remove_dir(&file).is_ok());
+    factory(&shell, cx);
+    // Empty: no line on either face, and saving says why.
+    assert!(cx.debug_bounds("factory-start").is_some());
+    assert!(cx.debug_bounds("factory-yaml-panel").is_none());
+    cx.simulate_keystrokes("cmd-shift-y");
+    assert!(screen(&shell, cx) == Screen::FactoryFile);
+    cx.simulate_keystrokes("cmd-s");
+    heard(&shell, cx, "Choose a template");
+    cx.simulate_keystrokes("cmd-shift-y");
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    assert!(!line(&shell, cx).is_empty());
+    assert!(std::fs::create_dir(&file).is_ok());
+    for on_file in [false, true] {
+        if on_file {
+            cx.simulate_keystrokes("cmd-shift-y");
+        }
+        cx.simulate_keystrokes("cmd-s");
+        cx.run_until_parked();
+        heard(&shell, cx, "Nothing was saved.");
+    }
+    clean(&a);
+}
+
+/// W58: a template is kept by the keyboard; with no line there is none to
+/// keep. W68: own templates that cannot be read are said on the chooser.
+#[gpui::test]
+fn templates_say_when_there_is_nothing_to_keep_or_read(cx: &mut TestAppContext) {
+    let (a, _) = projects("keep");
+    let (shell, cx) = window(cx, None, &[&a]);
+    command(&shell, cx, "factory templates");
+    command(&shell, cx, "save this line as a template");
+    heard(&shell, cx, "no template");
+    shell.read_with(cx, |shell, _| {
+        assert!(std::fs::write(shell.home.join("templates"), "not a folder").is_ok());
+    });
+    shell.update_in(cx, |shell, window, cx| shell.open_factory(window, cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        let said = shell.templates_error.clone().unwrap_or_default();
+        assert!(said.contains("templates cannot be read"), "{said:?}");
+    });
+    assert!(cx.debug_bounds("factory-start").is_some());
+    tip(cx, "factory-start-0", "Put “Standard ship” on the canvas");
+    clean(&a);
+}
+
+/// W44, W50, W66 and W67: what only the pointer could do on the canvas is a
+/// palette line, and none is offered while there is no line.
+#[gpui::test]
+fn the_palette_works_the_factorys_controls(cx: &mut TestAppContext) {
+    let (a, _) = projects("by-keys");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    let offered =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.factory_entries().len());
+    assert_eq!(offered(cx), 0, "no line yet");
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    let before = line(&shell, cx);
+    command(&shell, cx, "add block: review agent");
+    assert!(line(&shell, cx).len() > before.len(), "a block was added");
+    command(&shell, cx, "follow the shared template");
+    let shared = line(&shell, cx);
+    command(&shell, cx, "give this project its own line");
+    assert_ne!(line(&shell, cx), shared, "the own line is back");
+    let folded = |cx: &mut VisualTestContext| {
+        shell.update(cx, |shell, _| {
+            shell.factory().is_some_and(|line| line.folded)
+        })
+    };
+    command(&shell, cx, "fold or open the file panel");
+    assert!(folded(cx));
+    command(&shell, cx, "fold or open the file panel");
+    assert!(!folded(cx));
+    cx.simulate_keystrokes("cmd-shift-y");
+    command(&shell, cx, "what each step may touch");
+    assert!(shell.update(cx, |shell, _| shell
+        .factory()
+        .is_some_and(|line| line.scopes)));
+    // No run, no proof to save.
+    assert!(cx
+        .debug_bounds("said: Save the newest run's proof to a file")
+        .is_none());
+    assert_eq!(offered(cx), 1);
+    clean(&a);
+}
+
+/// W50: "Own line" on a project that has only the shared one says why.
+#[gpui::test]
+fn own_line_with_none_kept_says_why(cx: &mut TestAppContext) {
+    let (a, _) = projects("own-none");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    factory_act(&shell, cx, Act::FollowTemplate);
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    shell.update(cx, |shell, _| shell.factories.clear());
+    shell.update_in(cx, |shell, window, cx| shell.open_factory(window, cx));
+    cx.run_until_parked();
+    shell.update(cx, |shell, _| shell.toast = None);
+    click(cx, "said: Give this project a line of its own");
+    heard(&shell, cx, "This project follows its shared template");
+    clean(&a);
+}
+
+/// W67: a proof that cannot be made is said, by the key and the button.
+#[gpui::test]
+fn a_proof_that_cannot_be_made_is_said(cx: &mut TestAppContext) {
+    let (a, _) = projects("no-proof");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.simulate_keystrokes("cmd-shift-y");
+    cx.run_until_parked();
+    shell.update(cx, |shell, cx| {
+        if let Some(line) = shell.factory() {
+            line.shown.run = Some("no-such-run".into());
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    says(cx, &["Save the newest run's proof to a file"]);
+    command(&shell, cx, "save the newest run's proof");
+    assert!(cx.did_prompt_for_new_path());
+    let to = a.join("proof.json");
+    cx.simulate_new_path_selection(|_| Some(to.clone()));
+    cx.run_until_parked();
+    heard(&shell, cx, "No proof was saved.");
+    assert!(!to.exists());
+    clean(&a);
+}
+
+/// W48, W51, W75, W76 and W99: cards, chips, settings and rename say what
+/// they are; a refused value or an unreadable line is said.
+#[gpui::test]
+fn cards_chips_and_settings_say_what_they_are_and_what_failed(cx: &mut TestAppContext) {
+    let (a, _) = projects("cards");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    // W51: a chip says what it adds.
+    tip(
+        cx,
+        "factory-mode-schedule",
+        "Add a trigger that works by schedule (S)",
+    );
+    tip(
+        cx,
+        "card-trigger.card",
+        "Double-click or press I for settings",
+    );
+    // With no card picked, I says so.
+    factory_act(&shell, cx, Act::Pick(Place::Done));
+    shell.update(cx, |shell, _| {
+        if let Some(line) = shell.factory() {
+            line.draft.picked = None;
+        }
+    });
+    cx.simulate_keystrokes("i");
+    heard(&shell, cx, "No card is picked");
+    command(&shell, cx, "add block: slack");
+    cx.run_until_parked();
+    let step = shell.update(cx, |shell, _| {
+        shell.factory().and_then(|line| line.draft.picked.clone())
+    });
+    assert!(matches!(step, Some(Place::Step(_))), "{step:?}");
+    // Clear of the file panel, which lies over the canvas's right side.
+    factory_act(&shell, cx, Act::FoldPanel);
+    tip(cx, "rename-start", "Rename this step's id (⏎)");
+    cx.simulate_keystrokes("i");
+    cx.run_until_parked();
+    tip(
+        cx,
+        "factory-setting-channel",
+        "Type the value; ⇥ moves on, ⏎ sets it",
+    );
+    // W76: a new Slack step has no channel yet.
+    shell.read_with(cx, |shell, _| {
+        let place = shell.state.desk.place.clone().unwrap_or_default();
+        let view = shell.settings_view(&place);
+        let fields = view.map(|view| view.fields).unwrap_or_default();
+        assert!(fields.iter().any(|field| field.line.text.is_empty()));
+    });
+    cx.simulate_keystrokes("escape escape");
+    // W75: a way to add an output says what it does.
+    let step = line(&shell, cx)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("- id: "))
+        .map(str::to_string);
+    factory_act(
+        &shell,
+        cx,
+        Act::Inspect(Place::Step(step.unwrap_or_default())),
+    );
+    let said = shell.read_with(cx, |shell, _| {
+        let first = shell.action_views().into_iter().next();
+        first.map(|one| one.tip.to_string()).unwrap_or_default()
+    });
+    assert!(!said.is_empty());
+    tip(cx, "factory-output-0", said.leak());
+    cx.simulate_keystrokes("escape");
+    // A file that no longer parses cannot take a trigger.
+    shell.update(cx, |shell, cx| {
+        if let Some(line) = shell.factory() {
+            line.draft.change("trigger: [".into());
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("p");
+    heard(&shell, cx, "The line is as it was.");
+    // W54: nor is it written.
+    cx.simulate_keystrokes("cmd-s");
+    heard(&shell, cx, "Nothing was saved.");
+    clean(&a);
+}
+
+/// W49: ⌫ on the only trigger is refused with the reason.
+#[gpui::test]
+fn deleting_the_only_trigger_is_refused(cx: &mut TestAppContext) {
+    cx.update(spiral_gpui::menus::native::bind);
+    let (a, _) = projects("delete");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    let before = line(&shell, cx);
+    factory_act(&shell, cx, Act::Pick(Place::Trigger));
+    cx.simulate_keystrokes("backspace");
+    heard(&shell, cx, "A line needs a trigger");
+    assert_eq!(line(&shell, cx), before);
+    clean(&a);
+}
+
+/// W55: the panel's handle says what it does, and a width that cannot be
+/// kept is said.
+#[gpui::test]
+fn a_panel_width_that_cannot_be_kept_is_said(cx: &mut TestAppContext) {
+    let (a, _) = projects("width");
+    let (shell, cx) = window(cx, None, &[&a]);
+    shell.read_with(cx, |shell, _| {
+        assert!(std::fs::create_dir_all(shell.home.join("gpui-factory-panel")).is_ok());
+    });
+    factory(&shell, cx);
+    shell.update(cx, |shell, _| shell.toast = None);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    tip(
+        cx,
+        "factory-panel-handle",
+        "Drag to resize ([ and ]). Double-click for the usual width.",
+    );
+    shell.update(cx, |shell, _| shell.toast = None);
+    cx.simulate_keystrokes("[");
+    heard(&shell, cx, "The panel's width was not kept");
+    clean(&a);
+}
+
+/// W46, W71 and W74: an empty canvas has no wire to work; a refused wire
+/// made by the keys says why.
+#[gpui::test]
+fn wires_are_empty_on_a_new_canvas_and_refused_by_keys(cx: &mut TestAppContext) {
+    let (a, _) = projects("wires");
+    let (shell, cx) = window(cx, None, &[&a]);
+    factory(&shell, cx);
+    cx.simulate_keystrokes("w");
+    assert!(cx.debug_bounds("factory-start").is_some());
+    assert!(cx.debug_bounds("factory-unwire").is_none());
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    let step = line(&shell, cx)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("- id: "))
+        .map(str::to_string);
+    let step = Place::Step(step.unwrap_or_default());
+    factory_act(&shell, cx, Act::Pick(step));
+    let before = line(&shell, cx);
+    // Back to the trigger, which takes no wire.
+    cx.simulate_keystrokes("w left enter");
+    cx.run_until_parked();
+    heard(&shell, cx, "The line is as it was.");
+    assert_eq!(line(&shell, cx), before);
+    clean(&a);
+}
+
+/// W59: each tab of a project with nothing in it says so.
+#[gpui::test]
+fn each_tab_says_when_it_holds_nothing(cx: &mut TestAppContext) {
+    let (_, b) = projects("tabs");
+    let (shell, cx) = window(cx, None, &[&b]);
+    for (key, part) in [
+        ("ctrl-2", "library-empty"),
+        ("ctrl-3", "library-empty"),
+        ("ctrl-4", "factory-start"),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        if key == "ctrl-2" {
+            // What is installed is this machine's own.
+            shell.update(cx, |shell, cx| {
+                shell.library.view.list.rows.clear();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds(part).is_some(), "{key}");
+    }
+    cx.simulate_keystrokes("ctrl-5");
+    cx.run_until_parked();
+    assert!(screen(&shell, cx) == Screen::Dashboard);
+    cx.simulate_keystrokes("ctrl-1");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("no-sessions").is_some());
+    clean(&b);
+}
+
+/// W64, W97 and W100: the narrow window's Projects panel has a key, the zoom
+/// buttons say what they do, and a palette that names no work item says so.
+#[gpui::test]
+fn panels_zoom_and_the_palette_answer(cx: &mut TestAppContext) {
+    let (a, _) = projects("panels");
+    let (shell, cx) = window(cx, None, &[&a]);
+    command(&shell, cx, "no work item is called this");
+    assert!(shell.read_with(cx, |shell, _| shell.palette_open));
+    assert!(cx.debug_bounds("palette-empty").is_some());
+    cx.simulate_keystrokes("escape");
+    factory(&shell, cx);
+    cx.simulate_keystrokes("1");
+    cx.run_until_parked();
+    tip(cx, "factory-zoom-out", "Zoom out (⌘−)");
+    tip(cx, "factory-zoom-in", "Zoom in (⌘=)");
+    tip(cx, "factory-zoom-reset", "Back to 100% (⌘0)");
+    cx.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(900.0)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("said: Add a project folder").is_none());
+    command(&shell, cx, "focus projects");
+    assert!(cx.debug_bounds("said: Add a project folder").is_some());
+    clean(&a);
+}
