@@ -108,8 +108,9 @@ fn known(id: &str) -> Result<(&'static Manifest, &'static Auth), String> {
 fn host_of(auth: &Auth, host: Option<&str>) -> Result<Option<String>, String> {
     let host = host.map(str::trim).filter(|host| !host.is_empty());
     let host = host.map(|host| {
+        let host = host.to_ascii_lowercase();
         let host = host.trim_start_matches("https://");
-        host.trim_end_matches('/').to_ascii_lowercase()
+        host.trim_end_matches('/').to_string()
     });
     match (&auth.host, &host) {
         (None, Some(_)) => Err("This service has one host only.".into()),
@@ -986,5 +987,7 @@ pub fn part(text: &str) -> String {
     encoded(text)
 }
 
+#[cfg(test)]
+mod stand_in_tests;
 #[cfg(test)]
 mod tests;
