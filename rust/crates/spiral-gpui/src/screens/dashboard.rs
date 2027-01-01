@@ -18,9 +18,9 @@ use crate::look::px;
 use crate::shell::{acts, OnAction, ShellAction};
 use crate::theme::{
     BORDER, BORDER_STRONG, CAPTION_SIZE, CONTROL_SIZE, ERROR, FONT_DISPLAY, FONT_UI, GOLD400,
-    GOLD900, LABEL_SIZE, ON_GOLD, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, SECTION_TITLE_SIZE,
-    SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT, TEXT_MUTED, TEXT_SOFT,
-    TITLE_SIZE, TITLE_WEIGHT,
+    GOLD900, LABEL_SIZE, ON_GOLD, PAGE_TITLE_SIZE, RADIUS_CONTROL, RADIUS_LG, RADIUS_MD, RADIUS_SM,
+    SECTION_TITLE_SIZE, SPACE_S1, SPACE_S2, SPACE_S3, SPACE_S4, SUCCESS, SURFACE1, SURFACE2, TEXT,
+    TEXT_MUTED, TEXT_SOFT, TITLE_SIZE, TITLE_WEIGHT,
 };
 
 /// The project's tabs, in the order the frames draw them.
@@ -131,7 +131,11 @@ pub fn project_tabs(active: Tab, on: &OnAction) -> impl IntoElement {
                 div()
                     .py(px(SPACE_S2))
                     .border_b_2()
-                    .border_color(rgb(if here { GOLD400 } else { BORDER }))
+                    .border_color(if here {
+                        rgb(GOLD400).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .text_size(px(CONTROL_SIZE))
                     .line_height(px(17.0))
                     .text_color(rgb(if here { TEXT } else { TEXT_SOFT }))
@@ -338,6 +342,9 @@ fn quality(report: &Report) -> gpui::Div {
         )
 }
 
+/// The tallest column of the merges-per-day chart.
+const PER_DAY_HEIGHT: f64 = 112.0;
+
 fn per_day(report: &Report) -> gpui::Div {
     let panel = card(
         "PRs merged per day",
@@ -351,14 +358,45 @@ fn per_day(report: &Report) -> gpui::Div {
             Some(_) => "No merge in the range.",
         }));
     };
-    panel.children(report.per_day.iter().map(|(day, count)| {
+    // Columns as the frame draws them, the best day in gold.
+    panel.child(
         div()
             .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(line(short_day(*day), count.to_string()))
-            .child(bar(*count as f64 / most as f64, TEXT_MUTED))
-    }))
+            .flex_row()
+            .items_end()
+            .justify_between()
+            .gap(px(SPACE_S1))
+            .children(report.per_day.iter().map(|(day, count)| {
+                let share = *count as f64 / most as f64;
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap(px(SPACE_S1))
+                    .text_size(px(CAPTION_SIZE))
+                    .child(count.to_string())
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(34.0))
+                            .h(px((share * PER_DAY_HEIGHT).max(2.0) as f32))
+                            .rounded(px(RADIUS_SM))
+                            .bg(rgb(if *count == most {
+                                GOLD400
+                            } else {
+                                BORDER_STRONG
+                            })),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_color(rgb(TEXT_MUTED))
+                            .child(short_day(*day)),
+                    )
+            })),
+    )
 }
 
 fn budget() -> gpui::Div {
@@ -424,7 +462,7 @@ fn interventions(report: &Report) -> gpui::Div {
         ));
     };
     let total = report.interventions_total();
-    let per_run = (report.runs > 0).then(|| total as f64 / report.runs as f64);
+    let per_run = (report.runs > 0).then_some(total as f64 / report.runs as f64);
     panel
         .child(figure(match per_run {
             Some(rate) => format!("{rate:.1} per run"),
@@ -562,7 +600,7 @@ fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
             chip(version_words(version).into(), selected),
         ));
     }
-    row.child(control(
+    row.child(div().ml_auto().child(control(
         "date".into(),
         "Choose the days every panel counts (D)",
         act(FilterAct::ToggleCalendar),
@@ -571,7 +609,7 @@ fn filters(view: &View, report: &Report, on: &OnAction) -> impl IntoElement {
             format!("▦ {} ▾", range_words(filter.range)).into(),
             view.filtering.calendar.is_some(),
         ),
-    ))
+    )))
 }
 
 /// The open date filter: presets, a month with the days a version first ran
@@ -681,19 +719,21 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
             div()
                 .flex()
                 .flex_row()
-                .justify_between()
                 .items_center()
+                .gap(px(SPACE_S1))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(CONTROL_SIZE))
+                        .child(format!("{name} {year}")),
+                )
                 .child(button(
                     "back",
                     "‹",
                     "The month before ([)",
                     FilterAct::Month(-1),
                 ))
-                .child(
-                    div()
-                        .text_size(px(CONTROL_SIZE))
-                        .child(format!("{name} {year}")),
-                )
                 .child(button(
                     "on",
                     "›",
@@ -733,11 +773,15 @@ fn calendar(open: &Calendar, report: &Report, today: i64, on: &OnAction) -> impl
                     "Close, and keep the days as they were (esc)",
                     FilterAct::Cancel,
                 ))
-                .child(button(
-                    "apply",
-                    "Apply range",
+                .child(control(
+                    "calendar-apply".into(),
                     "Count only the picked days (A)",
-                    FilterAct::Apply,
+                    act(FilterAct::Apply),
+                    on,
+                    chip("Apply range".into(), false)
+                        .bg(rgb(GOLD400))
+                        .border_color(rgb(GOLD400))
+                        .text_color(rgb(ON_GOLD)),
                 )),
         )
 }
@@ -804,10 +848,17 @@ pub fn dashboard(view: &View, scroll: &gpui::ScrollHandle, on: &OnAction) -> imp
         .when_some(view.filtering.calendar.as_ref(), |page, open| {
             page.child(
                 div()
-                    .flex()
+                    .relative()
                     .flex_shrink_0()
-                    .justify_end()
-                    .child(calendar(open, &report, view.today, on)),
+                    .h(px(0.0))
+                    .child(gpui::deferred(
+                        div()
+                            .absolute()
+                            .right(px(0.0))
+                            .top(px(-SPACE_S2))
+                            .occlude()
+                            .child(calendar(open, &report, view.today, on)),
+                    )),
             )
         })
         .when(report.unreadable > 0, |page| {
@@ -841,11 +892,20 @@ pub fn dashboard(view: &View, scroll: &gpui::ScrollHandle, on: &OnAction) -> imp
                                 .text_color(rgb(TEXT_MUTED))
                                 .child(title),
                         )
-                        .child(figure(value))
+                        .child(figure(value).text_size(px(PAGE_TITLE_SIZE)))
                         .child(note(words))
                 })),
         )
-        .child(row([quality(&report), per_day(&report)]))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_start()
+                .gap(px(SPACE_S3))
+                .child(quality(&report).flex_grow(2.0).flex_basis(px(0.0)))
+                .child(per_day(&report).flex_grow(1.0).flex_basis(px(0.0))),
+        )
         .child(row([budget(), learning(&report), blocked(&report)]))
         .child(row([
             interventions(&report),
@@ -867,4 +927,56 @@ fn row<const N: usize>(cards: [gpui::Div; N]) -> impl IntoElement {
         .items_start()
         .gap(px(SPACE_S3))
         .children(cards.map(|card| card.flex_1()))
+}
+
+/// Snapshot subject: the screen over a sample report, the date filter open or
+/// not.
+pub struct Preview {
+    pub calendar: bool,
+}
+
+impl gpui::Render for Preview {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let today = day_at(2026, 12, 25);
+        let per_day = [42, 276, 284, 362, 272]
+            .into_iter()
+            .enumerate()
+            .map(|(at, count)| (today - 4 + at as i64, count))
+            .collect();
+        let report = Report {
+            repos: vec!["ship".into(), "docs".into()],
+            runs: 20,
+            merged: Some(1_236),
+            per_day,
+            time_per_pr_s: Some(2_520.0),
+            merge_every_s: Some(342.0),
+            done: Some((94, 100)),
+            ..Report::default()
+        };
+        let mut filtering = Filtering::default();
+        filtering.filter.range = Some((today - 4, today));
+        filtering.calendar = self.calendar.then_some(Calendar {
+            cursor: today,
+            from: Some(today - 4),
+            to: Some(today),
+        });
+        let view = View {
+            project: "spiral".into(),
+            report: Some(Rc::new(report)),
+            filtering,
+            error: None,
+            today,
+        };
+        let on = crate::shell::inert();
+        crate::shell::framed_screen(
+            None,
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(project_tabs(Tab::Dashboard, &on))
+                .child(dashboard(&view, &gpui::ScrollHandle::new(), &on)),
+        )
+    }
 }

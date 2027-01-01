@@ -21,7 +21,8 @@ use spiral_gpui::gallery::{Answers, FrameParts, Gallery, Loaders};
 use spiral_gpui::menus::{self, MENUS};
 use spiral_gpui::screens::settings::{self, PAGES};
 use spiral_gpui::screens::{
-    factory, factory_overview, factory_yaml, fleet, new_agent_conversation, templates, terminal,
+    dashboard, factory, factory_overview, factory_yaml, fleet, new_agent_conversation, templates,
+    terminal,
 };
 use spiral_gpui::shell::{
     ConversationPreview, LogoMenuPreview, PalettePreview, ThreeZonePreview, TitleBarPreview,
@@ -29,10 +30,15 @@ use spiral_gpui::shell::{
 };
 use spiral_gpui::sidebar;
 
-const PIECES: [&str; 27] = [
+const PIECES: [&str; 32] = [
+    "dashboard",
+    "dashboard-date-filter",
     "new-agent-conversation-thinking",
     "settings-shortcuts",
     "settings-connect-github",
+    "settings-mcp-servers",
+    "settings-knowledge",
+    "settings-privacy",
     "settings-connectors",
     "factory-yaml",
     "factory-yaml-wrong",
@@ -85,6 +91,8 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
     let zones = |drilldown, detail| ThreeZonePreview { drilldown, detail };
     match subject {
         "gallery" => open(cx, Gallery),
+        "dashboard" => open(cx, dashboard::Preview { calendar: false }),
+        "dashboard-date-filter" => open(cx, dashboard::Preview { calendar: true }),
         "frame-parts" => open(cx, FrameParts),
         "loaders" => open(cx, Loaders),
         "answers" => open(cx, Answers),
@@ -139,6 +147,9 @@ fn window(cx: &mut HeadlessAppContext, subject: &str) -> Result<AnyWindowHandle,
         "settings-profiles" => open(cx, settings::TabPreview(SettingsTab::Profiles)),
         "settings-connectors" => open(cx, settings::TabPreview(SettingsTab::Connectors)),
         "settings-shortcuts" => open(cx, settings::TabPreview(SettingsTab::Shortcuts)),
+        "settings-mcp-servers" => open(cx, settings::TabPreview(SettingsTab::McpServers)),
+        "settings-knowledge" => open(cx, settings::TabPreview(SettingsTab::Knowledge)),
+        "settings-privacy" => open(cx, settings::TabPreview(SettingsTab::Privacy)),
         "settings-connect-github" => open(cx, settings::SheetPreview),
         "factory-busy" => open(cx, factory::BusyPreview),
         // The page is gone (#4959, B3), but the frozen scripts/ci.sh still names

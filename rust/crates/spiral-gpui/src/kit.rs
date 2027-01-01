@@ -876,9 +876,10 @@ pub fn menu_item(label: SharedString, hint: SharedString, enabled: bool) -> impl
         .line_height(px(CONTROL_LINE))
         .text_color(rgb(if enabled { TEXT } else { TEXT_MUTED }))
         .when(!enabled, |line| line.opacity(crate::theme::ALPHA_DISABLED))
-        .child(label)
+        .child(div().flex_1().min_w(px(0.0)).child(label))
         .child(
             div()
+                .flex_shrink_0()
                 .text_size(px(LABEL_SIZE))
                 .text_color(rgb(TEXT_MUTED))
                 .child(hint),

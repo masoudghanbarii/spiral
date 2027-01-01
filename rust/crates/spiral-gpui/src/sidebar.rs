@@ -167,6 +167,9 @@ pub fn projects_sidebar(view: &View, width: f32, on: &OnAction) -> impl IntoElem
         )
 }
 
+/// The hover group an open project's card makes.
+const OPEN_PROJECT: &str = "open-project";
+
 fn header(on: &OnAction) -> impl IntoElement {
     div()
         .flex()
@@ -232,22 +235,33 @@ fn said(
         .child(content)
 }
 
-/// Takes the project off the list. Its folder stays as it is.
-fn remove_row(at: usize, key: String, on: &OnAction) -> impl IntoElement {
+/// Takes the project off the list. Its folder stays as it is. The frame draws
+/// no such row, so it shows only while the pointer is on the open project.
+fn remove_press(at: usize, key: String, on: &OnAction) -> impl IntoElement {
     let on = on.clone();
-    press(
-        div()
-            .id(("project-remove", at))
-            .flex_shrink_0()
-            .debug_selector(move || format!("project-remove-{at}"))
-            .tooltip(|_, cx| {
-                cx.new(|_| Tip("Takes it off this list. No files are deleted.".into()))
-                    .into()
-            })
-            .child(link_row("Remove", Trail::Bare, 8.0)),
-        Feel::Fitted(RADIUS_CONTROL),
-        move |_, window, cx| on(ShellAction::RemoveProject(key.clone()), window, cx),
-    )
+    div()
+        .absolute()
+        .right(px(0.0))
+        .top(px(0.0))
+        .opacity(0.0)
+        .group_hover(OPEN_PROJECT, |press| press.opacity(1.0))
+        .child(press(
+            div()
+                .id(("project-remove", at))
+                .debug_selector(move || format!("project-remove-{at}"))
+                .tooltip(|_, cx| {
+                    cx.new(|_| Tip("Takes it off this list. No files are deleted.".into()))
+                        .into()
+                })
+                .px(px(8.0))
+                .py(px(2.0))
+                .text_size(px(LABEL_SIZE))
+                .line_height(px(15.0))
+                .text_color(rgb(TEXT_MUTED))
+                .child("Remove"),
+            Feel::Fitted(RADIUS_CONTROL),
+            move |_, window, cx| on(ShellAction::RemoveProject(key.clone()), window, cx),
+        ))
 }
 
 fn search(search: &SearchText, on: &OnAction) -> impl IntoElement {
@@ -353,17 +367,22 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
                 )
             },
         )
-        .child(said(
-            ("new-session-tip", at),
-            "Start a blank session; the others stay",
-            acts(
-                ("new-session", at),
-                on,
-                ShellAction::NewSession(project.key.clone()),
-                Feel::Fitted(RADIUS_CONTROL),
-                new_session(),
-            ),
-        ))
+        .child(
+            div()
+                .relative()
+                .child(said(
+                    ("new-session-tip", at),
+                    "Start a blank session; the others stay",
+                    acts(
+                        ("new-session", at),
+                        on,
+                        ShellAction::NewSession(project.key.clone()),
+                        Feel::Fitted(RADIUS_CONTROL),
+                        new_session(),
+                    ),
+                ))
+                .child(remove_press(at, project.key.clone(), on)),
+        )
         .child(
             div()
                 .mx(px(6.0))
@@ -391,9 +410,8 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
             "Factory",
             Trail::Onward,
             "This project's factory line",
-        ))
-        .child(remove_row(at, project.key.clone(), on));
-    project_card(
+        ));
+    let card = project_card(
         said(
             ("project-tip", at),
             format!("Fold {}", project.name),
@@ -409,7 +427,8 @@ fn open_project(at: usize, project: &Project, view: &View, on: &OnAction) -> imp
             ),
         ),
         rows,
-    )
+    );
+    div().flex_shrink_0().group(OPEN_PROJECT).child(card)
 }
 
 fn row_of(session: &Session, items_show: bool) -> SessionRow {

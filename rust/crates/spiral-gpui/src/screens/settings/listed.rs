@@ -205,7 +205,9 @@ pub fn editor(path: &Path) -> Command {
     command
 }
 
-fn title(words: &'static str, about: &'static str) -> gpui::Div {
+/// The page's name, `side` at its right where the frame has a button there,
+/// and what the page is.
+fn title(words: &'static str, about: &'static str, side: Option<gpui::Div>) -> gpui::Div {
     div()
         .flex()
         .flex_col()
@@ -213,18 +215,26 @@ fn title(words: &'static str, about: &'static str) -> gpui::Div {
         .pb(px(SPACE_S4))
         .child(
             div()
-                .font_family(FONT_DISPLAY)
-                .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
-                .text_size(px(PAGE_TITLE_SIZE))
-                .line_height(px(PAGE_TITLE_LINE))
-                .child(words),
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .font_weight(gpui::FontWeight(TITLE_WEIGHT as f32))
+                        .text_size(px(PAGE_TITLE_SIZE))
+                        .line_height(px(PAGE_TITLE_LINE))
+                        .child(words),
+                )
+                .children(side),
         )
         .child(
             div()
-                .max_w(px(640.0))
-                .text_size(px(LABEL_SIZE))
-                .line_height(px(16.0))
-                .text_color(rgb(TEXT_MUTED))
+                .max_w(px(760.0))
+                .text_size(px(CONTROL_SIZE))
+                .line_height(px(19.0))
+                .text_color(rgb(TEXT_SOFT))
                 .child(about),
         )
 }
@@ -402,6 +412,7 @@ pub(super) fn page(tab: SettingsTab, view: &View, cursor: &Cursor, on: &OnAction
             return title(
                 "Privacy",
                 "Spiral sends no analytics and no crash reports. Your prompts go to the model provider of the coding agent you use, and the connectors talk to the services you connect.",
+                None,
             )
             .child(said("A crash writes a report to the crashes folder in Spiral's home, on this computer only.", TEXT_SOFT))
             .child(said("Text that looks like a key is struck out of the sessions Spiral keeps.", TEXT_SOFT))
@@ -418,9 +429,17 @@ pub(super) fn page(tab: SettingsTab, view: &View, cursor: &Cursor, on: &OnAction
     } else {
         empty
     };
-    title(heading, about)
+    let mut add = add.map(|(label, tip, file)| {
+        button(("listed-add", 1), label, tip, Act::Open(file), cursor, on)
+    });
+    // The frames have the button beside the title or the search.
+    let beside_title = (tab == SettingsTab::Profiles).then(|| add.take()).flatten();
+    let beside_search = (tab == SettingsTab::McpServers)
+        .then(|| add.take())
+        .flatten();
+    title(heading, about, beside_title)
         .when(tab == SettingsTab::McpServers, |page| {
-            page.child(hint(
+            let search = hint(
                 ("listed-search-tip", 0),
                 "Narrow the servers by name or command (⌘F)",
                 cursor.ring(
@@ -438,11 +457,18 @@ pub(super) fn page(tab: SettingsTab, view: &View, cursor: &Cursor, on: &OnAction
                         ),
                     ),
                 ),
-            ))
+            );
+            page.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(SPACE_S2))
+                    .child(div().flex_1().min_w(px(0.0)).child(search))
+                    .children(beside_search),
+            )
         })
-        .children(add.map(|(label, tip, file)| {
-            button(("listed-add", 1), label, tip, Act::Open(file), cursor, on)
-        }))
+        .children(add)
         .children(view.error.clone().map(|why| said(why, ERROR)))
         .when(view.error.is_none() && rows.is_empty(), |page| {
             // Wrapped, so the words keep their own selector.

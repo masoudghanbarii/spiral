@@ -21,6 +21,8 @@ use crate::theme::{
 const NAME_SIZE: f32 = 56.0;
 const MOTTO_SIZE: f32 = 17.0;
 const MOTTO_WEIGHT: f32 = 600.0;
+const LEAD_SIZE: f32 = 15.0;
+const MEDIUM: f32 = 500.0;
 
 /// Amsterdam in white lines on nothing, at twice the size it is drawn.
 static SKETCH: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -99,8 +101,21 @@ pub(super) fn about(version: Option<&str>, cursor: &Cursor, on: &OnAction) -> im
         )
         .child(
             div()
-                // The heart makes the frame's line taller than its words.
                 .mt(px(12.0))
+                .max_w(px(580.0))
+                .text_center()
+                .font_family(FONT_DISPLAY)
+                .font_weight(FontWeight(MEDIUM))
+                .text_size(px(LEAD_SIZE))
+                .line_height(px(22.0))
+                .text_color(rgb(TEXT_SOFT))
+                .child("Improvement is identity, the differentiator. Others ship software, Spiral ships software and improves how it ships.")
+                .child("Spiral is built for humans and agents as co-authors."),
+        )
+        .child(
+            div()
+                // The heart makes the frame's line taller than its words.
+                .mt(px(10.0))
                 .text_size(px(BODY_SIZE))
                 .line_height(px(21.0))
                 .text_color(rgb(TEXT_SOFT))
