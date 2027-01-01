@@ -7032,6 +7032,8 @@ fn open_settings(tab: Option<SettingsTab>, cx: &mut App) {
             windows.settings_opening.unwrap_or_default()
         };
         let outside = settings_window::Outside {
+            edit: std::rc::Rc::new(settings_window::edit_file),
+            pick: std::rc::Rc::new(settings_window::pick_folder),
             forward: std::rc::Rc::new(run_in_main),
             folder: std::rc::Rc::new(|cx| {
                 let main = cx.default_global::<Windows>().main?;
@@ -7233,8 +7235,14 @@ fn system_browser(page: &str) -> Result<(), String> {
 }
 
 fn open_settings_file(cx: &mut App) -> Option<(&'static str, &'static str)> {
-    let home = spiral_home();
-    let explained = prefs::explain(&home);
+    open_settings_file_in(&spiral_home(), cx)
+}
+
+fn open_settings_file_in(
+    home: &std::path::Path,
+    cx: &mut App,
+) -> Option<(&'static str, &'static str)> {
+    let explained = prefs::explain(home);
     let file = home.join("settings.json");
     // A file that does not read is opened too: that is where to put it right.
     if file.is_file() {
@@ -7919,6 +7927,29 @@ mod tests {
                 super::Blank::Said("The trace store cannot be read")
             );
         });
+    }
+
+    /// Matrix SI3: the button opens the settings file, and says why when
+    /// there is no file to open.
+    #[gpui::test]
+    fn the_settings_file_opens_or_says_why_not(cx: &mut TestAppContext) {
+        let home =
+            std::env::temp_dir().join(format!("spiral-settings-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(std::fs::create_dir_all(&home).is_ok());
+        assert_eq!(
+            cx.update(|cx| super::open_settings_file_in(&home, cx)),
+            None
+        );
+        assert_eq!(cx.opened_path(), Some(home.join("settings.json")));
+        assert!(std::fs::remove_file(home.join("settings.json")).is_ok());
+        assert!(std::fs::create_dir(home.join("settings.json")).is_ok());
+        let why = cx.update(|cx| super::open_settings_file_in(&home, cx));
+        assert_eq!(
+            why.map(|said| said.0),
+            Some("The settings file could not be made")
+        );
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[gpui::test]
