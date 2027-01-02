@@ -319,7 +319,7 @@ impl<S: EventSource> Supervisor<S> {
                 continue;
             }
             let frame = std::mem::take(&mut connection.pending);
-            if !frame.is_empty() && !is_control(&frame) {
+            if is_frame(&frame) && !is_control(&frame) {
                 self.deliver(connection.id, frame, now);
             }
         }

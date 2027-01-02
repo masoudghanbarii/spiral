@@ -176,6 +176,27 @@ fn states(run: &Run) -> Vec<StreamState> {
 use StreamState::{Live, Parked, Replacing, Silent};
 
 #[test]
+fn retiring_a_relay_skips_a_bare_id_and_keeps_the_next_delivery() {
+    let opener = Opener::default();
+    let mut link = Supervisor::new(opener.source(vec![], "", 0), Timing::default(), true, 0.0);
+    let queued = ["id: 8", "", "id: 9", "data: next", ""]
+        .into_iter()
+        .map(|line| (0.0, Some(line.to_owned())))
+        .collect();
+    link.retire(Connection::new(opener.source(queued, "", 1), 1, 0.0), 0.0);
+
+    let frames: Vec<_> = link
+        .out
+        .iter()
+        .filter_map(|output| match output {
+            Output::Frame(lines) => Some(lines.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(frames, vec![vec!["id: 9", "data: next"]]);
+}
+
+#[test]
 fn the_boundary_is_silent_and_an_unarmed_relay_never_is() {
     let timing = Timing::default();
     assert!(!judged_silent(10.0, 99.999, true, &timing));
