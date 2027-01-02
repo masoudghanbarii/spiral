@@ -4272,7 +4272,7 @@ pub fn run_one(
         attachment_plan.as_ref(),
         agent.worktree_path(std::path::Path::new(repo_dir), &wt),
     ) {
-        Some((plan, wt_dir)) if started.is_some() => {
+        (Some(plan), Some(wt_dir)) if started.is_some() => {
             let found = plan.audit_worktree(&wt_dir);
             if found.is_empty() {
                 Vec::new()

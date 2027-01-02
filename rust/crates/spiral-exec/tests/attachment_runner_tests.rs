@@ -204,9 +204,27 @@ fn make_job(payload: serde_json::Value) -> IntakeJob {
 fn advance_clock() -> impl FnMut() -> f64 {
     let mut t = 1_700_000_000.0;
     move || {
-        t += 0.25;
+        // Whole-second steps: lifecycle::iso stamps second-resolution
+        // timestamps, and the trace reader orders equal timestamps by
+        // span id - distinct seconds preserve causal span order.
+        t += 1.0;
         t
     }
+}
+
+fn issue_payload(body: &str) -> serde_json::Value {
+    json!({
+        "issue": {
+            "number": 55,
+            "title": "Widget issue",
+            "body": body,
+            "state": "open",
+            "labels": [],
+            "assignees": [],
+            "html_url": "https://example.test/octo/attach-repo/issues/55"
+        },
+        "sender": { "login": "alice" }
+    })
 }
 
 #[test]
@@ -222,12 +240,10 @@ fn on_mode_materializes_worktree_manifest_spans_and_explicit_prompt_refs() {
     let cfg = runner_config(repo_dir.path(), policy);
     let gh = FakeGitHub::new();
     let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean);
-    let payload = json!({
-        "body": "Build the widget.",
-        "attachments": [
-            { "message_id": "spec-doc", "source": "test://spec", "content": "SPEC-ONLY-BYTES" }
-        ]
-    });
+    let mut payload = issue_payload("Build the widget.");
+    payload["attachments"] = json!([
+        { "message_id": "spec-doc", "source": "test://spec", "content": "SPEC-ONLY-BYTES" }
+    ]);
 
     let outcome = run_one(
         &gh,
@@ -348,7 +364,7 @@ fn prompt_audit_fails_before_agent_runs_on_foreign_reference() {
     let gh = FakeGitHub::new();
     let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean);
     // Prompt references a message id not attached to this run.
-    let payload = json!({ "body": "Fetch attachment://secret-msg for context" });
+    let payload = issue_payload("Fetch attachment://secret-msg for context");
 
     let outcome = run_one(
         &gh,
@@ -396,13 +412,18 @@ fn prompt_audit_fails_before_agent_runs_on_foreign_reference() {
 
 fn astarte_foreign_intact(home: &Path) -> bool {
     let astore = AttachmentStore::new(home);
-    let s = astore.resolve(
-        &AttachmentScope::new(FACTORY_V, item(), 999),
+    // Run 302 still cannot read run 999's message, and run 999's own file is untouched.
+    let cross = astore.resolve(
+        &AttachmentScope::new(FACTORY_V, item(), 302),
         "secret-msg",
         &AttachmentPolicy::default(),
         &[],
     );
-    s.is_err()
+    cross.is_err()
+        && astore
+            .run_dir(&item(), 999)
+            .join("secret-msg/content")
+            .is_file()
 }
 
 #[test]
@@ -431,7 +452,7 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
     let cfg = runner_config(repo_dir.path(), policy);
     let gh = FakeGitHub::new();
     let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::WriteForeignRunDir(888));
-    let payload = json!({ "body": "Implement feature cleanly." });
+    let payload = issue_payload("Implement feature cleanly.");
 
     let outcome = run_one(
         &gh,
@@ -440,7 +461,7 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
         &cfg,
         None,
         None,
-        &make_job(payload),
+        &make_job(payload.clone()),
         303,
         None,
         &mut advance_clock(),
@@ -477,7 +498,7 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
         .join("303/issue-body/content");
     assert_eq!(
         std::fs::read(own_content).unwrap(),
-        payload["body"].as_str().unwrap().as_bytes()
+        payload["issue"]["body"].as_str().unwrap().as_bytes()
     );
 
     let cards = scorecards(&spans);
@@ -520,7 +541,7 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
         &cfg,
         None,
         None,
-        &make_job(json!({ "body": "ok" })),
+        &make_job(issue_payload("ok")),
         304,
         None,
         &mut advance_clock(),
@@ -556,10 +577,10 @@ fn traversal_manifest_ingest_fails_run_in_on_mode() {
     let cfg = runner_config(repo_dir.path(), policy);
     let gh = FakeGitHub::new();
     let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean);
-    let payload = json!({
-        "body": "hi",
-        "attachments": [ { "message_id": "../999/escape", "source": "evil", "content": "bad" } ]
-    });
+    let mut payload = issue_payload("hi");
+    payload["attachments"] = json!([
+        { "message_id": "../999/escape", "source": "evil", "content": "bad" }
+    ]);
 
     let outcome = run_one(
         &gh,
@@ -612,7 +633,7 @@ fn shadow_and_off_modes_honor_policy_modes() {
         &shadow_cfg,
         None,
         None,
-        &make_job(json!({ "body": "See attachment://not-in-this-run" })),
+        &make_job(issue_payload("See attachment://not-in-this-run")),
         306,
         None,
         &mut advance_clock(),
@@ -662,7 +683,7 @@ fn shadow_and_off_modes_honor_policy_modes() {
         &off_cfg,
         None,
         None,
-        &make_job(json!({ "body": "plain body" })),
+        &make_job(issue_payload("plain body")),
         307,
         None,
         &mut advance_clock(),
@@ -777,7 +798,7 @@ fn retry_and_target_policy_overrides_and_stale_root_wipe() {
         &cfg,
         None,
         None,
-        &make_job(json!({ "body": "target override" })),
+        &make_job(issue_payload("target override")),
         412,
         None,
         &mut advance_clock(),

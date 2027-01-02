@@ -242,12 +242,26 @@ impl AttachmentStore {
         })?;
         write_atomic(&msg_dir, "manifest.json", &msg_json)?;
 
-        let mut manifest = AttachmentManifest::new(
-            scope.factory_version.clone(),
-            scope.item.clone(),
-            scope.run,
-            attempt.to_string(),
-        );
+        // Merge into this attempt's existing run manifest (hash-chained
+        // over every entry) so one run's manifest records the whole set,
+        // never just the most recent ingest. Only a valid, same-attempt
+        // manifest is merged into; anything else starts fresh.
+        let mut manifest = match fs::read(run_dir.join("manifest.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<AttachmentManifest>(&raw).ok())
+            .filter(|m| {
+                m.attempt == attempt
+                    && m.verify(&scope.factory_version, &scope.item, scope.run)
+                        .is_ok()
+            }) {
+            Some(existing) => existing,
+            None => AttachmentManifest::new(
+                scope.factory_version.clone(),
+                scope.item.clone(),
+                scope.run,
+                attempt.to_string(),
+            ),
+        };
         manifest.upsert(AttachmentManifestEntry {
             message_id: message_id.to_string(),
             source: source.to_string(),
@@ -377,8 +391,14 @@ impl AttachmentStore {
 
         // Record the run manifest in the worktree's run root too, so the
         // agent and verifier can read exactly what was allowed.
-        let wt_run_dir = worktree_root.join(run_rel_dir(&manifest.item, manifest.run));
-        ensure_private_dir(&wt_run_dir, &wt_canon)?;
+        let mut wt_run_dir = worktree_root.to_path_buf();
+        for comp in run_rel_dir(&manifest.item, manifest.run).components() {
+            if let Component::Normal(seg) = comp {
+                let parent_before = wt_run_dir.clone();
+                wt_run_dir.push(seg);
+                ensure_private_dir(&wt_run_dir, &parent_before)?;
+            }
+        }
         let manifest_json =
             serde_json::to_vec_pretty(manifest).map_err(|e| AttachmentError::ManifestInvalid {
                 detail: e.to_string(),
@@ -410,12 +430,13 @@ impl AttachmentStore {
         let own_rel_wi = work_item_dir(&scope.item);
         let own_run = scope.run.to_string();
 
+        let mut budget = 4096;
         self.walk_attachments(
             &attachments_dir,
             worktree_root,
             &wt_canon,
             0,
-            &mut 0,
+            &mut budget,
             scope,
             manifest,
             &own_rel_wi,

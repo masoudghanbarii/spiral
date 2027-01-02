@@ -282,7 +282,7 @@ fn pitfall_6e_retries_never_inherit_stale_root_and_hash_chain_flags_reuse() {
         )
         .unwrap();
     assert!(store.resolve(&scope(78), "stale-only", &on(), &[]).is_err());
-    let m78 = store.load_manifest(&item(78), 78, "fedcba987654").unwrap();
+    let m78 = store.load_manifest(&item(42), 78, "fedcba987654").unwrap();
     assert_eq!(m78.entries.len(), 1);
     assert_eq!(m78.entries[0].message_id, "fresh-only");
 
