@@ -1,6 +1,6 @@
 ---
 title: The Phase 5 cutover
-description: From the Python daemon to the Rust intake + runner — the exact switch.
+description: From the Python daemon to the Rust intake + runner - the exact switch.
 ---
 
 When D1 (intake) and D2 (runner) are proven in `shadow`:

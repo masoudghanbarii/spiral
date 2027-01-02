@@ -1,10 +1,10 @@
-//! spiral_core::stdout_sanitizer — the stdout safety layer (issue #234).
+//! spiral_core::stdout_sanitizer - the stdout safety layer (issue #234).
 //!
 //! Raw agent-output bytes cannot go into the trace store's text fields as
 //! they arrive: a multi-byte rune split across two delivery chunks is
 //! invalid UTF-8 on its own, and NUL bytes corrupt text round-trips. The
 //! sanitizer encodes each chunk at the boundary (the chunk, not the
-//! stream, is the unit — a split rune survives intact because the
+//! stream, is the unit - a split rune survives intact because the
 //! encoded form carries the bytes, not the re-joined text), and decodes
 //! on read: base64 first, then the lossy legacy fallback.
 //!
@@ -55,7 +55,7 @@ pub struct Decoded {
 /// Read-time decode: strip the sanitized prefix and base64-decode; for a
 /// legacy value (no prefix) accept it as UTF-8, falling back to lossy
 /// replacement. NUL bytes are rejected with a warning either way (issue
-/// #234, handoff step 2) — the text stays usable, the trail says why.
+/// #234, handoff step 2) - the text stays usable, the trail says why.
 pub fn decode_field(raw: &str) -> Decoded {
     let stripped = raw.strip_prefix(SANITIZED_PREFIX);
     let (text, had_nul, warning);
@@ -64,7 +64,7 @@ pub fn decode_field(raw: &str) -> Decoded {
             Some(bytes) => {
                 had_nul = bytes.contains(&0);
                 warning =
-                    had_nul.then(|| "decoded value contained NUL bytes — stripped".to_string());
+                    had_nul.then(|| "decoded value contained NUL bytes - stripped".to_string());
                 text = String::from_utf8_lossy(&bytes).replace('\0', "");
             }
             None => {
@@ -73,7 +73,7 @@ pub fn decode_field(raw: &str) -> Decoded {
                 return Decoded {
                     text: String::new(),
                     had_nul: false,
-                    warning: Some("sanitized field failed to decode — content refused".into()),
+                    warning: Some("sanitized field failed to decode - content refused".into()),
                 };
             }
         },
@@ -82,7 +82,7 @@ pub fn decode_field(raw: &str) -> Decoded {
         // the legacy path only handles NUL rejection.
         None => {
             had_nul = raw.contains('\0');
-            warning = had_nul.then(|| "legacy value contained NUL bytes — stripped".into());
+            warning = had_nul.then(|| "legacy value contained NUL bytes - stripped".into());
             text = raw.replace('\0', "");
         }
     }
@@ -137,7 +137,7 @@ pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
 }
 
 /// Encodes a stream of chunks: one `b64:` segment per chunk (the boundary
-/// is per-chunk by contract — a multi-byte rune split across chunks
+/// is per-chunk by contract - a multi-byte rune split across chunks
 /// survives because each chunk's bytes are carried independently).
 pub fn encode_stream(chunks: &[&[u8]]) -> String {
     let mut out = String::new();
@@ -148,7 +148,7 @@ pub fn encode_stream(chunks: &[&[u8]]) -> String {
 }
 
 /// Decodes a stream produced by [`encode_stream`] (splits on the `b64:`
-/// segments) — the per-chunk decode re-joins the split runes byte-exact.
+/// segments) - the per-chunk decode re-joins the split runes byte-exact.
 pub fn decode_stream(raw: &str) -> Decoded {
     let mut text = String::new();
     let mut had_nul = false;
@@ -161,7 +161,7 @@ pub fn decode_stream(raw: &str) -> Decoded {
             Some(bytes) => {
                 had_nul |= bytes.contains(&0);
                 if bytes.contains(&0) {
-                    warning = Some("decoded value contained NUL bytes — stripped".into());
+                    warning = Some("decoded value contained NUL bytes - stripped".into());
                 }
                 text += &String::from_utf8_lossy(&bytes).replace('\0', "");
             }
@@ -169,7 +169,7 @@ pub fn decode_stream(raw: &str) -> Decoded {
                 return Decoded {
                     text: String::new(),
                     had_nul: false,
-                    warning: Some("sanitized segment failed to decode — content refused".into()),
+                    warning: Some("sanitized segment failed to decode - content refused".into()),
                 };
             }
         }

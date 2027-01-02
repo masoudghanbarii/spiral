@@ -1,0 +1,40 @@
+id = "jira"
+name = "Jira"
+issues = "jira"
+
+[[scopes]]
+id = "jira-intake"
+name = "Issues · read"
+short = "issues read"
+about = "Start a line when an issue is assigned or moved"
+use = "intake"
+
+[[scopes]]
+id = "jira-issues"
+name = "Issues · write"
+short = "issues write"
+about = "Comment, move, link the pull request"
+use = "work"
+
+[[blocks]]
+id = "integration.jira"
+title = "Jira"
+about = "Updates the issue"
+group = "integrations"
+fields = [
+    { name = "action", words = ["comment", "move"], required = true },
+    { name = "text" },
+    { name = "to" },
+]
+
+[auth]
+flow = "none"
+host = ""
+api = "https://{host}/rest/api/3"
+check = "/myself"
+account = "/emailAddress"
+page = "https://id.atlassian.com/manage-profile/security/api-tokens"
+header = "basic"
+
+[needs]
+"integration.jira" = ["jira-issues"]

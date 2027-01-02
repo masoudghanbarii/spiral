@@ -1,4 +1,4 @@
-//! `spiral release-check` (ADR-0001 D7, issue #33) — the release policy
+//! `spiral release-check` (ADR-0001 D7, issue #33) - the release policy
 //! of one target, printed as one JSON line and no effect performed:
 //!
 //! ```text
@@ -8,7 +8,7 @@
 //! The decision is the pure `spiral_core::release::release_decision`,
 //! fed from the trace store's fold and the factory: GitHub is read
 //! (`default_branch_ci`, `pr_files`, `releases`) but nothing is written
-//! — no `create_release`, no span. `{"decision":"ship", …}` or
+//! no `create_release`, no span. `{"decision":"ship", …}` or
 //! `{"decision":"hold","reasons":[…]}` with exit 0; a bad argument, an
 //! unreadable factory or an unknown target exits 2.
 use spiral_core::factory::{Factory, Target};
@@ -20,14 +20,8 @@ use spiral_store::factory_files::load_factory;
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::collections::BTreeMap;
 
-/// How many published releases the tag read asks for (issue #33): the
-/// newest ones, oldest last, are the next tag's material — gh lists
-/// newest first, so the ceiling covers the highest number in practice.
-/// The factory's own release cadence is far below this.
-pub(crate) const RELEASE_TAG_LIMIT: usize = 30;
-
 /// `spiral release-check`: the CLI entry point. `--` flags are
-/// rejected — the command takes exactly one argument, the repo.
+/// rejected - the command takes exactly one argument, the repo.
 pub fn run(flags: &[String]) -> i32 {
     let mut repo: Option<&String> = None;
     for flag in flags {
@@ -67,7 +61,7 @@ pub fn run(flags: &[String]) -> i32 {
     };
 
     // The trace store and its fold, the span history, the read-only
-    // GitHub view — all reads; the command performs no effect.
+    // GitHub view - all reads; the command performs no effect.
     let store = match TraceStore::open(spiral_home()) {
         Ok(store) => store,
         Err(e) => {
@@ -88,7 +82,7 @@ pub fn run(flags: &[String]) -> i32 {
 
     let (decision, _target_sha) = decision_of_target(&factory, target, &gh, &views, &spans, &now);
     // One JSON line on stdout: a `Ship` or the `Hold`'s reasons. The
-    // exit code is 0 either way — the answer is the report, not a
+    // exit code is 0 either way - the answer is the report, not a
     // check result.
     println!("{}", decision_json(&decision));
     0
@@ -100,27 +94,27 @@ pub(crate) fn decision_json(decision: &ReleaseDecision) -> String {
     serde_json::to_string(decision).unwrap_or_default()
 }
 
-/// Fold every item of the store, in the reader's order.
+/// Fold every item of the store, in the reader's order - the batch
+/// fetch's one pass (issue #179): the same views the per-item loop
+/// folded, minus the per-item queries.
 fn views(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, ItemView)>> {
-    let mut views = Vec::new();
-    for item in store.list_items()? {
-        let trace = store.read_item(&item);
-        views.push((item, spiral_core::state::fold(&trace.spans)));
-    }
-    Ok(views)
+    let batch = store.read_all_items()?;
+    let (spans_by_item, _) = batch.into_spans();
+    let folded = spiral_core::state::fold_batch(&spans_by_item);
+    Ok(folded.into_iter().collect())
 }
 
 /// The release decision of one target, read from the store's fold, the
-/// span history and the factory, through `gh` — and the default branch
+/// span history and the factory, through `gh` - and the default branch
 /// head the CI answer named, which a `Ship` publishes against (the
 /// decision itself is sha-free; the executor's action carries it).
 ///
 /// Pure reads: `default_branch_ci`, `pr_files`, `releases`. A failed
-/// read degrades — CI to `unknown`, the changed files and the tags to
-/// empty — never to an error: a target whose reads half-fail still
+/// read degrades - CI to `unknown`, the changed files and the tags to
+/// empty - never to an error: a target whose reads half-fail still
 /// gets its whole answer, as the fold's readers do. Nothing is written.
 ///
-/// A target with no candidate answers before any GitHub read — there
+/// A target with no candidate answers before any GitHub read - there
 /// is nothing that a read could change, and `spiral release-check` and
 /// the reactor loop stay free of `gh` calls while nothing waits to
 /// ship: the no-candidate reason is the decision's whole answer then.
@@ -133,7 +127,7 @@ pub(crate) fn decision_of_target(
     now: &str,
 ) -> (ReleaseDecision, String) {
     // The candidates of this repo, `Merged` and unreleased, in item
-    // order — the same filter the pure decision applies, so the
+    // order - the same filter the pure decision applies, so the
     // `changed_files` read only asks the GitHub reads it needs.
     let candidates: Vec<&(ItemRef, ItemView)> = views
         .iter()
@@ -182,9 +176,9 @@ pub(crate) fn decision_of_target(
         .max_by_key(|span| span.ts_key())
         .map(|span| span.ts.clone());
 
-    // The published tags, any form (`next_tag` parses).
-    let existing_tags: Vec<String> = match gh.releases(&target.repo, RELEASE_TAG_LIMIT) {
-        Ok(releases) => releases.into_iter().map(|release| release.tag).collect(),
+    // The newest stable tag; any number of previews may be newer.
+    let existing_tags: Vec<String> = match gh.latest_stable_tag(&target.repo) {
+        Ok(tag) => tag.into_iter().collect(),
         Err(_) => Vec::new(),
     };
 
@@ -214,7 +208,7 @@ fn item_ref_repo(item: &ItemRef) -> String {
 }
 
 /// Whether the span's item (when the span carries one) belongs to
-/// `repo` — the spans an unowned item produced never count for a
+/// `repo` - the spans an unowned item produced never count for a
 /// target's policy.
 fn item_in_repo(item: Option<&ItemRef>, repo: &str) -> bool {
     item.map(|item| item_ref_repo(item) == repo)
@@ -258,7 +252,7 @@ mod tests {
     /// The target gather: a soak_path touch without a soak holds, the
     /// same item soaked ships, and the head sha rides out for the
     /// publisher. Nothing is written to GitHub (`releases_created`
-    /// stays empty) — `release-check` performs no effect.
+    /// stays empty) - `release-check` performs no effect.
     #[test]
     fn decision_of_target_soak_and_no_effects() {
         let item: ItemRef = "octo/sp#7".parse().expect("owner/repo#issue");
@@ -293,7 +287,7 @@ mod tests {
             "the soak reason is named: {reasons:?}"
         );
 
-        // Soaked now: the same gather ships — and recorded no GitHub
+        // Soaked now: the same gather ships - and recorded no GitHub
         // write, no release creation, no comment, no status.
         let soaked = vec![Span::new(
             spiral_core::span::span_id("spiral", "soak:1"),
@@ -376,7 +370,7 @@ mod tests {
     }
 
     /// The CLI entry point rejects unknown flags and a missing repo
-    /// before anything loads — no factory read, no GitHub call.
+    /// before anything loads - no factory read, no GitHub call.
     #[test]
     fn release_check_entry_point_rejects_bad_args() {
         assert_eq!(run(&["--not-a-flag".into()]), 2);
@@ -385,7 +379,7 @@ mod tests {
     }
 
     /// The CI read failing reads as `unknown`, which holds the release
-    /// with the CI reason — never an effect, never a crash.
+    /// with the CI reason - never an effect, never a crash.
     #[test]
     fn decision_of_target_ci_failure_holds() {
         let item: ItemRef = "octo/sp#1".parse().expect("owner/repo#issue");
@@ -405,7 +399,7 @@ mod tests {
     }
 
     /// A target with no candidate answers before any read: `gh.calls()`
-    /// stays at zero — the `gh`-free contract `spiral release-check`
+    /// stays at zero - the `gh`-free contract `spiral release-check`
     /// and the reactor loop carry while nothing waits to ship (the
     /// binary contract test relies on it: no read, no process, no
     /// network).

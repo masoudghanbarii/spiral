@@ -1,0 +1,54 @@
+id = "github"
+name = "GitHub"
+code = "github"
+
+[[scopes]]
+id = "github-repo"
+name = "Repos · read"
+short = "repos read"
+about = "Clone and read code in selected repositories"
+use = "work"
+
+[[scopes]]
+id = "github-pr"
+name = "Pull requests · write"
+short = "PR write"
+about = "Open draft PRs, comment, mark ready"
+use = "work"
+
+[[scopes]]
+id = "github-checks"
+name = "Checks · read"
+short = "checks read"
+about = "Read CI status for gates"
+use = "work"
+
+[[scopes]]
+id = "github-issues"
+name = "Issues · write"
+short = "issues write"
+about = "Create and update linked issues"
+use = "work"
+
+[[scopes]]
+id = "github-code"
+name = "Code · write"
+short = "code write"
+about = "Push branches, merge a pull request"
+use = "work"
+
+[auth]
+flow = "device"
+start = "https://github.com/login/device/code"
+token = "https://github.com/login/oauth/access_token"
+api = "https://api.github.com"
+check = "/user"
+account = "/login"
+page = "https://github.com/settings/personal-access-tokens/new"
+
+[needs]
+"artifact.draft-pr" = ["github-code", "github-pr"]
+"gate.mark-ready" = ["github-pr"]
+"integration.merge" = ["github-code"]
+"gate.ci" = ["github-checks"]
+"integration.code" = ["github-pr", "github-issues"]

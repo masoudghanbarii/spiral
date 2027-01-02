@@ -1,4 +1,4 @@
-//! spiral_store::setup_store — the recorded workspace setups (issue
+//! spiral_store::setup_store - the recorded workspace setups (issue
 //! #128), under the store home:
 //!
 //! ```text
@@ -12,8 +12,8 @@
 //! ```
 //!
 //! The three index directories are the store's shape of the issue's
-//! *foreign key indexes*: every lookup a query would answer — by
-//! workspace name, by idempotency key, by applied path — reads one
+//! *foreign key indexes*: every lookup a query would answer - by
+//! workspace name, by idempotency key, by applied path - reads one
 //! small index file (a direct hit, the way a covering index answers a
 //! query plan) instead of scanning every record. [`migrate_up`] builds
 //! (or rebuilds) every index from the records, so drift heals and a
@@ -24,8 +24,8 @@
 //!
 //!   - [`migrate_up`] creates the artifact, stamps the schema and
 //!     rebuilds the indexes; idempotent.
-//!   - [`migrate_down`] removes the artifact whole — records, indexes,
-//!     schema stamp and runtime locks — so a rollback leaves no
+//!   - [`migrate_down`] removes the artifact whole - records, indexes,
+//!     schema stamp and runtime locks - so a rollback leaves no
 //!     residue needing manual cleanup. Idempotent: `Ok(false)` when
 //!     absent.
 
@@ -63,7 +63,7 @@ pub struct SetupRecord {
     pub workspace: String,
     /// The template the setup runs.
     pub template: String,
-    /// The template's content hash at setup time — a re-run against a
+    /// The template's content hash at setup time - a re-run against a
     /// changed template is a different setup.
     pub template_sha256: String,
     /// The idempotency key, when the caller supplied one.
@@ -204,7 +204,7 @@ impl SetupStore {
     }
 
     /// The setup id a record derives from: workspace, template and the
-    /// registration time — the same inputs twice produce one id.
+    /// registration time - the same inputs twice produce one id.
     pub fn id_for(workspace: &str, template: &str, created_at: &str) -> String {
         let digest = spiral_core::automation::sha256_hex(
             format!("{workspace}\0{template}\0{created_at}").as_bytes(),
@@ -213,7 +213,7 @@ impl SetupStore {
     }
 
     /// Open one setup: claim the workspace name in the name index
-    /// (a second claim of the same name is refused — the allocation is
+    /// (a second claim of the same name is refused - the allocation is
     /// the advisory contract), write the record and the idempotency
     /// key's index.
     pub fn create(
@@ -255,13 +255,26 @@ impl SetupStore {
     }
 
     /// Write one `<target> -> <id>` index file, refusing a slot another
-    /// id holds.
+    /// id holds. A held file that fails to parse is refused with its
+    /// cause named, never collapsed to an anonymous "another setup"
+    /// (issue #232): the slot's owner is knowable, and a claim decided
+    /// on a silent zero-read could overwrite a live one.
     fn claim(&self, target: &Path, id: &str) -> io::Result<()> {
         if target.exists() {
-            let held = fs::read_to_string(target)
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|value| value.get("id").and_then(|v| v.as_str()).map(str::to_string));
+            let held = match fs::read_to_string(target) {
+                Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                    .map_err(|e| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("could not parse {}: {e}", target.display()),
+                        )
+                    })?
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!(
@@ -341,19 +354,30 @@ impl SetupStore {
 
     fn link_path_index(&self, path: &str, id: &str) -> io::Result<()> {
         let target = self.path_index_path(path);
-        let mut ids: Vec<String> = fs::read_to_string(&target)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| {
-                value.get("ids").and_then(|ids| {
-                    ids.as_array().map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
+        // A link file that fails to parse (or a transient read error)
+        // stops the link with its cause named instead of collapsing to
+        // an empty id list the rewrite would clobber (issue #232): the
+        // former `.ok()` chain turned corruption into "no other ids"
+        // and rewrote the index with the new id alone.
+        let mut ids: Vec<String> = match fs::read_to_string(&target) {
+            Ok(text) => serde_json::from_str::<serde_json::Value>(&text)
+                .map_err(|e| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("could not parse {}: {e}", target.display()),
+                    )
+                })?
+                .get("ids")
+                .and_then(|ids| ids.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
                 })
-            })
-            .unwrap_or_default();
+                .unwrap_or_default(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
         if !ids.iter().any(|known| known == id) {
             ids.push(id.to_string());
         }
@@ -377,7 +401,7 @@ impl SetupStore {
     }
 
     /// The setup a workspace name resolves to, through the name index
-    /// (one direct hit — no scan over the records).
+    /// (one direct hit - no scan over the records).
     pub fn by_workspace_name(&self, workspace: &str) -> Option<SetupRecord> {
         self.through_index(&self.name_index_path(workspace))
             .unwrap_or(None)
@@ -495,7 +519,7 @@ pub struct UpReport {
     pub index_rows: usize,
 }
 
-/// The up migration: create (or refresh) the setups artifact — the
+/// The up migration: create (or refresh) the setups artifact - the
 /// directories, the owner-only modes, the schema stamp and a rebuild of
 /// every index row from the records. Idempotent.
 pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
@@ -510,8 +534,8 @@ pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
     })
 }
 
-/// The down migration: remove the artifact whole — every record, every
-/// index row, the schema stamp and the runtime lease files — so a
+/// The down migration: remove the artifact whole - every record, every
+/// index row, the schema stamp and the runtime lease files - so a
 /// rollback leaves no orphan and no schema artifact behind (issue
 /// #128). Idempotent: `Ok(false)` when absent.
 pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
@@ -527,7 +551,7 @@ pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
 }
 
 /// Keep a file owner-only: written `0600` through a temporary file and
-/// a rename — a reader sees the old file or the new one, never a
+/// a rename - a reader sees the old file or the new one, never a
 /// half-written artifact.
 fn write_private_atomic(path: &Path, body: &str) -> io::Result<()> {
     let temp = path.with_extension("tmp");
@@ -567,7 +591,7 @@ mod tests {
     use spiral_core::workspace::{SetupScript, TemplateFile};
 
     /// A temporary store home, unique per construction, removed on
-    /// drop — even when the test body panics.
+    /// drop - even when the test body panics.
     struct TempHome(PathBuf);
 
     impl TempHome {
@@ -619,8 +643,8 @@ mod tests {
 
     #[test]
     fn create_records_the_setup_and_indexes_every_lookup() {
-        // The index regression's substance (issue #128): the lookups —
-        // by workspace name, by idempotency key, by path — read direct
+        // The index regression's substance (issue #128): the lookups -
+        // by workspace name, by idempotency key, by path - read direct
         // index artifacts, not scans, and each row exists after the up
         // migration builds them.
         let home = TempHome::new();
@@ -689,6 +713,73 @@ mod tests {
         );
     }
 
+    /// A held claim file that fails to parse is refused with its cause
+    /// named (issue #232): the former `.ok()` chain collapsed it to an
+    /// anonymous "another setup" - the refusal survived, but the reason
+    /// the store could not name the holder was invisible.
+    #[test]
+    fn a_corrupt_held_claim_refuses_with_its_cause_named() {
+        let home = TempHome::new();
+        let store = home.store();
+        let template = manifest("base", 0);
+        let _ = match store.create("ws-corrupt", &template, None, "2026-12-13T09:00:00Z") {
+            Ok(record) => record,
+            Err(e) => panic!("create: {e}"),
+        };
+        let claim = home
+            .0
+            .join(DIR)
+            .join("index")
+            .join("name")
+            .join(format!("{}.json", encoded("ws-corrupt")));
+        assert!(fs::write(&claim, "{not json").is_ok(), "corrupt the claim");
+        let attempted = store.create("ws-corrupt", &template, None, "2026-12-13T09:01:00Z");
+        let err = attempted.expect_err("refused on the unreadable claim");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("could not parse"), "{err}");
+        // The corrupt claim still holds the slot: it was never
+        // rewritten with the new claim.
+        assert_eq!(
+            fs::read_to_string(&claim).ok().as_deref(),
+            Some("{not json")
+        );
+    }
+
+    /// A path link file that fails to parse stops the link with its
+    /// cause named instead of collapsing to an empty id list the
+    /// rewrite clobbers (issue #232): the former `.ok()` chain turned
+    /// corruption into "no other ids" and rewrote the index with the
+    /// new id alone, dropping every other setup's links.
+    #[test]
+    fn a_corrupt_path_link_file_stops_the_link_instead_of_clobbering_it() {
+        let home = TempHome::new();
+        let store = home.store();
+        let template = manifest("base", 0);
+        let record = match store.create("ws-link", &template, None, "2026-12-13T09:00:00Z") {
+            Ok(record) => record,
+            Err(e) => panic!("create: {e}"),
+        };
+        assert!(
+            store
+                .link_paths(record.clone(), &["README.md".into()])
+                .is_ok(),
+            "link"
+        );
+        let link = home
+            .0
+            .join(DIR)
+            .join("index")
+            .join("paths")
+            .join(format!("{}.json", encoded("README.md")));
+        assert!(fs::write(&link, "{not json").is_ok(), "corrupt the link");
+        let attempted = store.link_paths(record, &["README.md".into()]);
+        let err = attempted.expect_err("refused on the unreadable link");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert!(err.to_string().contains("could not parse"), "{err}");
+        // The corrupt file survived untouched: no rewrite to one id.
+        assert_eq!(fs::read_to_string(&link).ok().as_deref(), Some("{not json"));
+    }
+
     #[test]
     fn lookups_miss_when_the_artifact_holds_nothing() {
         let home = TempHome::new();
@@ -702,7 +793,7 @@ mod tests {
     #[test]
     fn the_migration_up_builds_every_index_and_down_removes_everything() {
         // The rollback regression (issue #128): down removes the
-        // records, the indexes and the runtime locks — no residue, and
+        // records, the indexes and the runtime locks - no residue, and
         // up after down rebuilds cleanly.
         let home = TempHome::new();
         let store = home.store();

@@ -5,7 +5,8 @@
 //! returned offset. Every fixture is written to a fresh temporary
 //! directory; no real run log is ever read.
 
-use spiral_store::run_logs::{find_run_log, snapshot_for_run, tail_lines};
+use spiral_core::span::ItemRef;
+use spiral_store::run_logs::{find_run_log, log_belongs, snapshot_for_run, tail_lines};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,44 +56,112 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// The acceptance name (issue #30): run 11 of the spiral issue-7 run.
 const ACCEPTANCE: &str = "20261210T205655Z-run11-spiral-i7.log";
 
+/// The header both writers open a run log with.
+fn header(repo: &str, issue: u64) -> String {
+    format!("# run 3 repo {repo} issue #{issue} event e\n")
+}
+
+fn item(repo: &str, issue: u64) -> ItemRef {
+    let (owner, repo) = repo.split_once('/').unwrap_or_default();
+    ItemRef {
+        owner: owner.into(),
+        repo: repo.into(),
+        issue,
+    }
+}
+
 #[test]
 fn find_run_log_finds_the_acceptance_run_and_rejects_others() {
     let daemon = TempDaemon::open();
-    let log = daemon.write(ACCEPTANCE, "{\"type\":\"run_started\"}\n");
+    let log = daemon.write(ACCEPTANCE, &header("o/spiral", 7));
 
-    assert_eq!(find_run_log(daemon.home(), 11, 7), Some(log));
+    assert_eq!(
+        find_run_log(daemon.home(), 11, &item("o/spiral", 7)),
+        Some(log)
+    );
     // The acceptance case's second half: run 1 must not match run 11.
-    assert_eq!(find_run_log(daemon.home(), 1, 7), None);
+    assert_eq!(find_run_log(daemon.home(), 1, &item("o/spiral", 7)), None);
     // A different issue is not this run's transcript either.
-    assert_eq!(find_run_log(daemon.home(), 11, 8), None);
+    assert_eq!(find_run_log(daemon.home(), 11, &item("o/spiral", 8)), None);
     // … and a run that was never written is simply not there.
-    assert_eq!(find_run_log(daemon.home(), 12, 7), None);
+    assert_eq!(find_run_log(daemon.home(), 12, &item("o/spiral", 7)), None);
 }
 
 #[test]
 fn find_run_log_picks_the_newest_matching_file() {
     let daemon = TempDaemon::open();
-    // Two logs of the same run: the newer one wins — written later, so
+    // Two logs of the same run: the newer one wins - written later, so
     // its modification time is the newer (and its name, built on a
     // later day, breaks even an exact tie in its favour).
-    let _older = daemon.write("20261210T000000Z-run3-widget-i4.log", "older\n");
-    let newer = daemon.write("20261211T000000Z-run3-widget-i4.log", "newer\n");
+    let _older = daemon.write(
+        "20261210T000000Z-run3-widget-i4.log",
+        &header("o/widget", 4),
+    );
+    let newer = daemon.write(
+        "20261211T000000Z-run3-widget-i4.log",
+        &header("o/widget", 4),
+    );
     // Sibling runs and other issues only exist to be ignored.
-    daemon.write("20261211T000000Z-run4-widget-i4.log", "next run\n");
-    daemon.write("20261211T000000Z-run3-widget-i9.log", "other issue\n");
+    daemon.write(
+        "20261211T000000Z-run4-widget-i4.log",
+        &header("o/widget", 4),
+    );
+    daemon.write(
+        "20261211T000000Z-run3-widget-i9.log",
+        &header("o/widget", 9),
+    );
 
-    assert_eq!(find_run_log(daemon.home(), 3, 4), Some(newer));
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("o/widget", 4)),
+        Some(newer)
+    );
     // Sibling runs and other issues are found only under their own
-    // (run, issue) keys — the name matcher decides, not a loose prefix.
-    assert!(find_run_log(daemon.home(), 4, 4).is_some());
-    assert!(find_run_log(daemon.home(), 3, 9).is_some());
+    // (run, issue) keys - the name matcher decides, not a loose prefix.
+    assert!(find_run_log(daemon.home(), 4, &item("o/widget", 4)).is_some());
+    assert!(find_run_log(daemon.home(), 3, &item("o/widget", 9)).is_some());
 }
 
 #[test]
 fn find_run_log_answers_none_without_a_runs_directory() {
     let daemon = TempDaemon::open();
     fs::remove_dir_all(daemon.runs()).expect("removed");
-    assert_eq!(find_run_log(daemon.home(), 11, 7), None);
+    assert_eq!(find_run_log(daemon.home(), 11, &item("o/spiral", 7)), None);
+}
+
+/// Two repos share a name's repo part, a run and an issue (issue #5329):
+/// the newer log of the other owner is never this item's, and a log that
+/// names no repo belongs to nobody.
+#[test]
+fn find_run_log_matches_only_the_items_own_repo() {
+    let daemon = TempDaemon::open();
+    let mine = daemon.write(
+        "20261210T000000Z-run3-widget-i4.log",
+        &header("Acme/Widget", 4),
+    );
+    let theirs = daemon.write(
+        "20261211T000000Z-run3-widget-i4.log",
+        &header("other/widget", 4),
+    );
+    daemon.write("20261212T000000Z-run3-widget-i4.log", "no header\n");
+    daemon.write(
+        "20261213T000000Z-run3-widget-i4.log",
+        "# run 3 repo acme/widget issue #4",
+    );
+
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("acme/widget", 4)),
+        Some(mine)
+    );
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("other/widget", 4)),
+        Some(theirs.clone())
+    );
+    assert_eq!(
+        find_run_log(daemon.home(), 3, &item("third/widget", 4)),
+        None
+    );
+    assert!(!log_belongs(&theirs, &item("acme/widget", 4)));
+    assert!(!log_belongs(&theirs, &item("other/widget", 40)));
 }
 
 #[test]
@@ -185,13 +254,16 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
     // The finished-run gate (issue #117): what the store says about one
     // run's archived snapshot, from the mirror's presence and the
     // ingest pass' stamp (`cursors/run_logs.json`). Hand-written stamps
-    // here — the pass that writes them is covered in ingest_tests.
+    // here - the pass that writes them is covered in ingest_tests.
     let daemon = TempDaemon::open();
-    let log = daemon.write(ACCEPTANCE, "one\ntwo\n");
+    let item_7 = item("o/spiral", 7);
+    let body = header("o/spiral", 7);
+    let full = body.len() as u64;
+    let log = daemon.write(ACCEPTANCE, &body);
 
     // No stamp at all (the mirror predates the stamp, or the store is
-    // un-migrated): present, but unknown — never complete on a guess.
-    let unknown = snapshot_for_run(daemon.home(), 11, 7);
+    // un-migrated): present, but unknown - never complete on a guess.
+    let unknown = snapshot_for_run(daemon.home(), 11, &item_7);
     assert!(unknown.present);
     assert_eq!(unknown.consumed, None);
     assert_eq!(
@@ -201,8 +273,8 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
     );
 
     // A stamp that says the mirror holds the whole source: complete.
-    cursors(daemon.home(), ACCEPTANCE, 8, 8);
-    let landed = snapshot_for_run(daemon.home(), 11, 7);
+    cursors(daemon.home(), ACCEPTANCE, full, full);
+    let landed = snapshot_for_run(daemon.home(), 11, &item_7);
     assert_eq!(landed.consumed, Some(true));
     assert_eq!(
         spiral_core::run_summary::snapshot_status(true, landed),
@@ -210,8 +282,8 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
     );
 
     // The copy is still short of the source: pending.
-    cursors(daemon.home(), ACCEPTANCE, 4, 8);
-    let short = snapshot_for_run(daemon.home(), 11, 7);
+    cursors(daemon.home(), ACCEPTANCE, 4, full);
+    let short = snapshot_for_run(daemon.home(), 11, &item_7);
     assert_eq!(short.consumed, Some(false));
     assert_eq!(
         spiral_core::run_summary::snapshot_status(true, short),
@@ -220,9 +292,9 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
 
     // A stamp the mirror has moved past (the source grew between the
     // stamp write and the read): pending until the next pass re-stamps.
-    cursors(daemon.home(), ACCEPTANCE, 8, 8);
-    fs::write(&log, "one\ntwo\nthree\n").expect("the mirror grew");
-    let moved = snapshot_for_run(daemon.home(), 11, 7);
+    cursors(daemon.home(), ACCEPTANCE, full, full);
+    fs::write(&log, format!("{body}three\n")).expect("the mirror grew");
+    let moved = snapshot_for_run(daemon.home(), 11, &item_7);
     assert_eq!(
         moved.consumed,
         Some(false),
@@ -231,7 +303,7 @@ fn the_snapshot_reader_reads_the_stamp_and_the_mirror() {
 
     // A run that was never mirrored: nothing known at all.
     assert_eq!(
-        snapshot_for_run(daemon.home(), 12, 7),
+        snapshot_for_run(daemon.home(), 12, &item_7),
         spiral_core::run_summary::Snapshot::absent()
     );
 }
@@ -242,4 +314,163 @@ fn cursors(home: &Path, name: &str, bytes: u64, source: u64) {
     let dir = home.join("cursors");
     fs::create_dir_all(&dir).expect("the cursors dir");
     fs::write(dir.join("run_logs.json"), doc.to_string()).expect("the stamp");
+}
+
+// ------------------------------------------------- anchored windows (#193)
+
+use spiral_store::run_logs::{anchored_tail, find_log_by_name, LogWindow};
+
+/// The failure-log window the server and the app both read (issue
+/// #193): a ~95 KiB log whose failure reason sits ~90% into the file -
+/// a prefix read (the old 2-line `head -c` habit) would serve only the
+/// filler; the anchored tail serves the outcome region. The window is
+/// complete lines only; the offsets are `tail_lines`-resumable; `before`
+/// names the truncation a page-back can repair.
+#[test]
+fn anchored_tail_surfaces_the_reason_from_ninety_percent_into_a_large_log() {
+    let daemon = TempDaemon::open();
+    let mut body = String::new();
+    // The head marker: content a prefix-only read would show and the
+    // failure window must not.
+    body.push_str("HEAD-MARKER build starting\n");
+    let filler = format!("x{}\n", "y".repeat(80)); // 82 bytes per line
+    for _ in 0..1000 {
+        body.push_str(&filler); // ~82 KiB of filler
+    }
+    body.push_str("FATAL: the verify step failed (exit 101)\n");
+    // A little after the failure: the run's own stop evidence.
+    body.push_str("FINISHED: status=failed\n");
+    let log = daemon.write(ACCEPTANCE, &body);
+    let window = anchored_tail(&log, None, 4096).expect("the tail is read");
+    let text = window.lines.join("\n");
+    assert!(
+        text.contains("FATAL: the verify step failed"),
+        "the anchored tail serves the failure region: {text}"
+    );
+    assert!(
+        text.contains("FINISHED: status=failed"),
+        "the window reaches the file's end: {text}"
+    );
+    assert!(
+        !text.contains("HEAD-MARKER"),
+        "the tail never re-serves the file's head: {text}"
+    );
+    assert!(window.before, "older lines exist; the page-back is offered");
+    assert_eq!(window.size, body.len() as u64);
+    assert!(window.start > 0, "the window starts past the filler");
+    assert_eq!(window.end, body.len() as u64);
+    // The window's complete lines resume exactly: a `tail_lines` from
+    // the window's `end` sees nothing new.
+    let (lines, _) = tail_lines(&log, window.end, 1024).expect("the resume read");
+    assert!(lines.is_empty(), "no bytes sit past the window's end");
+}
+
+/// The page-back (the full-log fallback, issue #193): one window at a
+/// time, ending at the previous window's `start`, complete lines only -
+/// and the returned `before` says when older lines exist and the
+/// returned `start` `0` says none do.
+#[test]
+fn anchored_tail_pages_back_one_window_per_read_and_stops_at_the_file_start() {
+    let daemon = TempDaemon::open();
+    let mut body = String::new();
+    body.push_str("first line\n");
+    for n in 0..800 {
+        body.push_str(&format!("numbered line {n}\n"));
+    }
+    body.push_str("last line\n");
+    let log = daemon.write(ACCEPTANCE, &body);
+    // A window deliberately not line-aligned (odd size) trimming to
+    // complete lines.
+    let cap = 1024u64 + 337;
+    let tail = anchored_tail(&log, None, cap).expect("tail");
+    assert!(
+        tail.before,
+        "smaller than the file: the page-back is offered"
+    );
+    let back = anchored_tail(&log, Some(tail.start), cap).expect("page back");
+    assert!(back.end <= tail.start, "windows never overlap");
+    assert!(back.lines.iter().all(|l| !l.contains('\n')));
+    // Walk to the head: the last window announces nothing before it.
+    let mut window = back;
+    let mut reads = 0;
+    while window.before && reads < 100 {
+        window = anchored_tail(&log, Some(window.start), cap).expect("page back");
+        reads += 1;
+    }
+    assert!(!window.before, "the file's head ends the page-back");
+    assert_eq!(window.start, 0, "the first window starts at the file start");
+    assert!(
+        window.lines.first().is_some_and(|l| l == "first line"),
+        "the head window holds the file's first line"
+    );
+    // The windows together cover the file's lines without gaps:
+    // assembled by offset, the first lines line up.
+    assert!(reads > 0, "the walk used several windows");
+}
+
+/// The whole-log fallback boundary (issue #193): a file that fits in
+/// the cap reads whole - `before: false`, start `0` - so a small log's
+/// failure window is never claimed truncated.
+#[test]
+fn anchored_tail_reads_a_whole_small_log_without_claiming_truncation() {
+    let daemon = TempDaemon::open();
+    let body = "one\ntwo\nthree\n";
+    let log = daemon.write(ACCEPTANCE, body);
+    let window = anchored_tail(&log, None, 1024).expect("read");
+    assert_eq!(
+        LogWindow {
+            name: ACCEPTANCE.to_string(),
+            size: body.len() as u64,
+            start: 0,
+            end: body.len() as u64,
+            lines: vec!["one".into(), "two".into(), "three".into()],
+            before: false,
+        },
+        window
+    );
+    // A window ending mid-file honours the `end` anchor.
+    let mid = anchored_tail(&log, Some(4), 1024).expect("read");
+    assert_eq!(mid.lines, vec!["one".to_string()]);
+    assert_eq!(mid.end, 4);
+    assert!(!mid.before);
+    // An anchor the file predates (a longer file shrunk) clamps to the
+    // size; a `0` anchor reads from the head.
+    let zero = anchored_tail(&log, Some(0), 1024).expect("read");
+    assert_eq!(zero.start, 0);
+    assert!(zero.lines.is_empty(), "the window ends before any line");
+    assert_eq!(zero.end, 0, "nothing was read");
+}
+
+/// The resolution of a terminal span's `attrs.log` (issue #193): the
+/// name is a lookup key under `logs/runs/`, never a path - separator,
+/// dot-dot, hidden or empty names resolve to nothing, so a caller
+/// cannot walk the reader into the store's other files.
+#[test]
+fn find_log_by_name_resolves_names_only_and_refuses_paths() {
+    let daemon = TempDaemon::open();
+    let log = daemon.write(ACCEPTANCE, "log body\n");
+    // The honest name resolves (and nothing else).
+    assert_eq!(find_log_by_name(daemon.home(), ACCEPTANCE), Some(log));
+    // Names are refused before any filesystem read; the home's other
+    // files cannot be named into.
+    for hostile in [
+        "",
+        "logs/runs/{ACCEPTANCE}",
+        "../{ACCEPTANCE}",
+        "sub/{ACCEPTANCE}",
+        "..",
+        ".hidden",
+        "logs/runs",
+    ] {
+        assert_eq!(
+            find_log_by_name(daemon.home(), hostile),
+            None,
+            "the name {hostile:?} never resolves to a file"
+        );
+    }
+    // And a recorded name whose file was never written stays missing.
+    assert_eq!(
+        find_log_by_name(daemon.home(), "20261210T205655Z-run99-spiral-i7.log"),
+        None
+    );
 }

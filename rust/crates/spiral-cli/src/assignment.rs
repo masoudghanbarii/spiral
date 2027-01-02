@@ -1,8 +1,8 @@
-//! `spiral assignment` — the operator edge of the agent-assignment
+//! `spiral assignment` - the operator edge of the agent-assignment
 //! rotation (issue #107): add, remove and reorder the rotation's
 //! members, and read the state. Every mutation takes the row lock,
 //! re-checks the snapshot's revision against the fresh state
-//! (optimistic concurrency — two operators editing at once: one wins,
+//! (optimistic concurrency - two operators editing at once: one wins,
 //! the other is refused with a clear message), validates at mutation
 //! time (connected subscription, non-empty id and credential, no
 //! duplicates, never an empty roster), and persists the state before
@@ -19,7 +19,7 @@ use spiral_store::assignment_store::{AssignmentStore, AssignmentStoreError};
 use spiral_store::trace::spiral_home;
 
 /// The `spiral assignment` usage, printed on a bare or mistyped verb.
-const ASSIGNMENT_USAGE: &str = "usage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties — the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential. Exits 0\non success, 1 on I/O or a held row lock (busy is retryable), 2 on\nusage or validation failures\n";
+const ASSIGNMENT_USAGE: &str = "usage: spiral assignment add <agent-id> --credential <credential-id> [--home <dir>]\n       spiral assignment remove <agent-id> [--home <dir>]\n       spiral assignment reorder <agent-1> <agent-2> ... [--home <dir>]\n       spiral assignment show [--home <dir>]\n\nthe agent-assignment rotation (issue #107): add a member (its\nsubscription must be connected; the credential id is required and\nunique per member), remove one (the roster never empties - the last\nmember stays), reorder the whole roster (the order names every member\nexactly once), or show the state as one JSON line. The runner pins\nevery dequeued run to the rotation's next eligible agent, round-robin,\nand the run's credential lease rides that agent's credential. Exits 0\non success, 1 on I/O or a held row lock (busy is retryable), 2 on\nusage or validation failures\n";
 
 /// The dispatch: `spiral assignment <verb> ...`.
 pub fn run(argv: &[String]) -> i32 {
@@ -69,7 +69,7 @@ fn open_store(argv: &[String]) -> Result<AssignmentStore, i32> {
     })
 }
 
-/// The store's current revision — the base a CLI mutation is cut
+/// The store's current revision - the base a CLI mutation is cut
 /// against: the snapshot this process just read, nothing older.
 fn base_revision(store: &AssignmentStore) -> Result<u64, i32> {
     store.state().map(|state| state.revision()).map_err(|e| {
@@ -182,7 +182,7 @@ fn show_cmd(argv: &[String]) -> i32 {
     }
 }
 
-/// The state as one JSON line — the operator's view of the rotation.
+/// The state as one JSON line - the operator's view of the rotation.
 pub(crate) fn state_json(state: &RotationState) -> serde_json::Value {
     let members = state
         .members()

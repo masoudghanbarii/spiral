@@ -2,7 +2,7 @@
 //! six conditions hold a `Ship` and report their reasons, together;
 //! `next_tag` and `glob_match` behave as the issue names them; a `Ship`
 //! carries the tag, the items in order, and the notes. Pure throughout:
-//! data in, decision out (ADR-0001 D2 — the crate-wide purity gate in
+//! data in, decision out (ADR-0001 D2 - the crate-wide purity gate in
 //! `purity.rs` scans `release.rs` too).
 
 use spiral_core::decide::{Action, Capability};
@@ -67,7 +67,7 @@ soak_paths = ["nyx-agent/**"]
     Factory::parse(text).expect("the test factory parses")
 }
 
-/// A view of `item` in the release's candidate shape — `Merged`,
+/// A view of `item` in the release's candidate shape - `Merged`,
 /// unreleased, with the newest verdict read (`None`: none yet).
 fn candidate(item: &ItemRef, verdict: Option<Overall>) -> (ItemRef, ItemView) {
     (
@@ -328,7 +328,7 @@ fn a_skipped_latest_verdict_still_ships() {
 
 #[test]
 fn hold_while_a_rollback_is_inside_the_quiet_window() {
-    // Two minutes before `now` — inside the 5-minute window.
+    // Two minutes before `now` - inside the 5-minute window.
     let input = ReleaseInput {
         last_rollback_ts: Some("2026-12-11T09:58:00Z".into()),
         ..input(vec![merged("octo/sp#7")])
@@ -393,7 +393,7 @@ fn hold_until_the_soaked_item_has_its_soak_passed_span() {
     let _ = ship(release_decision(&no_soak_touch, &factory()));
 
     // Soaked: with the item in `soaked_items` (the edge gathers it from
-    // the item's `soak_passed` spans), the same candidate ships —
+    // the item's `soak_passed` spans), the same candidate ships -
     // notes and tag intact.
     let mut files = BTreeMap::new();
     files.insert(item.clone(), vec!["nyx-agent/src/a.rs".to_string()]);
@@ -406,7 +406,7 @@ fn hold_until_the_soaked_item_has_its_soak_passed_span() {
     assert_eq!(tag, "v0.1.0");
     assert_eq!(items, vec![item.clone()]);
     assert_eq!(notes, "- octo/sp#7");
-    // The soak span itself never flips the state — only the release
+    // The soak span itself never flips the state - only the release
     // does: a merged item's spans with a soak span on top (the wiring
     // the decision's callers gather) still fold to `Merged` +
     // unreleased.
@@ -419,7 +419,7 @@ fn hold_until_the_soaked_item_has_its_soak_passed_span() {
     assert!(merged_before_soak.unreleased);
 }
 
-/// A `pr_merged` span — the kind the fold answers `Merged` and the
+/// A `pr_merged` span - the kind the fold answers `Merged` and the
 /// unreleased flag to (the state a release waits on).
 fn merged_span(item: &ItemRef, ts: &str) -> spiral_core::span::Span {
     use spiral_core::span::{span_id, Span, Stage};

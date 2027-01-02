@@ -1,17 +1,17 @@
-//! spiral_core::provenance — task-to-run provenance (issue #113).
+//! spiral_core::provenance - task-to-run provenance (issue #113).
 //!
-//! The daemon can create new work items while a run is in flight — a
+//! The daemon can create new work items while a run is in flight - a
 //! builder agent opening a follow-up issue, a verification step spawning
 //! a sub-task. Every such task carries, from its very first span, the
 //! creating run's identity: the run's id and the automation that executed
-//! it. The stamp answers "which run produced this task?" durably — it is
+//! it. The stamp answers "which run produced this task?" durably - it is
 //! written at task-creation time, before any other processing of the new
 //! task, and it survives the creating run's record later vanishing (a
 //! cancelled run, a purged ledger, a record the fold long folded past),
 //! because it lives on the task's own spans.
 //!
 //! Two fields, following the span schema's optional-field convention set
-//! by issue #106: a span — and a work item's folded view — with no
+//! by issue #106: a span - and a work item's folded view - with no
 //! provenance serialises exactly as it did before. Unset keys are
 //! omitted entirely, so pre-#113 lines round-trip byte-identical and a
 //! reader of the old shape never sees them.
@@ -19,11 +19,11 @@
 //! Self-identification is the marker (the anti-loop convention the gates
 //! already read, snapshot §5): texts the automation writes carry it, so
 //! an issue body carrying it is an issue the automation wrote. Without
-//! the marker there is no stamp — a task's provenance is never invented
+//! the marker there is no stamp - a task's provenance is never invented
 //! from correlation alone, and a task the owner filed by hand carries no
 //! link however many runs happen around it.
 //!
-//! Pure: takes data and returns data — no I/O, no clock (ADR-0001 D2).
+//! Pure: takes data and returns data - no I/O, no clock (ADR-0001 D2).
 
 use crate::intake::WebhookEvent;
 use crate::span::Span;
@@ -36,7 +36,7 @@ use serde_json::Value;
 /// carries the fields it has and invents none of the rest.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunProvenance {
-    /// The run that created the work item — the id the queue assigned
+    /// The run that created the work item - the id the queue assigned
     /// that run, the in-flight run whose work produced it. `None` when
     /// no run did.
     pub created_by_run: Option<u64>,
@@ -84,7 +84,7 @@ pub struct RunFlight {
 }
 
 /// One item's provenance out of all its spans (issue #113): the first
-/// value of each field in the store's slice order — the task-creation
+/// value of each field in the store's slice order - the task-creation
 /// stamp. Later spans never rewrite it, so the link survives every
 /// state transition of the item's lifecycle: a queued item keeps its
 /// creating run through building, verifying, merging, releasing and
@@ -108,14 +108,14 @@ pub fn first_run(spans: &[Span]) -> RunProvenance {
 /// The creating-run stamp for one intake event (issue #113). `Some` when
 /// all three hold:
 ///
-///   1. the event creates the task — `issues.opened`, the event a
+///   1. the event creates the task - `issues.opened`, the event a
 ///      follow-up issue or a spawned sub-task arrives as (the action
 ///      fires once for an issue, and a redelivery is the delivery
 ///      gate's to drop);
-///   2. the automation's marker is in the new issue's body — the
+///   2. the automation's marker is in the new issue's body - the
 ///      automation self-identifies its own creations, the same marker
 ///      the reporter comments carry and the anti-loop gate reads;
-///   3. a run is in flight — the run whose work produced the task.
+///   3. a run is in flight - the run whose work produced the task.
 ///
 /// The automation's name is the pinned agent when the run has one
 /// (issue #107), and otherwise the name the marker itself carries.
@@ -150,7 +150,7 @@ fn issue_body_of(body: &Value) -> Option<&str> {
 }
 
 /// The automation name a marker carries (issue #113):
-/// `<!-- issue-agent:autonomous-run -->` names `issue-agent` — the
+/// `<!-- issue-agent:autonomous-run -->` names `issue-agent` - the
 /// comment's inner text before its first `:`. A marker with no `:`
 /// names itself wholly; an empty one names nothing.
 pub fn automation_from_marker(marker: &str) -> Option<String> {
@@ -198,8 +198,8 @@ mod tests {
     const MARKER: &str = "<!-- issue-agent:autonomous-run -->";
 
     /// A first-carried stamp never moves, however far the item's
-    /// lifecycle then goes (issue #113): later spans — its own run, a
-    /// verdict, a release — are read only for the fields they carry,
+    /// lifecycle then goes (issue #113): later spans - its own run, a
+    /// verdict, a release - are read only for the fields they carry,
     /// and an unstamped later span erases nothing.
     #[test]
     fn first_run_keeps_the_creation_stamp_across_the_lifecycle() {
@@ -300,7 +300,7 @@ mod tests {
     /// run is no stamp (issue #113): a non-creating event, a body
     /// without the marker (a task the owner filed by hand), a null
     /// issue body, and a task created with no run in flight are all
-    /// `None` — correlation alone invents no provenance.
+    /// `None` - correlation alone invents no provenance.
     #[test]
     fn creating_run_stamps_nothing_without_self_identification_and_an_inflight_run() {
         let marked =
@@ -323,7 +323,7 @@ mod tests {
         let empty = opened(r#"{"action":"opened","issue":{"number":42,"body":null}}"#);
         assert_eq!(creating_run(&empty, MARKER, Some(inflight.clone())), None);
 
-        // An event that creates nothing — a comment, a closed action —
+        // An event that creates nothing - a comment, a closed action -
         // is no stamp even with the marker present.
         let comment = WebhookEvent {
             event: "issue_comment".into(),

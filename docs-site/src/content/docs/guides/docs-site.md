@@ -1,6 +1,6 @@
 ---
 title: Build and serve the docs site
-description: The docs-as-code site — validate, guard-test, build, preview.
+description: The docs-as-code site - validate, guard-test, build, preview.
 ---
 
 ```bash

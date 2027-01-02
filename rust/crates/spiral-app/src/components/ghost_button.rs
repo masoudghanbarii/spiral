@@ -1,4 +1,4 @@
-//! spiral-app::components::ghost_button — the quiet, borderless button
+//! spiral-app::components::ghost_button - the quiet, borderless button
 //! (issue #48): no fill, `gold300` text, control.heightMd tall; hover adds
 //! the plain gold wash (alpha.goldWash), pressed deepens it to the selection
 //! wash (alpha.goldSelection); disabled surface2 with muted text, and since

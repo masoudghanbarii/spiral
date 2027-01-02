@@ -1,7 +1,7 @@
-//! spiral_exec::sandbox — the fleet sandbox layer's shared shapes
+//! spiral_exec::sandbox - the fleet sandbox layer's shared shapes
 //! (issue #122): the sandbox specification a run asks for, the status
 //! the provider answers with, the provider trait itself and the error
-//! vocabulary — with the sanitization rule the layer's whole output
+//! vocabulary - with the sanitization rule the layer's whole output
 //! path obeys.
 //!
 //! The [`Provider`] trait is the edge (ADR-0001 D2): creation, status
@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 // ---------------------------------------------------------------- spec
 
 /// What one agent run asks a provider for (issue #122's handoff): the
-/// resources, the lifetime and the labels that route it — plus the
+/// resources, the lifetime and the labels that route it - plus the
 /// idempotency key that keeps a retried create from provisioning a
 /// second sandbox.
 ///
@@ -47,7 +47,7 @@ pub struct SandboxSpec {
 }
 
 impl SandboxSpec {
-    /// The size half of the spec alone — the part the fleet
+    /// The size half of the spec alone - the part the fleet
     /// configuration defaults.
     pub fn resources(cpu: u32, memory: u64, disk: u64) -> Self {
         SandboxSpec {
@@ -58,7 +58,7 @@ impl SandboxSpec {
         }
     }
 
-    /// The spec with `ttl`, `labels` and `idempotency_key` filled in —
+    /// The spec with `ttl`, `labels` and `idempotency_key` filled in -
     /// the one place a provision request's identity is assembled.
     pub fn for_run(
         mut self,
@@ -74,7 +74,7 @@ impl SandboxSpec {
 }
 
 /// The resource half of the fleet configuration (`fleet.cpu`, `memory`,
-/// `disk` — issue #122's configuration step): the defaults every
+/// `disk` - issue #122's configuration step): the defaults every
 /// provisioned sandbox's size reads from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResourceDefaults {
@@ -87,7 +87,7 @@ pub struct ResourceDefaults {
 }
 
 /// One sandbox as the provider sees it: its identifier, its state
-/// (`provisioning`, `running`, `terminated`, `expired` — lowercase, the
+/// (`provisioning`, `running`, `terminated`, `expired` - lowercase, the
 /// gh vocabulary's spirit) and how long it still lives, in seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxStatus {
@@ -111,7 +111,7 @@ impl SandboxStatus {
 // ------------------------------------------------------------- errors
 
 /// Why a provider call failed. Text fields are classified at
-/// construction and carry no response body — `SandboxError` is safe to
+/// construction and carry no response body - `SandboxError` is safe to
 /// log, store or span as is (issues #122 and #123: an error body may
 /// echo credentials, and an edge proxy's HTML page may bury the root
 /// cause; the classifier replaces the body with its summary).
@@ -122,7 +122,7 @@ pub enum SandboxError {
     Transport(String),
     /// The provider answered with a status outside 2xx. `class` is the
     /// structured classification's variant name (issue #123), `detail`
-    /// the classified message — never the response body.
+    /// the classified message - never the response body.
     Status {
         /// The HTTP status code.
         code: u16,
@@ -134,19 +134,19 @@ pub enum SandboxError {
         detail: String,
     },
     /// The provider answered a redirect (3xx). Refused without
-    /// following and without a second request — a redirect during an
+    /// following and without a second request - a redirect during an
     /// authenticated request could leak credentials to another host.
     Redirect { code: u16 },
     /// The provider's JSON was not the expected shape.
     Json(String),
-    /// The listing's cursor looped back to a page already seen — the
+    /// The listing's cursor looped back to a page already seen - the
     /// walk aborted rather than spinning.
     PaginationLoop { cursor: String },
     /// The listing passed the hard page cap; `pages` is the cap that
     /// stopped it.
     PageLimit { pages: usize },
     /// The sandbox was gone before the run was (terminated or expired
-    /// while still needed) — handled gracefully, never re-raised as a
+    /// while still needed) - handled gracefully, never re-raised as a
     /// panic.
     Expired { id: String },
     /// The sandbox reached its maximum lifetime; extensions stopped.
@@ -154,7 +154,7 @@ pub enum SandboxError {
 }
 
 impl SandboxError {
-    /// The error for one provider response: 2xx never yields one —
+    /// The error for one provider response: 2xx never yields one -
     /// callers check status bands first. The response is classified at
     /// the only place a provider body could become an error (issues
     /// #122, #123): the classified summary replaces the body, so no
@@ -222,14 +222,14 @@ impl std::fmt::Display for SandboxError {
             }
             SandboxError::Redirect { code } => write!(
                 f,
-                "refused redirect HTTP {code} — credentials never forwarded"
+                "refused redirect HTTP {code} - credentials never forwarded"
             ),
             SandboxError::Json(detail) => write!(f, "provider JSON unreadable: {detail}"),
             SandboxError::PaginationLoop { cursor } => {
-                write!(f, "pagination cursor {cursor:?} repeats — walk aborted")
+                write!(f, "pagination cursor {cursor:?} repeats - walk aborted")
             }
             SandboxError::PageLimit { pages } => {
-                write!(f, "pagination hit the {pages}-page cap — walk aborted")
+                write!(f, "pagination hit the {pages}-page cap - walk aborted")
             }
             SandboxError::Expired { id } => write!(f, "sandbox {id} expired or terminated"),
             SandboxError::MaxLifetime { id } => {
@@ -243,41 +243,14 @@ impl std::error::Error for SandboxError {}
 
 const REDACTED: &str = "[REDACTED]";
 
-/// The credential-shaped keys the generic redaction pass blanks, case-
-/// insensitively: `key=value`, `key: value`, `"key": "value"` in any
-/// body shape, plus a bare `Bearer <token>`.
-pub const SENSITIVE_KEYS: [&str; 11] = [
-    "token",
-    "secret",
-    "password",
-    "api_key",
-    "apikey",
-    "api-key",
-    "authorization",
-    "credential",
-    "access_key",
-    "private_key",
-    "registration_token",
-];
-
-/// Redact the secret values of one error body before anything logs or
-/// spans it (issue #122). Two passes:
-///
-///   1. any bare `Bearer <token>` run, whatever precedes it;
-///   2. every credential-shaped key's value, in `key=value`, `key:
-///      value` and `"key":"value"` forms.
-pub fn redact_secrets(body: &str) -> String {
-    // A bare bearer token first: `Bearer <run>`, case-insensitive.
-    let mut out = redact_bearer(body);
-    for key in SENSITIVE_KEYS {
-        out = redact_key_value(&out, key);
-    }
-    out
-}
+/// The line-bounded credential text redactor lives in `spiral-core` so the
+/// daemon-record conversion and error bodies share one grammar (issue
+/// #5940). Re-exported here for existing sandbox callers.
+pub use spiral_core::redaction::{redact_secrets, SENSITIVE_KEYS};
 
 /// The belt-and-braces half (issue #122's registration-token pitfall):
 /// the provider's own credential, the exact string, replaced wherever
-/// it echoes back — headers echoed as fragments do not parse as `key=
+/// it echoes back - headers echoed as fragments do not parse as `key=
 /// value`, so the literal has to go by text. Applied before the generic
 /// pass.
 pub fn sanitize_error_body(body: &str, secret: &str) -> String {
@@ -286,125 +259,6 @@ pub fn sanitize_error_body(body: &str, secret: &str) -> String {
         secret => body.replace(secret, REDACTED),
     };
     redact_secrets(&without)
-}
-
-/// `Bearer <token>` → `Bearer [REDACTED]`, case-insensitively, every
-/// occurrence.
-fn redact_bearer(body: &str) -> String {
-    let lower = body.to_ascii_lowercase();
-    let hay = lower.as_bytes();
-    const NEEDLE: &[u8] = b"bearer ";
-    let mut edits: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0usize;
-    while let Some(rel) = find(hay, NEEDLE, at) {
-        let value_at = rel + NEEDLE.len();
-        let end = value_at
-            + hay[value_at..]
-                .iter()
-                .take_while(|b| **b != b' ' && **b != b'\n' && **b != b'\r' && **b != b'\t')
-                .count();
-        if end > value_at {
-            edits.push((value_at, end));
-        }
-        at = end.max(rel + 1);
-    }
-    apply_edits(body, edits)
-}
-
-/// The values of one `key` — `key=value`, `key: value`, `"key":"value"`,
-/// case-insensitive — blanked to `[REDACTED]`. Runs on the lowercased
-/// text to find the ranges, edits the original by index, so the rest of
-/// the body keeps its case.
-fn redact_key_value(body: &str, key: &str) -> String {
-    let lower = body.to_ascii_lowercase();
-    let hay = lower.as_bytes();
-    let needle = key.as_bytes();
-    let mut edits: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0usize;
-    while let Some(rel) = find(hay, needle, at) {
-        let mut after = rel + needle.len();
-        // The separator: optional spaces, then `=` or `:` — the same
-        // word inside another word (an error "subtoken") reads on.
-        while after < hay.len() && hay[after] == b' ' {
-            after += 1;
-        }
-        // The JSON shape puts the key in quotes: `"key": "value"`.
-        let after = if after < hay.len() && !matches!(hay[after], b'=' | b':') && hay[after] == b'"'
-        {
-            let after = after + 1;
-            let mut probe = after;
-            while probe < hay.len() && hay[probe] == b' ' {
-                probe += 1;
-            }
-            if probe < hay.len() && matches!(hay[probe], b'=' | b':') {
-                probe
-            } else {
-                after
-            }
-        } else {
-            after
-        };
-        if after < hay.len() && (hay[after] == b'=' || hay[after] == b':') {
-            let mut value_at = after + 1;
-            while value_at < hay.len() && hay[value_at] == b' ' {
-                value_at += 1;
-            }
-            let quoted = value_at < hay.len() && hay[value_at] == b'"';
-            if quoted {
-                value_at += 1;
-            }
-            let end = if quoted {
-                // Until the closing quote — unescaped-quotes bodies are
-                // not a shape this pass promises to parse.
-                value_at + hay[value_at..].iter().position(|b| *b == b'"').unwrap_or(0)
-            } else {
-                value_at
-                    + hay[value_at..]
-                        .iter()
-                        .take_while(|b| {
-                            !matches!(**b, b'"' | b',' | b'&' | b'}' | b']' | b' ' | b'\n' | b'\r')
-                        })
-                        .count()
-            };
-            if end > value_at {
-                edits.push((value_at, end));
-            }
-            at = end.max(rel + 1);
-        } else {
-            at = rel + 1;
-        }
-    }
-    apply_edits(body, edits)
-}
-
-/// First index of `needle` in `hay` at or after `at`.
-fn find(hay: &[u8], needle: &[u8], at: usize) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return None;
-    }
-    (at..=hay.len() - needle.len()).find(|i| &hay[*i..*i + needle.len()] == needle)
-}
-
-/// Replace every `(start, end)` range with `[REDACTED]`, the ranges in
-/// order and non-overlapping.
-fn apply_edits(body: &str, mut edits: Vec<(usize, usize)>) -> String {
-    if edits.is_empty() {
-        return body.to_string();
-    }
-    edits.sort();
-    let mut out = String::with_capacity(body.len());
-    let mut copied = 0usize;
-    let bytes = body.as_bytes();
-    for (start, end) in edits {
-        if start < copied || end > bytes.len() || start >= end {
-            continue;
-        }
-        out.push_str(&body[copied..start]);
-        out.push_str(REDACTED);
-        copied = end;
-    }
-    out.push_str(&body[copied..]);
-    out
 }
 
 // ------------------------------------------------------------ provider
@@ -431,13 +285,13 @@ pub trait Provider: Send {
     /// destroy, not an error (graceful reclaim, issue #122).
     fn destroy(&self, id: &str) -> Result<(), SandboxError>;
 
-    /// List the sandboxes matching `labels` — filtered server-side, so
+    /// List the sandboxes matching `labels` - filtered server-side, so
     /// implementations put the labels in the request's query (issue
     /// #122: never fetch-then-filter).
     fn list(&self, labels: &BTreeMap<String, String>) -> Result<Vec<SandboxStatus>, SandboxError>;
 }
 
-/// Any `Arc<P>` of a provider is a provider too — the tests keep a
+/// Any `Arc<P>` of a provider is a provider too - the tests keep a
 /// handle on the fake while the manager owns the box.
 impl<P: Provider + ?Sized> Provider for Arc<P>
 where
@@ -464,7 +318,7 @@ where
 
 /// The in-memory [`Provider`] (ADR-0001 D2): scripts the answers per
 /// call, records every call, never touches a network. Poisoned locks
-/// are tolerated — a test's fake is evidence, not a contract.
+/// are tolerated - a test's fake is evidence, not a contract.
 #[derive(Debug, Default)]
 pub struct FakeProvider {
     /// The answers `create` gives, oldest first; then the fallback.
@@ -477,15 +331,15 @@ pub struct FakeProvider {
     destroy_answers: Mutex<VecDeque<Result<(), SandboxError>>>,
     /// The answer `list` gives, then the fallback.
     list_answers: Mutex<VecDeque<Result<Vec<SandboxStatus>, SandboxError>>>,
-    /// Every call, `kind:id` in call order — the tests' evidence.
+    /// Every call, `kind:id` in call order - the tests' evidence.
     calls: Mutex<Vec<String>>,
-    /// Every create's spec, in call order — the tests read the
+    /// Every create's spec, in call order - the tests read the
     /// idempotency keys and sizes off these.
     create_specs: Mutex<Vec<SandboxSpec>>,
     /// The create fallback: a fresh running sandbox minted per call.
     create_fallback: Mutex<Option<String>>,
     /// This fake's own create counter: the fallback ids mint `prefix-<n>`
-    /// off it — deterministic per instance, however the tests interleave.
+    /// off it - deterministic per instance, however the tests interleave.
     creates: std::sync::atomic::AtomicU64,
 }
 
@@ -540,7 +394,7 @@ impl FakeProvider {
         self
     }
 
-    /// Every call so far, `kind:id` in call order — `extend_ttl` rides
+    /// Every call so far, `kind:id` in call order - `extend_ttl` rides
     /// as `extend_ttl:id`.
     pub fn calls(&self) -> Vec<String> {
         Self::lock_or_die(&self.calls).clone()
@@ -659,7 +513,7 @@ pub fn sandbox_span(
     )
 }
 
-/// The `sandbox` attribute one span carries — the id, never a
+/// The `sandbox` attribute one span carries - the id, never a
 /// credential or an endpoint.
 pub fn sandbox_attr(id: &str) -> Value {
     json!(id)

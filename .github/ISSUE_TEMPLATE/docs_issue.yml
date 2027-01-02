@@ -11,7 +11,7 @@ body:
     attributes:
       label: Where in the docs?
       description: Path, file, section, or URL.
-      placeholder: "docs/handoffs/2026-12-09_agent_lifecycle_ui_handoff.md — 'contract' section"
+      placeholder: "docs/handoffs/2026-12-09_agent_lifecycle_ui_handoff.md - 'contract' section"
     validations:
       required: true
   - type: textarea

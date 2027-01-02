@@ -1,8 +1,8 @@
-//! spiral_core::stage_history — stage-scoped run visibility (issue #103)
+//! spiral_core::stage_history - stage-scoped run visibility (issue #103)
 //! ADR-0001 D2).
 //!
 //! Spans already carry a first-class `stage` (ADR-0001 D4), and ingest
-//! stamps every record with one — but no view groups runs by the stage
+//! stamps every record with one - but no view groups runs by the stage
 //! they touched: the state fold (`state::fold`) tracks flat transitions
 //! and the scorecards are item-wide. This module is the pure stage-scoped
 //! query layer between the store scan and the server:
@@ -21,12 +21,12 @@
 //!   - [`latest_run_status`]/[`run_statuses`], the per-item card context
 //!     the pipeline board surfaces.
 //!
-//! The pagination tiebreaker is the span's `id` — the FNV-1a row
+//! The pagination tiebreaker is the span's `id` - the FNV-1a row
 //! identifier of the source record (`span::span_id`), stable across
 //! scans (unlike a scan position, which appends shift). It plays the
 //! monotonic-row-identifier role keyset pagination needs.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{ts_key, ItemRef, Span, Stage};
@@ -41,8 +41,11 @@ pub const CHAIN_DEPTH: usize = 8;
 
 /// The status of one run as a stage-scoped view needs it: derived from
 /// the run's `run_finished` spans (the latest by timestamp, then id)
-/// — `success` on an `attrs.status` of `success`, `failed` on any other
-/// readable finish, and [`RunStatus::InFlight`] while the run has none.
+/// `success` on an `attrs.status` of `success`, the non-failure
+/// stops on their own spellings (issue #217: `interrupted` - the
+/// `timeout` spelling reads the same - `split`, `no_change_needed`),
+/// `failed` on any other readable finish, and [`RunStatus::InFlight`]
+/// while the run has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
@@ -50,24 +53,43 @@ pub enum RunStatus {
     InFlight,
     /// The latest `run_finished` says `attrs.status == "success"`.
     Success,
+    /// The latest `run_finished` says the run was killed (timeout or
+    /// signal) - the legacy `timeout` spelling reads the same.
+    Interrupted,
+    /// The latest `run_finished` names the agent's partial mark
+    /// (issue #217): the run published only its portion of a split.
+    Split,
+    /// The latest `run_finished` names the agent's no-change-needed
+    /// determination (issue #217).
+    NoChangeNeeded,
+    /// The latest `run_finished` names the agent's mid-step checkpoint
+    /// (issue #160): the run paused for human input, the pause
+    /// resumes in a later run.
+    Checkpoint,
     /// The latest `run_finished` readable status is anything else.
     Failed,
 }
 
 impl RunStatus {
     /// The query-string spelling of a status filter: `in_flight` (the
-    /// `in-flight` alias accepted), `success`, `failed`.
+    /// `in-flight` alias accepted), `success`, and the non-failure
+    /// stops (`interrupted` - the legacy `timeout` alias accepted,
+    /// `split`, `no_change_needed`, `checkpoint`), `failed`.
     pub fn parse(text: &str) -> Option<RunStatus> {
         match text.trim() {
             "in_flight" | "in-flight" => Some(RunStatus::InFlight),
             "success" => Some(RunStatus::Success),
+            "interrupted" | "timeout" => Some(RunStatus::Interrupted),
+            "split" => Some(RunStatus::Split),
+            "no_change_needed" => Some(RunStatus::NoChangeNeeded),
+            "checkpoint" => Some(RunStatus::Checkpoint),
             "failed" => Some(RunStatus::Failed),
             _ => None,
         }
     }
 }
 
-/// One run's pass through one stage (issue #103) — the row of the
+/// One run's pass through one stage (issue #103) - the row of the
 /// stage-scoped run list. A run "touches" a stage when any of its spans
 /// carries that stage; first/last timestamps and the touches count come
 /// from those spans, the status from the run as a whole (any stage).
@@ -90,25 +112,25 @@ pub struct StageRun {
     /// The kind of the run's latest span in this stage.
     pub last_kind: String,
     /// The pagination tiebreaker: the id of the run's latest span in
-    /// this stage (by `ts`, then id) — the row identifier keyset pages
+    /// this stage (by `ts`, then id) - the row identifier keyset pages
     /// resume from.
     pub row_id: String,
     /// The run's predecessor chain: earlier runs of the same item,
     /// newest first, up to a caller's depth limit.
     pub chain: Vec<u64>,
-    /// The chain was cut at the depth limit — more predecessors exist
+    /// The chain was cut at the depth limit - more predecessors exist
     /// than the response returns (never silently truncated, issue #103).
     pub chain_truncated: bool,
     /// The scope the run's usage costs are accounted at (issue #106),
     /// from the run's record (`ledger_run` or `run_started`): `workspace`
-    /// — the default — or `item`. Unset on pre-#106 records; the API
+    /// the default - or `item`. Unset on pre-#106 records; the API
     /// omits it then (`skip_serializing_if`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_scope: Option<String>,
 }
 
 /// The keyset-pagination cursor (issue #103): the sort key of one
-/// [`StageRun`] — the timestamp key of its `first_ts` plus the row
+/// [`StageRun`] - the timestamp key of its `first_ts` plus the row
 /// identifier tiebreaker. Encoding both parts is what keeps runs that
 /// share a timestamp from being skipped or duplicated across pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,7 +143,7 @@ pub struct Cursor {
 
 impl Cursor {
     /// Encode to a query-safe token: only digits, `-` and lowercase
-    /// hex — `v1-<ts…-ts>-<row>`. Infallible.
+    /// hex - `v1-<ts…-ts>-<row>`. Infallible.
     pub fn encode(&self) -> String {
         let (a, b, c, d, e, f, g) = self.ts;
         format!("v1-{a}-{b}-{c}-{d}-{e}-{f}-{g}-{}", self.row)
@@ -129,7 +151,7 @@ impl Cursor {
 
     /// Decode an encoded cursor. `None` for anything not exactly an
     /// encoded one (a corrupt cursor is a fresh page-1 request, never a
-    /// crash — the store's readers never fail on bad input, ADR-0001 D4).
+    /// crash - the store's readers never fail on bad input, ADR-0001 D4).
     /// The row identifier must be lowercase hex and non-empty, like the
     /// span ids it is cut from.
     pub fn decode(text: &str) -> Option<Cursor> {
@@ -173,10 +195,12 @@ pub fn parse_stage(text: &str) -> Option<Stage> {
 }
 
 /// The status of one run from its spans, any stage: the `run_finished`
-/// span with the greatest (timestamp key, id) decides — `attrs.status`
-/// of `success` is [`RunStatus::Success`], any other finish (readable
-/// status or none) is [`RunStatus::Failed`] — and no finish at all is
-/// [`RunStatus::InFlight`].
+/// span with the greatest (timestamp key, id) decides - `attrs.status`
+/// of `success` is [`RunStatus::Success`], the non-failure stops on
+/// their own spellings (issue #217: `interrupted` - the legacy
+/// `timeout` spelling reads the same - `split`, `no_change_needed`),
+/// any other finish (readable status or none) is [`RunStatus::Failed`]
+/// and no finish at all is [`RunStatus::InFlight`].
 pub fn run_status(spans: &[&Span]) -> RunStatus {
     let mut winner: Option<&Span> = None;
     for span in spans {
@@ -201,6 +225,10 @@ pub fn run_status(spans: &[&Span]) -> RunStatus {
     match winner {
         Some(span) => match span.attrs.get("status").and_then(Value::as_str) {
             Some("success") => RunStatus::Success,
+            Some("interrupted") | Some("timeout") => RunStatus::Interrupted,
+            Some("split") => RunStatus::Split,
+            Some("no_change_needed") => RunStatus::NoChangeNeeded,
+            Some("checkpoint") => RunStatus::Checkpoint,
             _ => RunStatus::Failed,
         },
         None => RunStatus::InFlight,
@@ -241,8 +269,8 @@ struct RunAcc {
 /// The stage-scoped rows of one stage: a [`StageRun`] per (item, run)
 /// whose spans touch `stage`, optionally narrowed to one
 /// [`RunStatus`] and to rows whose item ref (or run number) contains
-/// `query`. Ordered newest first — `first_ts` timestamp descending, ties
-/// broken by the row identifier descending — which is the order
+/// `query`. Ordered newest first - `first_ts` timestamp descending, ties
+/// broken by the row identifier descending - which is the order
 /// [`page_entries`] pages.
 pub fn stage_rows(
     spans: &[Span],
@@ -312,7 +340,7 @@ pub fn stage_rows(
             cost_scope: acc.cost_scope.clone(),
         });
     }
-    // Newest first, ties by the row identifier descending — the stage
+    // Newest first, ties by the row identifier descending - the stage
     // scan's stable, deterministic order.
     entries.sort_by(|a, b| {
         (ts_key(&b.first_ts), b.row_id.as_str()).cmp(&(ts_key(&a.first_ts), a.row_id.as_str()))
@@ -346,7 +374,7 @@ pub fn run_chains(spans: &[Span]) -> BTreeMap<Option<String>, Vec<u64>> {
 }
 
 /// Fill the predecessor chain of every entry: earlier runs of the same
-/// item, newest first, walked up to `depth` steps — with
+/// item, newest first, walked up to `depth` steps - with
 /// [`StageRun::chain_truncated`] said (never implied) when more
 /// predecessors exist than the depth admits (issue #103).
 pub fn fill_chains(
@@ -367,7 +395,7 @@ pub fn fill_chains(
 
 /// Walk one run's predecessor chain: `runs` are the (any-order) run
 /// numbers of one item; the walk returns the predecessors of `from_run`
-/// — every run below it — newest first, at most `depth` of them, plus
+/// every run below it - newest first, at most `depth` of them, plus
 /// the explicit truncation flag (`true` when the walk cut predecessors
 /// the caller asked for but the depth hid).
 pub fn walk_parents(runs: &[u64], from_run: u64, depth: usize) -> (Vec<u64>, bool) {
@@ -384,7 +412,7 @@ pub fn walk_parents(runs: &[u64], from_run: u64, depth: usize) -> (Vec<u64>, boo
 /// in [`stage_rows`]' order (timestamp descending, row id descending).
 /// `cursor` resumes with a page-1 [`Cursor::encode`] token; `limit`
 /// bounds the page (the caller clamps theirs). Returns the page plus
-/// the next cursor when more entries follow — `None` at the tail.
+/// the next cursor when more entries follow - `None` at the tail.
 ///
 /// A corrupt or expired cursor decodes to `None`, which reads as page
 /// 1: pagination restarts, it never errors.
@@ -411,7 +439,7 @@ pub fn page_entries(
         return (past.into_iter().cloned().collect(), None);
     }
     let page: Vec<StageRun> = past.iter().take(limit).map(|e| (*e).clone()).collect();
-    // Last row's sort key becomes the next cursor — unless the page
+    // Last row's sort key becomes the next cursor - unless the page
     // already reached the unorderable tail (no keyed row behind to
     // encode, and nothing follows it).
     let last = page.last().expect("limit >= 1 above");
@@ -434,7 +462,7 @@ mod tests {
     use serde_json::{json, Map};
 
     /// The spans of the shared fixtures: one item, 3 runs, run 2 with a
-    /// failed finish, run 1 success, run 3 in flight — all at `base_ts`
+    /// failed finish, run 1 success, run 3 in flight - all at `base_ts`
     /// so identical-timestamp cases are the default here.
     fn span(item: &str, run: u64, stage: Stage, ts: &str, kind: &str) -> Span {
         Span::new(
@@ -491,7 +519,7 @@ mod tests {
         // Regression (issue #117, the stage-badge trap): one item whose
         // runs touch several stages is one card on the board, but one
         // [`StageRun`] per (stage, run) in the stage lists. Each
-        // stage's list counts exactly the runs that touched it — never
+        // stage's list counts exactly the runs that touched it - never
         // the item's whole run set, never the group.
         let item = "masoudghanbarii/spiral#117";
         let rows = vec![
@@ -577,7 +605,7 @@ mod tests {
     #[test]
     fn chain_walk_truncates_explicitly() {
         let runs: Vec<u64> = (1..=12).collect();
-        // Default depth: 8 predecessors, cut — and the flag says so.
+        // Default depth: 8 predecessors, cut - and the flag says so.
         let (chain, truncated) = walk_parents(&runs, 11, CHAIN_DEPTH);
         assert_eq!(chain, vec![10, 9, 8, 7, 6, 5, 4, 3]);
         assert!(truncated);
@@ -629,5 +657,56 @@ mod tests {
         assert_eq!(failed[0].run, 2);
         let latest = latest_run_status(&rows);
         assert_eq!(latest, Some((3, RunStatus::InFlight)));
+    }
+
+    /// The issue #217 statuses: the query filter parses them (the
+    /// legacy `timeout` alias included) and `run_status` reads them off
+    /// the finish attrs in the same vocabulary the runner spells.
+    #[test]
+    fn the_stop_statuses_parse_and_fold_from_the_finish() {
+        assert_eq!(
+            RunStatus::parse("interrupted"),
+            Some(RunStatus::Interrupted)
+        );
+        assert_eq!(RunStatus::parse("timeout"), Some(RunStatus::Interrupted));
+        assert_eq!(RunStatus::parse("split"), Some(RunStatus::Split));
+        assert_eq!(
+            RunStatus::parse("no_change_needed"),
+            Some(RunStatus::NoChangeNeeded)
+        );
+        assert_eq!(RunStatus::parse("in-flight"), Some(RunStatus::InFlight));
+        assert_eq!(RunStatus::parse("nope"), None);
+
+        let item = "masoudghanbarii/spiral#217";
+        for (spelling, expected) in [
+            ("success", RunStatus::Success),
+            ("interrupted", RunStatus::Interrupted),
+            ("timeout", RunStatus::Interrupted),
+            ("split", RunStatus::Split),
+            ("no_change_needed", RunStatus::NoChangeNeeded),
+            ("failed", RunStatus::Failed),
+        ] {
+            let mut finish = span(
+                item,
+                20,
+                Stage::Build,
+                "2026-12-13T10:00:03Z",
+                "run_finished",
+            );
+            let mut attrs = Map::new();
+            attrs.insert("status".into(), json!(spelling));
+            finish.attrs = attrs;
+            let statuses = run_statuses(&[
+                span(
+                    item,
+                    20,
+                    Stage::Build,
+                    "2026-12-13T10:00:00Z",
+                    "run_started",
+                ),
+                finish,
+            ]);
+            assert_eq!(statuses.get(&20), Some(&expected), "{spelling}");
+        }
     }
 }

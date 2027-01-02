@@ -1,0 +1,28 @@
+id = "rest"
+name = "REST"
+
+[[scopes]]
+id = "rest-call"
+name = "Requests · send"
+short = "send requests"
+about = "Read and change things at the one address you connect"
+use = "work"
+
+[[blocks]]
+id = "integration.rest"
+title = "REST request"
+about = "Any API as a step"
+group = "more"
+fields = [
+    { name = "method", words = ["GET", "POST", "PUT", "PATCH", "DELETE"], required = true },
+    { name = "path", required = true },
+    { name = "body" },
+]
+
+[auth]
+flow = "none"
+host = ""
+api = "https://{host}"
+
+[needs]
+"integration.rest" = ["rest-call"]
