@@ -2934,7 +2934,7 @@ pub fn palette_items(
         .collect()
 }
 
-/// The palette does not scroll, so it lists this many work items at most.
+/// The palette lists this many work items at most.
 const PALETTE_ITEMS: usize = 8;
 
 /// Where a palette pick goes - a row's click as much as ⏎ (issue #3950).
@@ -2943,7 +2943,7 @@ pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
 pub fn command_palette(
     query: &SearchText,
     on: &OnAction,
-    selected: usize,
+    (selected, scroll): (usize, &gpui::ScrollHandle),
     entries: &[(SharedString, SharedString, PaletteAction)],
     placeholder: &'static str,
     none: &'static str,
@@ -2951,7 +2951,15 @@ pub fn command_palette(
 ) -> impl IntoElement {
     let filtered = matching_commands(&query.text, entries);
     let selected = selected.min(filtered.len().saturating_sub(1));
-    let mut list = div().flex().flex_col().py(px(4.0));
+    // Longer than the window, it scrolls; the panel takes no more than fits.
+    let mut list = div()
+        .id("palette-list")
+        .flex()
+        .flex_col()
+        .min_h(px(0.0))
+        .py(px(4.0))
+        .overflow_y_scroll()
+        .track_scroll(scroll);
     if filtered.is_empty() {
         list = list.child(
             div()
@@ -2975,6 +2983,7 @@ pub fn command_palette(
             let row = div()
                 .id(("palette-row", index))
                 .flex()
+                .flex_shrink_0()
                 .flex_row()
                 .items_center()
                 .justify_between()
@@ -3031,6 +3040,10 @@ pub fn command_palette(
         .child(
             div()
                 .mt(px(96.0))
+                .mb(px(24.0))
+                .flex()
+                .flex_col()
+                .min_h(px(0.0))
                 .w(px(560.0))
                 .max_w_full()
                 .rounded(px(crate::theme::RADIUS_LG))
@@ -3049,6 +3062,7 @@ pub fn command_palette(
                         div()
                             .flex()
                             .flex_row()
+                            .flex_shrink_0()
                             .items_center()
                             .h(px(44.0))
                             .px(px(14.0))
@@ -3093,7 +3107,7 @@ impl Render for PalettePreview {
             .child(command_palette(
                 &SearchText::default(),
                 &inert(),
-                0,
+                (0, &gpui::ScrollHandle::new()),
                 &entries,
                 "Type a command…",
                 "No commands",
