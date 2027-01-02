@@ -336,7 +336,7 @@ fn parent_depth_bound_at_dispatch_refuses_instead_of_stalling() {
 #[test]
 fn stale_revocation_and_delayed_teardown_leave_newer_binding_intact() {
     let registry = Arc::new(Mutex::new(SessionRegistry::new()));
-    {
+    let (t1, t2) = {
         let mut r = registry.lock().unwrap();
         r.session_created(session("A", None, 1, "/d"));
         r.session_created(session("B", None, 2, "/d"));
@@ -346,36 +346,37 @@ fn stale_revocation_and_delayed_teardown_leave_newer_binding_intact() {
         let t2 = r
             .register_credential(cred("B", "cred-x", "srv-x", &["tool_x"]))
             .unwrap();
+        (t1, t2)
+    };
 
-        let upstream = Arc::new(FakeUpstream::default());
-        let gw = McpGateway::new(registry.clone(), upstream.clone());
+    let upstream = Arc::new(FakeUpstream::default());
+    let gw = McpGateway::new(registry.clone(), upstream.clone());
 
-        // Delayed unload/finalizer from A's old registration arrives.
-        let summary = gw.teardown_server("srv-x", &[t1.clone()]);
-        assert_eq!(summary.revoked, 0);
-        assert_eq!(summary.stale, 1);
-        assert!(
-            upstream.removed().is_empty(),
-            "stale teardown must not remove the newer server runtime"
-        );
+    // Delayed unload/finalizer from A's old registration arrives.
+    let summary = gw.teardown_server("srv-x", &[t1.clone()]);
+    assert_eq!(summary.revoked, 0);
+    assert_eq!(summary.stale, 1);
+    assert!(
+        upstream.removed().is_empty(),
+        "stale teardown must not remove the newer server runtime"
+    );
 
-        // Newer owner B still invokes its credential's tool.
-        assert!(matches!(
-            gw.handle(McpRequest::call(Some("B"), "tool_x"), TS),
-            McpResponse::Executed { .. }
-        ));
-        assert_eq!(upstream.calls().len(), 1);
+    // Newer owner B still invokes its credential's tool.
+    assert!(matches!(
+        gw.handle(McpRequest::call(Some("B"), "tool_x"), TS),
+        McpResponse::Executed { .. }
+    ));
+    assert_eq!(upstream.calls().len(), 1);
 
-        // Current token still tears down properly.
-        let summary2 = gw.teardown_server("srv-x", &[t2]);
-        assert_eq!(summary2.revoked, 1);
-        assert_eq!(summary2.stale, 0);
-        assert_eq!(upstream.removed(), vec!["srv-x".to_string()]);
-        assert!(matches!(
-            gw.handle(McpRequest::call(Some("B"), "tool_x"), TS),
-            McpResponse::Refused { .. }
-        ));
-    }
+    // Current token still tears down properly.
+    let summary2 = gw.teardown_server("srv-x", &[t2]);
+    assert_eq!(summary2.revoked, 1);
+    assert_eq!(summary2.stale, 0);
+    assert_eq!(upstream.removed(), vec!["srv-x".to_string()]);
+    assert!(matches!(
+        gw.handle(McpRequest::call(Some("B"), "tool_x"), TS),
+        McpResponse::Refused { .. }
+    ));
 }
 
 #[test]
@@ -571,4 +572,57 @@ fn refusals_are_logged_and_traced_against_attempting_work_item() {
     ] {
         assert!(line.contains(needle), "log line missing {needle}: {line}");
     }
+}
+
+#[test]
+fn mcp_call_authorize_in_session_binds_server_credential_directly() {
+    let mut registry = SessionRegistry::new();
+    registry.session_created(session("A", None, 4659, "/shared/workdir"));
+    registry.session_created(session("B", None, 4700, "/shared/workdir"));
+    registry.session_created(session("A-child", Some("A"), 4660, "/shared/workdir"));
+    // Credential registered under the vault key name `mcp-docs` with no
+    // explicit tool-name index: credential-level check still covers it.
+    registry
+        .register_credential(CredentialRegistration {
+            credential_id: spiral_exec::mcp::key_name("docs"),
+            server_id: "docs".to_string(),
+            owner_session: "A".to_string(),
+            tools: Vec::new(),
+        })
+        .unwrap();
+
+    let server = spiral_exec::mcp::Server {
+        command: Vec::new(),
+        url: Some("https://mcp.example.com/mcp".to_string()),
+        key_env: None,
+    };
+    let input = json!({"q": "rust"});
+    let stop = || false;
+    let call = spiral_exec::mcp::Call {
+        server: ("docs", &server),
+        dir: std::path::Path::new("/shared/workdir"),
+        tool: "search",
+        input: &input,
+        stop: &stop,
+    };
+    let budget = WalkBudget::default();
+    let mut now = || 0u64;
+
+    assert!(call
+        .authorize_in_session(&registry, Some("A"), &budget, &mut now)
+        .is_ok());
+    assert!(call
+        .authorize_in_session(&registry, Some("A-child"), &budget, &mut now)
+        .is_ok());
+
+    let sibling = call
+        .authorize_in_session(&registry, Some("B"), &budget, &mut now)
+        .expect_err("sibling refused");
+    assert_eq!(sibling.kind, RefusalKind::ForeignSession);
+    assert_eq!(sibling.credential_id.as_deref(), Some("mcp-docs"));
+
+    let missing = call
+        .authorize_in_session(&registry, None, &budget, &mut now)
+        .expect_err("missing session refused");
+    assert_eq!(missing.kind, RefusalKind::MissingSessionId);
 }

@@ -128,6 +128,7 @@ pub enum RefusalKind {
     UnknownSession,
     ForeignSession,
     UnknownTool,
+    UnknownCredential,
     ParentCycle,
     ResolutionTimeout,
     AncestryTooDeep,
@@ -141,6 +142,7 @@ impl RefusalKind {
             RefusalKind::UnknownSession => "unknown_session",
             RefusalKind::ForeignSession => "foreign_session",
             RefusalKind::UnknownTool => "unknown_tool",
+            RefusalKind::UnknownCredential => "unknown_credential",
             RefusalKind::ParentCycle => "parent_cycle",
             RefusalKind::ResolutionTimeout => "resolution_timeout",
             RefusalKind::AncestryTooDeep => "ancestry_too_deep",
@@ -433,7 +435,7 @@ impl SessionRegistry {
                 Some(tool),
             ));
         };
-        let Some(binding) = self.tool_binding(tool) else {
+        let Some(credential_id) = self.tool_to_credential.get(tool).cloned() else {
             return Err(self.make_refusal(
                 RefusalKind::UnknownTool,
                 format!("no registered credential binding for tool '{tool}'"),
@@ -441,20 +443,65 @@ impl SessionRegistry {
                 Some(tool),
             ));
         };
+        self.authorize_credential(session_id, &credential_id, Some(tool), budget, now_ms)
+    }
+
+    /// Authorize a call against a specific credential id directly (used
+    /// by `mcp::Call` where the server credential key `mcp-<server>` is
+    /// known without pre-mapping individual tool names). Works for
+    /// credentials registered with any or no explicit tool list.
+    pub fn authorize_credential(
+        &self,
+        session_id: Option<&str>,
+        credential_id: &str,
+        tool: Option<&str>,
+        budget: &WalkBudget,
+        now_ms: &mut dyn FnMut() -> u64,
+    ) -> Result<AuthorizedCall, ToolRefusal> {
+        let clean_session = session_id.map(str::trim).filter(|s| !s.is_empty());
+        let Some(caller_id) = clean_session else {
+            let mut r = self.make_refusal(
+                RefusalKind::MissingSessionId,
+                "tool invocation requires a session identifier".to_string(),
+                None,
+                tool,
+            );
+            r.credential_id = Some(credential_id.to_string());
+            return Err(r);
+        };
+        let Some(binding) = self.bindings.get(credential_id) else {
+            return Err(self.make_refusal(
+                RefusalKind::UnknownCredential,
+                format!("no registered binding for credential '{credential_id}'"),
+                Some(caller_id),
+                tool,
+            ));
+        };
         if !self.sessions.contains_key(caller_id) {
             // Deliberate fail-closed pre-creation policy (issue #4659):
             // a descendant calling before its creation event has been
             // processed has no parent link here, so it is refused as an
             // unknown session — never allowed by directory or default.
-            return Err(self.make_refusal(
+            let mut r = self.make_refusal(
                 RefusalKind::UnknownSession,
                 format!(
                     "session '{caller_id}' has no processed creation event (fail-closed pre-creation policy)"
                 ),
                 Some(caller_id),
-                Some(tool),
-            ));
+                tool,
+            );
+            r.credential_id = Some(credential_id.to_string());
+            r.owner_session = Some(binding.owner_session.clone());
+            r.server_id = Some(binding.server_id.clone());
+            return Err(r);
         }
+        let finish_refusal = |kind: RefusalKind, detail: String| {
+            let mut r = self.make_refusal(kind, detail, Some(caller_id), tool);
+            r.credential_id = Some(credential_id.to_string());
+            r.owner_session = Some(binding.owner_session.clone());
+            r.server_id = Some(binding.server_id.clone());
+            r
+        };
         let path = match self.ancestry(caller_id, budget, now_ms) {
             Ok(path) => path,
             Err(err) => {
@@ -475,18 +522,16 @@ impl SessionRegistry {
                         format!("parent chain exceeded max depth {}", budget.max_depth),
                     ),
                 };
-                return Err(self.make_refusal(kind, detail, Some(caller_id), Some(tool)));
+                return Err(finish_refusal(kind, detail));
             }
         };
         if !path.iter().any(|s| s == &binding.owner_session) {
-            return Err(self.make_refusal(
+            return Err(finish_refusal(
                 RefusalKind::ForeignSession,
                 format!(
                     "session '{caller_id}' is outside owning session '{}' tree",
                     binding.owner_session
                 ),
-                Some(caller_id),
-                Some(tool),
             ));
         }
         let caller = &self.sessions[caller_id];
@@ -496,7 +541,7 @@ impl SessionRegistry {
             credential_id: binding.credential_id.clone(),
             binding_id: binding.binding_id,
             server_id: binding.server_id.clone(),
-            tool: tool.to_string(),
+            tool: tool.unwrap_or(credential_id).to_string(),
             item: caller.item.clone(),
             run: caller.run,
             working_dir: caller.working_dir.clone(),
