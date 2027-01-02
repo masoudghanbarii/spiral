@@ -20,7 +20,9 @@ name: ci
 on:
   pull_request:
     branches: [master]
-    # Drafts run no checks (agents verify locally); marking a PR ready starts them.
+    # Checks run on merge-keeper's `batch/` pull requests (up to five ready ones
+    # tested together) and on forks. Any other pull request only reports
+    # "waiting for batch": "ci ok" never appears on it, so it cannot merge alone.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [master]
@@ -42,7 +44,7 @@ env:
 jobs:
   checks-fmt:
     name: checks:fmt/parse (lint shard)
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (startsWith(github.head_ref, 'batch/') || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '["ubuntu-latest"]' || vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     env:
@@ -68,7 +70,7 @@ jobs:
 
   checks-cargo:
     name: checks:cargo (check+clippy shard)
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (startsWith(github.head_ref, 'batch/') || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '["macos-latest"]' || vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     env:
@@ -114,7 +116,7 @@ jobs:
 
   checks-tests:
     name: checks:tests (cargo test + scripts + pytest shard)
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (startsWith(github.head_ref, 'batch/') || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '["macos-latest"]' || vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     env:
@@ -227,7 +229,7 @@ jobs:
           retention-days: 7
 
   ok:
-    name: ci ok
+    name: ${{ (github.event_name != 'pull_request' || startsWith(github.head_ref, 'batch/') || github.event.pull_request.head.repo.full_name != github.repository) && 'ci ok' || 'waiting for batch' }}
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '["ubuntu-latest"]' || vars.CI_RUNNER || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     needs: [checks-fmt, checks-cargo, checks-tests, checks]
@@ -235,12 +237,6 @@ jobs:
     steps:
       # Shard jobs skip on master pushes (and `checks` skips on PRs) - a skipped
       # dependency is a pass for the lane that runs; a FAILED one fails here.
-      # A draft skips every shard; without this the skips would read as a pass.
-      - name: Drafts are never green
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft
-        run: |
-          echo "draft: checks run when this pull request is marked ready for review"
-          exit 1
       - name: All checks passed
         env:
           FMT: ${{ needs.checks-fmt.result }}
