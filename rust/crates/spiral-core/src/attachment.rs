@@ -618,7 +618,7 @@ pub fn audit_prompt(
         search = &tail[end.max(1)..];
         if raw_token.starts_with("attachments/") {
             let parts: Vec<&str> = token.split('/').collect();
-            if parts.iter().any(|p| *p == "..") || token.contains('\\') {
+            if parts.contains(&"..") || token.contains('\\') {
                 push(
                     "path_traversal",
                     token,
@@ -802,15 +802,9 @@ pub struct RunAttachmentView {
 /// Fold `attachment_manifest` spans into one view per run (the newest
 /// manifest of each run wins; runs ordered by first appearance).
 pub fn fold_run_attachments(spans: &[Span]) -> Vec<RunAttachmentView> {
+    type FoldKey = (Option<(u64, u64, u64, u64, u64, u64, u64)>, String);
     let mut order: Vec<u64> = Vec::new();
-    let mut by_run: BTreeMap<
-        u64,
-        (
-            Option<(u64, u64, u64, u64, u64, u64, u64)>,
-            String,
-            RunAttachmentView,
-        ),
-    > = BTreeMap::new();
+    let mut by_run: BTreeMap<u64, (FoldKey, RunAttachmentView)> = BTreeMap::new();
     for span in spans {
         if span.kind != ATTACHMENT_MANIFEST_KIND {
             continue;
@@ -853,21 +847,21 @@ pub fn fold_run_attachments(spans: &[Span]) -> Vec<RunAttachmentView> {
                 .to_string(),
             entries,
         };
-        if !order.contains(&run) {
+        if !by_run.contains_key(&run) {
             order.push(run);
         }
         let key = (span.ts_key(), span.id.clone());
         let replace = match by_run.get(&run) {
-            Some((prev_ts, prev_id, _)) => (*prev_ts, prev_id.as_str()) <= (key.0, key.1.as_str()),
+            Some((prev_key, _)) => prev_key <= &key,
             None => true,
         };
         if replace {
-            by_run.insert(run, (key.0, key.1, view));
+            by_run.insert(run, (key, view));
         }
     }
     order
         .into_iter()
-        .filter_map(|run| by_run.remove(&run).map(|(_, _, view)| view))
+        .filter_map(|run| by_run.remove(&run).map(|(_, view)| view))
         .collect()
 }
 

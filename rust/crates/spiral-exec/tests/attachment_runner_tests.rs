@@ -278,7 +278,7 @@ fn on_mode_materializes_worktree_manifest_spans_and_explicit_prompt_refs() {
         "explicit spec ref in prompt"
     );
     assert!(
-        prompt.contains("attachment://triggering-comment") == false,
+        !prompt.contains("attachment://triggering-comment"),
         "no comment block attached"
     );
 
