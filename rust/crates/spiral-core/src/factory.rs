@@ -294,6 +294,14 @@ pub struct AgentSettings {
     /// resolution contract's order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_binding: Option<String>,
+    /// The secret-store identifiers this agent profile may access
+    /// (issue #470). Identifiers only, never secret values — the list
+    /// round-trips through the definition file and `to_toml`. Omitted
+    /// (`None`) applies the documented default policy `none` (no
+    /// secrets), never all secrets; an explicit list always overrides
+    /// the default (`crate::secret_scope`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<Vec<String>>,
     /// The agent's stored credential selections the runtime may attach
     /// (the secret store's selections) - the runtime data the
     /// definition never round-trips: `#[serde(skip)]` cannot parse from
@@ -317,6 +325,7 @@ impl AgentSettings {
             && self.skip_setup_commands.is_none()
             && self.skip_repository_checkout.is_none()
             && self.credential_binding.is_none()
+            && self.secrets.is_none()
     }
 
     /// One resolved block: the override's named fields win, the base's
@@ -351,6 +360,7 @@ impl AgentSettings {
                 .credential_binding
                 .clone()
                 .or_else(|| base.credential_binding.clone()),
+            secrets: over.secrets.clone().or_else(|| base.secrets.clone()),
             credentials,
         }
     }
@@ -1996,6 +2006,13 @@ impl Factory {
             None => self.agent.clone(),
         }
     }
+
+    /// The effective secret scope for `repo`'s runs (issue #470): the
+    /// resolved `agent.secrets` list (sorted, deduplicated) or the
+    /// documented default policy (`none` — no secrets) when omitted.
+    pub fn secret_scope(&self, repo: &str) -> Vec<String> {
+        crate::secret_scope::scope_for(&self.agent_settings(repo))
+    }
     /// `factory.toml` text as a [`Factory`]. Unknown keys are an error, as
     /// is any mode string other than `off` / `shadow` / `on` (ADR-0001
     /// D10). The message text is the toml error, which names the key.
@@ -2122,6 +2139,10 @@ pub fn agent_block_errors(prefix: &str, agent: &AgentSettings) -> Vec<String> {
             ));
         }
     }
+    errors.extend(crate::secret_scope::validation_errors(
+        prefix,
+        agent.secrets.as_deref(),
+    ));
     errors
 }
 

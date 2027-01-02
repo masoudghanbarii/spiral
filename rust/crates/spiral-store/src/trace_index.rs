@@ -18,6 +18,27 @@ pub type KindIndex = BTreeMap<String, Vec<Range>>;
 /// One (byte offset, byte length) range of a span line in the item file.
 pub type Range = (u64, u64);
 
+/// Secret identifier → sorted run ids that had the secret in scope
+/// (issue #470). Identifiers only — never secret values.
+pub type SecretScopeIndex = BTreeMap<String, Vec<u64>>;
+
+/// Build the secret-scope index from spans carrying `secret_scope`.
+#[must_use]
+pub fn build_secret_scope_index(spans: &[spiral_core::span::Span]) -> SecretScopeIndex {
+    let mut sets: BTreeMap<String, std::collections::BTreeSet<u64>> = BTreeMap::new();
+    for span in spans {
+        let Some(run) = span.run else { continue };
+        if let Some(ids) = span.secret_scope() {
+            for id in ids {
+                sets.entry(id).or_default().insert(run);
+            }
+        }
+    }
+    sets.into_iter()
+        .map(|(id, runs)| (id, runs.into_iter().collect()))
+        .collect()
+}
+
 /// Builds the index from the raw bytes of an item's JSONL (one JSON span
 /// line per newline-terminated line). Reads the file once; the `kind`
 /// read is a cheap substring over the line (JSONL is machine-written with

@@ -184,6 +184,7 @@ pub mod schedule_edit;
 pub mod scheduler;
 pub mod schema;
 pub mod scorecard;
+pub mod secret_scope;
 pub mod secrets;
 pub mod settings_fetch;
 pub mod settings_sync;

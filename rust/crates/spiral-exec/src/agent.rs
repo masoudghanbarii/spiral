@@ -293,6 +293,13 @@ pub trait AgentRunner {
     /// never `run_build` never set it.
     fn set_builder_context(&self, _context: BuilderContext) {}
 
+    /// The exact scoped secret environment (`SPIRAL_SECRET_*` name →
+    /// value) this run's builder child receives (issue #470). A no-op
+    /// default for runners that do not spawn the builder; the loop sets
+    /// it once per run before `set_builder_context`. Implementations
+    /// must never log or persist `env`'s values.
+    fn set_scoped_secret_env(&self, _env: BTreeMap<String, String>) {}
+
     /// The CLI a run would launch (issue #5060); `None` when unknown.
     fn cli_info(&self) -> Option<CliInfo> {
         None
@@ -440,6 +447,10 @@ pub struct OpenCodeRunner {
     /// The current builder context, set per job (issue #41): shared by
     /// clones through the mutex, replaced before every job.
     context: std::sync::Mutex<Option<BuilderContext>>,
+    /// The scoped secret environment injected into the builder child
+    /// (issue #470). Values live only here and in the child env; never
+    /// serialized into spans or transcripts.
+    secret_env: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
 impl Default for OpenCodeRunner {
@@ -448,6 +459,7 @@ impl Default for OpenCodeRunner {
             binary: DEFAULT_BINARY.into(),
             home: None,
             context: std::sync::Mutex::new(None),
+            secret_env: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -463,6 +475,7 @@ impl OpenCodeRunner {
                 binary: path,
                 home: Some(home.to_path_buf()),
                 context: std::sync::Mutex::new(None),
+                secret_env: std::sync::Mutex::new(BTreeMap::new()),
             },
             _ => Self {
                 home: Some(home.to_path_buf()),
@@ -478,7 +491,16 @@ impl OpenCodeRunner {
             binary: binary.into(),
             home: None,
             context: std::sync::Mutex::new(None),
+            secret_env: std::sync::Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The currently configured scoped secret environment for the child.
+    fn scoped_secret_env(&self) -> BTreeMap<String, String> {
+        self.secret_env
+            .lock()
+            .map(|env| env.clone())
+            .unwrap_or_default()
     }
 
     /// `GET <path>` on the agent's own server: where a session's
@@ -659,6 +681,12 @@ impl AgentRunner for OpenCodeRunner {
         }
     }
 
+    fn set_scoped_secret_env(&self, env: BTreeMap<String, String>) {
+        if let Ok(mut slot) = self.secret_env.lock() {
+            *slot = env;
+        }
+    }
+
     fn run_build(
         &self,
         repo_dir: &std::path::Path,
@@ -767,6 +795,9 @@ impl AgentRunner for OpenCodeRunner {
                     .map_err(|e| AgentError::Spawn(e.to_string()))?,
             );
         builder_env(&mut cmd, model, &self.binary, &context, &home);
+        // Secret scope (issue #470): withhold every unscoped secret;
+        // inject exactly the resolved allowed set into the child env.
+        crate::run_secrets::apply_scoped_secret_env_to_command(&mut cmd, &self.scoped_secret_env());
         // Unattended: no window, no prompt (issue #5197).
         let windows = crate::headless::record_beside(&log_path);
         crate::headless::apply(&mut cmd, &home, Some(&windows));
@@ -2021,6 +2052,9 @@ pub struct FakeAgentRunner {
     /// The context the loop set, consumed by the next `run_build` (issue
     /// #41): `set_builder_context` before the call, the call records it.
     pending_context: std::cell::RefCell<Option<BuilderContext>>,
+    /// The scoped secret environment last passed by the loop (issue
+    /// #470); test inspection only, never written to spans.
+    scoped_secret_env: std::cell::RefCell<BTreeMap<String, String>>,
     /// The count `worktree_commit_count` answers with (issue #177);
     /// `None` is the unreadable worktree the gate fails open on.
     worktree_commits: Option<u64>,
@@ -2074,6 +2108,12 @@ pub struct FakeAgentRunner {
 }
 
 impl FakeAgentRunner {
+    /// The scoped secret environment the runner last set on this fake
+    /// (issue #470). Test assertion helper.
+    pub fn scoped_secret_env(&self) -> BTreeMap<String, String> {
+        self.scoped_secret_env.borrow().clone()
+    }
+
     /// An empty fake that answers nothing but the defaults.
     pub fn new() -> Self {
         Self::default()
@@ -2256,6 +2296,10 @@ impl AgentRunner for FakeAgentRunner {
 
     fn set_builder_context(&self, context: BuilderContext) {
         *self.pending_context.borrow_mut() = Some(context);
+    }
+
+    fn set_scoped_secret_env(&self, env: BTreeMap<String, String>) {
+        *self.scoped_secret_env.borrow_mut() = env;
     }
 
     fn write_worktree_identity(

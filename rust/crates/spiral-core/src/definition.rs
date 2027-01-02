@@ -575,8 +575,18 @@ fn remove_credentials(table: &mut Table, hints: &mut Vec<String>) {
              never exported - carry that material in the secret store"
         )
     };
+    // Issue #470: `secrets` as an ARRAY is a scope declaration — secret
+    // identifiers only, never material — so it round-trips and is what
+    // runtime enforces. A non-array `secrets` (a bare value/table of
+    // material) is still credential material and is omitted as before.
+    let take = |entry: &mut Table, key: &str| -> bool {
+        if key == "secrets" && entry.get("secrets").is_some_and(toml::Value::is_array) {
+            return false;
+        }
+        entry.remove(key).is_some()
+    };
     for key in CREDENTIAL_KEYS {
-        if table.remove(*key).is_some() {
+        if take(table, key) {
             hints.push(hint(key));
         }
     }
@@ -585,7 +595,7 @@ fn remove_credentials(table: &mut Table, hints: &mut Vec<String>) {
         .and_then(|value| value.as_table_mut())
     {
         for key in CREDENTIAL_KEYS {
-            if agent.remove(*key).is_some() {
+            if take(agent, key) {
                 hints.push(hint(key));
             }
         }
@@ -596,11 +606,18 @@ fn remove_credentials(table: &mut Table, hints: &mut Vec<String>) {
     {
         for target in targets.iter_mut() {
             for key in CREDENTIAL_KEYS {
-                if target
-                    .as_table_mut()
-                    .is_some_and(|target| target.remove(*key).is_some())
-                {
-                    hints.push(credential_hint(key));
+                if let Some(target_table) = target.as_table_mut() {
+                    if take(target_table, key) {
+                        hints.push(credential_hint(key));
+                    }
+                    if let Some(target_agent) = target_table
+                        .get_mut("agent")
+                        .and_then(|value| value.as_table_mut())
+                    {
+                        if take(target_agent, key) {
+                            hints.push(credential_hint(key));
+                        }
+                    }
                 }
             }
         }

@@ -137,6 +137,7 @@ fn config(chain: &[&str]) -> RunnerConfig {
         scan_mode: spiral_core::factory::Mode::Off,
         credential_binding: BTreeMap::new(),
         min_cli_versions: BTreeMap::new(),
+        secret_scopes: BTreeMap::new(),
         credit_ledger_home: None,
         usage_windows: Vec::new(),
     }

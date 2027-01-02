@@ -339,6 +339,43 @@ impl Span {
         }
     }
 
+    /// Stamp the secret identifiers in scope for this run (issue #470).
+    /// Identifiers only, never values. Written both as a top-level
+    /// `secret_scope` field (via `extensions`, so existing `Span`
+    /// literals and pre-#470 JSONL round-trip unchanged) and as
+    /// `attrs.secret_scope` for folds and scorecards that read attrs.
+    pub fn set_secret_scope(&mut self, ids: &[String]) {
+        let sorted: Vec<String> = ids
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let value =
+            serde_json::Value::Array(sorted.into_iter().map(serde_json::Value::String).collect());
+        self.extensions.insert(
+            crate::secret_scope::SECRET_SCOPE_FIELD.to_string(),
+            value.clone(),
+        );
+        self.attrs
+            .insert(crate::secret_scope::SECRET_SCOPE_FIELD.to_string(), value);
+    }
+
+    /// The secret identifiers recorded in scope on this span, if any.
+    pub fn secret_scope(&self) -> Option<Vec<String>> {
+        self.extensions
+            .get(crate::secret_scope::SECRET_SCOPE_FIELD)
+            .or_else(|| self.attrs.get(crate::secret_scope::SECRET_SCOPE_FIELD))
+            .and_then(|value| {
+                value.as_array().map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+            })
+    }
+
     /// Schema-level checks beyond serde: `v` must be [`SCHEMA_VERSION`],
     /// the id 16 lowercase hex characters, the timestamp RFC 3339 UTC. The
     /// serde layer already covers the shapes (stage is an enum, item a

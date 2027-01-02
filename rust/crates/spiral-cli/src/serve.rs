@@ -4553,6 +4553,15 @@ fn api_factory_outcomes(options: &Options, request: &Request) -> Vec<u8> {
     )
 }
 
+/// `GET /api/factory/secrets` (issue #470): per-profile effective secret
+/// scopes, excluded secrets and prominent `scoped_down` flags. Shares
+/// its computation with `spiral factory secrets`.
+fn api_factory_secrets(options: &Options) -> Vec<u8> {
+    let (code, body) =
+        crate::factory_secrets::payload(&options.factory_root_path(), &resolve_home(options));
+    send(code, &body, "application/json; charset=utf-8")
+}
+
 /// `GET /api/factory/specs` (issue #299): the installed specs.
 fn api_factory_specs_list(options: &Options) -> Vec<u8> {
     let (code, value) = crate::factory_spec::list_specs_payload(&resolve_home(options));
@@ -14111,6 +14120,8 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         // The factory spec lifecycle's reads (issue #299): the
         // installed specs and the outcome streams.
         ("GET", "/api/factory/specs") => resource_route("factory"),
+        ("GET", "/api/factory/secrets") => resource_route("factory"), // issue #470
+        ("GET", "/api/factory/secret-scopes") => resource_route("factory"),
         ("GET", "/api/factory/outcomes") => resource_route("factory"),
         // The capability manifest (issue #292): the read that names
         // what this build speaks, and - at its POST twin - the
@@ -16548,6 +16559,8 @@ fn handle_conn(
         api_corrupted_items(options) // issue #334
     } else if path == "/api/error_slots" {
         api_error_slots(options) // issue #334
+    } else if path == "/api/factory/secrets" || path == "/api/factory/secret-scopes" {
+        api_factory_secrets(options) // issue #470
     } else if path == "/api/factory/specs" {
         api_factory_specs_list(options) // issue #299
     } else if path == "/api/factory/outcomes" {

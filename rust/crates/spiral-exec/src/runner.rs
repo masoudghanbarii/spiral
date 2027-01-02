@@ -319,6 +319,12 @@ pub struct RunnerConfig {
     pub usage_windows: Vec<String>,
     /// Each repository's minimum agent CLI version (issue #5060).
     pub min_cli_versions: BTreeMap<String, String>,
+    /// Each repository's effective secret scope (issue #470): the
+    /// secret-store identifiers resolved from the definition's `[agent]`
+    /// `secrets` and `[[target]]` `agent.secrets` (omitted resolves to the
+    /// documented default `none` — an empty list). Keyed by `owner/repo`.
+    /// A repository with no entry gets an empty scope, never all secrets.
+    pub secret_scopes: BTreeMap<String, Vec<String>>,
 }
 
 /// The agent-assignment rotation's configuration (issue #107): where
@@ -2443,6 +2449,37 @@ pub fn run_one(
     // The CLI this run resolved and the factory's minimum (issue #5060).
     let cli = agent.cli_info();
     let min_cli = config.min_cli_versions.get(&repo_full).cloned();
+    // Per-profile secret scope (issue #470): resolve the run's declared
+    // scope against the secret store before the run starts and inject
+    // only that set. Declared and runtime sets match by construction:
+    // if any in-scope secret cannot be read, refuse to start (fail
+    // closed) rather than spawning with a diverging environment.
+    let secret_scope = config
+        .secret_scopes
+        .get(&repo_full)
+        .cloned()
+        .unwrap_or_default();
+    let scoped_secret_env = if secret_scope.is_empty() {
+        BTreeMap::new()
+    } else {
+        match spiral_store::secrets::SecretsDir::open(store.home())
+            .map_err(|e| e.to_string())
+            .and_then(|dir| {
+                crate::run_secrets::resolve_scoped_secret_env(&dir, &secret_scope)
+                    .map_err(|e| e.to_string())
+            }) {
+            Ok(env) => env,
+            Err(reason) => {
+                return RunOutcome::LeaseRefused {
+                    repo: repo_full.clone(),
+                    reason: format!(
+                        "secret scope resolution failed (refusing to start with missing or unreadable scoped secrets): {reason}"
+                    ),
+                };
+            }
+        }
+    };
+    agent.set_scoped_secret_env(scoped_secret_env);
     let mut started = run_started_span(
         item,
         run,
@@ -2458,6 +2495,10 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    // Identifiers only, never values: `run_started` carries the exact
+    // scope injected into the run environment, and the trace store's
+    // `secret_scope_index` indexes it.
+    started.set_secret_scope(&secret_scope);
     if let Some(stamp) = config.instructions.stamp() {
         started.attrs.insert("instruction_set".into(), json!(stamp));
     }
