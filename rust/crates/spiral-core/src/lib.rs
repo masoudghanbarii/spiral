@@ -30,6 +30,7 @@ pub mod capabilities;
 pub mod chat;
 pub mod checkpoint;
 pub mod ci;
+pub mod ci_excerpt;
 pub mod ci_feedback;
 pub mod ci_poll;
 pub mod cleanup;

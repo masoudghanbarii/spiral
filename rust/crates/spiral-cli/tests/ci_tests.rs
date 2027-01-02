@@ -696,3 +696,52 @@ fn feedback_edges_check_no_failure_and_usage() {
         assert!(output.stdout.is_empty(), "{argv:?} printed on stdout");
     }
 }
+
+#[test]
+fn feedback_records_evidence_outside_the_tail_without_changing_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_red_fact(dir.path());
+    let log = dir.path().join("check.log");
+    fs::write(
+        &log,
+        format!(
+            "FAILED tests/cart.py::test_tax - assert 1 == 2\r\n{}\ncleanup",
+            "x".repeat(1 << 21)
+        ),
+    )
+    .unwrap();
+    let feedback = |mode| {
+        let (code, report) = report_of(run_ci(&[
+            "ci",
+            "feedback",
+            "--item",
+            "octo/sp#212",
+            mode,
+            "--log-file",
+            log.to_str().unwrap(),
+            "--tail-lines",
+            "1",
+            "--store",
+            dir.path().to_str().unwrap(),
+        ]));
+        assert_eq!(code, 0);
+        report
+    };
+    let mut check = feedback("--check");
+    assert_eq!(check["spans_recorded"], false);
+    assert_eq!(check["logs"][0]["log_tail"], "cleanup");
+    assert!(check.get("ci_excerpt_shadow").is_none());
+    check["spans_recorded"] = Value::Bool(true);
+    assert_eq!(feedback("--record"), check);
+
+    let trace = TraceStore::open(dir.path())
+        .unwrap()
+        .read_item(&"octo/sp#212".parse().unwrap());
+    let retry = trace.spans.iter().find(|s| s.kind == KIND_RETRIED).unwrap();
+    assert_eq!(retry.attrs["logs"], check["logs"]);
+    let shadow = &retry.attrs["ci_excerpt_shadow"];
+    assert_eq!(shadow["excerpt"]["evidence"][0]["line"], 1);
+    assert_eq!(shadow["selected_lines"], 1);
+    assert_eq!(shadow["skipped_lines"], 2);
+    assert_eq!(shadow["bytes"], shadow["excerpt"].to_string().len());
+}

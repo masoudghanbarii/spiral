@@ -23,6 +23,8 @@
 //! span. Re-running appends nothing (the store drops the duplicate ids,
 //! ADR-0001 D4).
 
+mod shadow;
+
 use spiral_core::ci as optimizer;
 use spiral_core::ci_feedback;
 use spiral_core::ci_poll::{self, CheckReport, CheckStatus};
@@ -743,31 +745,37 @@ fn feedback_flags(input: &[String]) -> Option<FeedbackFlags> {
 /// The `--log-file` read (issue #212): the log's tail window decoded,
 /// or the named per-run error a read failure leaves - surfaced, never
 /// silence. The entry the plan carries for one local log source.
-fn log_of_file(path: &Path) -> ci_feedback::FeedbackLog {
+fn log_of_file(path: &Path) -> (ci_feedback::FeedbackLog, Option<std::fs::File>) {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "log-file".into());
     match log_tail_file(path) {
-        Ok(tail) => ci_feedback::FeedbackLog {
-            run_id: 0,
-            name,
-            log_tail: Some(tail),
-            error: None,
-        },
-        Err(error) => ci_feedback::FeedbackLog {
-            run_id: 0,
-            name,
-            log_tail: None,
-            error: Some(error),
-        },
+        Ok((tail, file)) => (
+            ci_feedback::FeedbackLog {
+                run_id: 0,
+                name,
+                log_tail: Some(tail),
+                error: None,
+            },
+            Some(file),
+        ),
+        Err(error) => (
+            ci_feedback::FeedbackLog {
+                run_id: 0,
+                name,
+                log_tail: None,
+                error: Some(error),
+            },
+            None,
+        ),
     }
 }
 
 /// The bounded tail read: the file's last [`TAIL_READ_BYTES`] bytes,
 /// decoded lossily, cut back to a line boundary when the head clipped
 /// mid-line - a multi-megabyte log never rides the plan whole.
-fn log_tail_file(path: &Path) -> Result<String, String> {
+fn log_tail_file(path: &Path) -> Result<(String, std::fs::File), String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("could not open {path:?}: {e}"))?;
@@ -783,12 +791,15 @@ fn log_tail_file(path: &Path) -> Result<String, String> {
         .map_err(|e| format!("could not read {path:?}: {e}"))?;
     let text = String::from_utf8_lossy(&bytes);
     if skip == 0 {
-        return Ok(text.to_string());
+        return Ok((text.to_string(), file));
     }
-    Ok(match text.find('\n') {
-        Some(line_break) => text[line_break + 1..].to_string(),
-        None => String::new(),
-    })
+    Ok((
+        match text.find('\n') {
+            Some(line_break) => text[line_break + 1..].to_string(),
+            None => String::new(),
+        },
+        file,
+    ))
 }
 
 /// `spiral ci feedback` (issue #212): the newest failing CI fact of the
@@ -832,10 +843,13 @@ fn feedback(input: &[String]) -> i32 {
     if let Some(tail_lines) = flags.tail_lines {
         cfg.tail_lines = Some(tail_lines);
     }
-    let logs = flags
-        .log_file
-        .as_deref()
-        .map(|path| vec![log_of_file(path)]);
+    let (logs, source) = match flags.log_file.as_deref() {
+        Some(path) => {
+            let (log, file) = log_of_file(path);
+            (Some(vec![log]), file)
+        }
+        None => (None, None),
+    };
     let Some((decision, plan)) = ci_feedback::evaluate(&trace.spans, &cfg, logs) else {
         println!(
             "{}",
@@ -854,7 +868,14 @@ fn feedback(input: &[String]) -> i32 {
         let version = version_stamped(&flags.root);
         let span = match decision {
             ci_feedback::Decision::Retried => {
-                Some(ci_feedback::retried_span(&item, &plan, &version, &ts))
+                let mut span = ci_feedback::retried_span(&item, &plan, &version, &ts);
+                // A zero tail opts out of storing log text altogether.
+                if plan.tail_lines != 0 {
+                    if let Some(file) = source {
+                        shadow::record(file, &mut span);
+                    }
+                }
+                Some(span)
             }
             ci_feedback::Decision::Exhausted => {
                 Some(ci_feedback::exhausted_span(&item, &plan, &version, &ts))
