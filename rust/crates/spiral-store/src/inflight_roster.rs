@@ -595,9 +595,18 @@ fn run_pass(
                 report.refused_killed += 1;
             }
             Decision::NotLive { item, call_id } => {
-                let span =
-                    restart_stopped_span(&item, entry_run, &call_id, factory_version, &ts_now);
-                store.append(&span)?;
+                // Only mark restart-stopped when this run never recorded a
+                // finish: an already-finished run's outcome is left alone.
+                let already_finished = store
+                    .read_item(&item)
+                    .spans
+                    .iter()
+                    .any(|s| s.kind == "run_finished" && s.run == Some(entry_run));
+                if !already_finished {
+                    let span =
+                        restart_stopped_span(&item, entry_run, &call_id, factory_version, &ts_now);
+                    store.append(&span)?;
+                }
                 append_settlement(
                     &home,
                     &RosterSettlement::new(&call_id, "", "not_live", &ts_now),

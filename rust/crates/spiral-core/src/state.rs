@@ -1305,10 +1305,6 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                             | ItemState::Queued
                             | ItemState::Building
                             | ItemState::Verifying
-                            | ItemState::Parked
-                            | ItemState::Stopped
-                            | ItemState::Failed
-                            | ItemState::Interrupted
                     )
                 ) {
                     state = Some(ItemState::Parked);
