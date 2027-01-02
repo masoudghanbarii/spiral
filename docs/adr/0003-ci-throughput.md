@@ -89,3 +89,10 @@ are governed by the guard above.
   endpoint recovers (it 404'd for BOTH repos 2026-12-25 after one Nyx success;
   recheck: `gh api repos/masoudghanbarii/spiral/actions/runners/registration-token -q .token` -
   may need a PAT with fine-grained `administration:write` for Actions).
+
+## Amendment, 2027-01-02: one runner per batch
+
+The owner decided that a `batch/` pull request runs the full checks in the single `checks`
+job. The self-hosted runners share one Mac, so three shards competed for the same CPU and
+each kept its own build cache. Forks, which run on hosted runners, keep the three shards.
+Not measured side by side.
