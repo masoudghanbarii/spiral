@@ -3380,7 +3380,32 @@ fn health_payload(home: &Path) -> Value {
         }
     };
     match store.read_all_items() {
-        Ok(_) => serde_json::json!({"status": "ok"}),
+        Ok(batch) => {
+            // Scrubbing observability (issue #2422): every span carries its
+            // persisted PEM redaction count in `attrs.redactions`; surface
+            // the store-wide totals on `/api/health` alongside the read
+            // check so operators can see redaction is active.
+            let mut redactions = 0u64;
+            let mut redacted_spans = 0u64;
+            for trace in batch.traces.values() {
+                for span in &trace.spans {
+                    if let Some(n) = span
+                        .attrs
+                        .get("redactions")
+                        .and_then(Value::as_u64)
+                        .filter(|n| *n > 0)
+                    {
+                        redactions += n;
+                        redacted_spans += 1;
+                    }
+                }
+            }
+            serde_json::json!({
+                "status": "ok",
+                "redactions": redactions,
+                "redacted_spans": redacted_spans,
+            })
+        }
         Err(e) => serde_json::json!({
             "status": "degraded",
             "error": format!("trace store listing: {e}").chars().take(200).collect::<String>(),

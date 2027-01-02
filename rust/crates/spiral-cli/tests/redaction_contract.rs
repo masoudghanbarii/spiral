@@ -248,3 +248,89 @@ fn the_stored_span_reads_back_redacted() {
     assert!(!body.contains("Q1w2E3r4T5y6"), "the body: {body:?}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// PEM redaction end to end (issue #2422): a fixture daemon log carrying a
+/// complete `PKCS7` block and a truncated `X.509 CERTIFICATE` tail is
+/// ingested into the store; the trace download route, the JSON workitems
+/// API and `/api/health` observability serve zero key material and expose
+/// the scrubbing counts.
+#[test]
+fn pem_blocks_are_scrubbed_before_the_api_serves_spans() {
+    const PKCS7_SENTINEL: &str = "MIIEpPkcs7SentinelBody1010101010101010101010101";
+    const X509_SENTINEL: &str = "MIIBX509TailSentinelBody20202020202020202020202020";
+    let home = tmp_home("pem-api");
+    let daemon_dir = tmp_home("pem-daemon");
+    let logs = std::path::Path::new(&daemon_dir).join("logs");
+    if std::fs::create_dir_all(&logs).is_err() {
+        panic!("daemon logs dir creates");
+    }
+    let complete = serde_json::json!({
+        "ts": "2027-01-02T03:04:03Z",
+        "kind": "agent_exit",
+        "repo": "octo/widget",
+        "issue": 2422,
+        "run_id": 7,
+        "output": format!("2027-01-02T03:04:02Z INFO sign\n-----BEGIN PKCS7-----\n{PKCS7_SENTINEL}\n-----END PKCS7-----\n2027-01-02T03:04:03Z INFO signed"),
+    });
+    let truncated = serde_json::json!({
+        "ts": "2027-01-02T03:04:05Z",
+        "kind": "agent_exit",
+        "repo": "octo/widget",
+        "issue": 2422,
+        "run_id": 7,
+        "output": format!("2027-01-02T03:04:04Z INFO tail\n-----BEGIN X.509 CERTIFICATE-----\n{X509_SENTINEL}"),
+    });
+    let fixture = format!("{complete}\n{truncated}\n");
+    if std::fs::write(logs.join("daemon.jsonl"), fixture).is_err() {
+        panic!("fixture daemon log writes");
+    }
+    let store = match TraceStore::open(std::path::Path::new(&home)) {
+        Ok(store) => store,
+        Err(e) => panic!("store opens: {e}"),
+    };
+    if let Err(e) = spiral_store::ingest::ingest_daemon(
+        &store,
+        std::path::Path::new(&daemon_dir),
+        "1e2f3a4b5c6d",
+        None,
+    ) {
+        panic!("ingest pass: {e}");
+    }
+
+    let port = start_server(&home);
+    let (status, trace_body, _) = get(port, "/api/items/octo%2Fwidget%232422/trace");
+    assert_eq!(status, 200, "trace download: {trace_body:?}");
+    assert!(!trace_body.contains(PKCS7_SENTINEL), "{trace_body}");
+    assert!(!trace_body.contains(X509_SENTINEL), "{trace_body}");
+    assert!(!trace_body.contains("BEGIN"), "{trace_body}");
+    assert!(trace_body.contains("[REDACTED]"), "{trace_body}");
+    assert!(
+        trace_body.contains("2027-01-02T03:04:02Z INFO sign"),
+        "{trace_body}"
+    );
+    for line in trace_body.lines().filter(|l| !l.is_empty()) {
+        let parsed: Option<serde_json::Value> = serde_json::from_str(line).ok();
+        assert!(parsed.is_some(), "trace line is valid JSON: {line}");
+    }
+
+    let (status, workitems, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    assert!(!workitems.contains(PKCS7_SENTINEL) && !workitems.contains(X509_SENTINEL));
+    let parsed_workitems: Option<serde_json::Value> = serde_json::from_str(&workitems).ok();
+    assert!(
+        parsed_workitems.is_some(),
+        "workitems JSON parses: {workitems}"
+    );
+
+    let (status, health, _) = get(port, "/api/health");
+    assert_eq!(status, 200, "health: {health}");
+    let payload: Option<serde_json::Value> = serde_json::from_str(&health).ok();
+    assert!(payload.is_some(), "health JSON parses: {health}");
+    let payload = payload.unwrap_or(serde_json::Value::Null);
+    assert_eq!(payload["status"], serde_json::json!("ok"));
+    assert_eq!(payload["redactions"], serde_json::json!(2), "{payload}");
+    assert_eq!(payload["redacted_spans"], serde_json::json!(2), "{payload}");
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&daemon_dir);
+}
