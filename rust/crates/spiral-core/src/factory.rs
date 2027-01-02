@@ -441,6 +441,14 @@ pub struct Modes {
     /// requesting run. Optional key; factories default to off.
     #[serde(default)]
     pub desktop: Mode,
+    /// Custom CLI prompt delivery-confirmation gate (issue #6119): `off`
+    /// keeps today's write-and-forget launch, `shadow` records the
+    /// held/delivered/restored spans it would emit without changing
+    /// delivery, `on` holds the note durably before launch and releases
+    /// it only after confirmed process liveness. Optional key; factories
+    /// default to off.
+    #[serde(default)]
+    pub prompt_delivery: Mode,
     /// The subagent concurrency ladder (issue #4682): `off` spawns no
     /// subagents, `shadow` records the spawn/finish/claim decisions
     /// the supervisor makes - the parent's shared child-inbox lookup

@@ -37,6 +37,7 @@ pub mod mcp;
 pub mod model_discovery;
 pub mod pipeline_runner;
 pub mod prober;
+pub mod prompt_delivery;
 pub mod quota_hold;
 pub mod recovery;
 pub mod relay;

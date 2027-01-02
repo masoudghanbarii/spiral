@@ -18,6 +18,8 @@ use spiral_core::redact::redact;
 use crate::connect::vault::Vault;
 use crate::mcp::Delivery;
 
+pub use crate::prompt_delivery::{run_gated, GateTiming, RunGateContext};
+
 /// How long a stopped agent gets to end its own commands.
 const GRACE: Duration = Duration::from_secs(5);
 /// How often a running agent is looked at.
