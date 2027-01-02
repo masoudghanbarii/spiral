@@ -874,7 +874,11 @@ pub fn summary(span: &Span) -> String {
             }
         }
         "prompt_held" => {
-            let attempt = span.attrs.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let attempt = span
+                .attrs
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
             let shadow = if crate::prompt_delivery::is_shadow_span(span) {
                 " · shadow"
             } else {
@@ -883,7 +887,11 @@ pub fn summary(span: &Span) -> String {
             format!("prompt held (attempt {attempt}){shadow}")
         }
         "prompt_delivered" => {
-            let attempt = span.attrs.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let attempt = span
+                .attrs
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
             let shadow = if crate::prompt_delivery::is_shadow_span(span) {
                 " · shadow"
             } else {
@@ -892,7 +900,11 @@ pub fn summary(span: &Span) -> String {
             format!("prompt delivered, agent alive (attempt {attempt}){shadow}")
         }
         "prompt_restored" => {
-            let attempt = span.attrs.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let attempt = span
+                .attrs
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
             let reason = attr_str(&span.attrs, "reason").unwrap_or_else(|| "unknown".into());
             let shadow = if crate::prompt_delivery::is_shadow_span(span) {
                 " · shadow"
