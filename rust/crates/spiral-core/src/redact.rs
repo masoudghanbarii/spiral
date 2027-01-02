@@ -230,7 +230,10 @@ fn redact_with_pem_count(input: &str) -> (String, usize) {
             current = Some(next);
         }
     }
-    (current.unwrap_or(pem_clean), pem_count)
+    (
+        crate::secret_guard::redact_assignments(&current.unwrap_or(pem_clean)),
+        pem_count,
+    )
 }
 
 /// Every secret-shaped token of `text` as `(pattern name, token)`, for a

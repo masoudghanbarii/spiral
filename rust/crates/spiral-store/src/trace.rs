@@ -897,6 +897,66 @@ mod tests {
     /// the file as the placeholder (`[REDACTED]`), while its id and
     /// identity fields stay byte-identical, so dedup and validation are
     /// untouched.
+    /// Issue #4735: trace ingestion / store boundary scrubs assignment-style
+    /// secrets through the shared guard while preserving keys and ordinary
+    /// diagnostic text (and the span's identity).
+    #[test]
+    fn an_appended_span_scrubs_assignment_secrets_and_keeps_prose() {
+        let dir = std::env::temp_dir().join(format!(
+            "spiral-trace-assignment-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|span| span.subsec_nanos())
+                .unwrap_or(0),
+        ));
+        let store = TraceStore::open(&dir).unwrap_or_else(|e| panic!("store opens: {e}"));
+        let item =
+            ItemRef::parse("octo/widget#4735").unwrap_or_else(|e| panic!("item parses: {e}"));
+        let mut attrs = serde_json::Map::new();
+        attrs.insert(
+            "error".into(),
+            Value::String(
+                "upstream refused token=Abcd1234Efgh56 note: ordinary diagnostic detail".into(),
+            ),
+        );
+        attrs.insert(
+            "title".into(),
+            Value::String("Secret token rotation runbook".into()),
+        );
+        let span = Span::new(
+            span_id("spiral", "assignment-fixture-4735"),
+            "2027-01-02T10:00:00Z".to_string(),
+            Some(item.clone()),
+            Some(4735),
+            Stage::Run,
+            "run_failed".to_string(),
+            "spiral".to_string(),
+            "1e2f3a4b5c6d".to_string(),
+            attrs,
+        );
+        store
+            .append(&span)
+            .unwrap_or_else(|e| panic!("span appends: {e}"));
+
+        let raw = std::fs::read_to_string(store.item_file_path(&item))
+            .unwrap_or_else(|e| panic!("trace file: {e}"));
+        assert!(!raw.contains("Abcd1234Efgh56"), "file leaked secret: {raw}");
+        assert!(raw.contains("token=<redacted:14>"), "length marker: {raw}");
+        assert!(
+            raw.contains("upstream refused ") && raw.contains(" note: ordinary diagnostic detail"),
+            "surrounding text preserved: {raw}"
+        );
+        assert!(
+            raw.contains("Secret token rotation runbook"),
+            "prose title untouched: {raw}"
+        );
+        let read = store.read_item(&item);
+        assert_eq!(read.spans.len(), 1);
+        assert_eq!(read.spans[0].id, span.id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_appended_span_stores_redacted() {
         let dir = std::env::temp_dir().join(format!(
