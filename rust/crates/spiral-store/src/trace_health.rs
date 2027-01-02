@@ -103,26 +103,36 @@ impl StoreHealth {
 /// Compute a store's health from the file on disk (issue #6073). Pure
 /// read: never creates, opens for write, truncates or modifies `path`.
 pub fn classify_store(path: &Path) -> StoreHealth {
-    classify_inner(path, None).0
+    classify_inner(path).0
 }
 
-/// One-pass health classification and span-id dedup lookup for the append
-/// path (issue #6073): reads and parses the file only once per append so
-/// dedup and validation never double the scan cost on long histories.
-pub(crate) fn classify_for_append(path: &Path, span_id: &str) -> (StoreHealth, bool) {
-    classify_inner(path, Some(span_id))
+/// Full health scan also returning every parsed span id, for the append
+/// path's verified-stamp dedup cache (issue #6073). Corrupt or unreadable
+/// stores return an empty set.
+pub(crate) fn scan_store_with_ids(path: &Path) -> (StoreHealth, std::collections::HashSet<String>) {
+    classify_inner(path)
 }
 
-fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
+/// File size and mtime stamp used to validate a cached append scan. `None`
+/// when the file is absent or cannot be stat'd (never cached).
+pub(crate) fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+fn classify_inner(path: &Path) -> (StoreHealth, std::collections::HashSet<String>) {
+    use std::collections::HashSet;
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return (StoreHealth::Absent, false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return (StoreHealth::Absent, HashSet::new())
+        }
         Err(e) => {
             return (
                 StoreHealth::Unreadable {
                     reason: format!("could not stat {}: {e}", path.display()),
                 },
-                false,
+                HashSet::new(),
             );
         }
     };
@@ -131,7 +141,7 @@ fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
             StoreHealth::Corrupt {
                 reason: "store path is not a regular file".to_string(),
             },
-            false,
+            HashSet::new(),
         );
     }
     // No read bits set means no ordinary reader can open it; check before
@@ -141,7 +151,7 @@ fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
             StoreHealth::Unreadable {
                 reason: "store file has no read permission bits".to_string(),
             },
-            false,
+            HashSet::new(),
         );
     }
     let size = meta.len();
@@ -150,7 +160,7 @@ fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
             StoreHealth::Corrupt {
                 reason: "zero-byte store file (empty or truncated, not a fresh store)".to_string(),
             },
-            false,
+            HashSet::new(),
         );
     }
     if size > MAX_STORE_BYTES {
@@ -160,7 +170,7 @@ fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
                     "store file is {size} bytes, over the {MAX_STORE_BYTES}-byte limit"
                 ),
             },
-            false,
+            HashSet::new(),
         );
     }
     let bytes = match fs::read(path) {
@@ -170,7 +180,7 @@ fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
                 StoreHealth::Unreadable {
                     reason: format!("could not read {}: {e}", path.display()),
                 },
-                false,
+                HashSet::new(),
             );
         }
     };
@@ -181,7 +191,7 @@ fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
                 StoreHealth::Corrupt {
                     reason: format!("store is not valid UTF-8: {e}"),
                 },
-                false,
+                HashSet::new(),
             );
         }
     };
@@ -190,46 +200,42 @@ fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
             StoreHealth::Corrupt {
                 reason: "store does not end with a newline (truncated mid-line)".to_string(),
             },
-            false,
+            HashSet::new(),
         );
     }
-    let mut span_count = 0usize;
-    let mut found_id = false;
+    let mut ids = HashSet::new();
     for (idx, line) in text.lines().enumerate() {
         if line.is_empty() {
             continue;
         }
         match parse_line(line) {
             Ok(span) => {
-                if dedup_id.is_some_and(|want| span.id == want) {
-                    found_id = true;
-                }
-                span_count += 1;
+                ids.insert(span.id);
             }
             Err(e) => {
                 return (
                     StoreHealth::Corrupt {
                         reason: format!("line {} is not a valid span: {e}", idx + 1),
                     },
-                    false,
+                    HashSet::new(),
                 );
             }
         }
     }
-    if span_count == 0 {
+    if ids.is_empty() {
         return (
             StoreHealth::Corrupt {
                 reason: "store holds no span records".to_string(),
             },
-            false,
+            HashSet::new(),
         );
     }
     (
         StoreHealth::Readable {
             size_bytes: size,
-            span_count,
+            span_count: ids.len(),
         },
-        found_id,
+        ids,
     )
 }
 

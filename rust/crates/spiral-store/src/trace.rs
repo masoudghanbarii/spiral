@@ -24,8 +24,8 @@
 
 use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};
 use crate::trace_health::{
-    classify_for_append, classify_store, delete_store_path, quarantine_store, reset_store_path,
-    QUARANTINE_DIR,
+    classify_store, delete_store_path, file_stamp, quarantine_store, reset_store_path,
+    scan_store_with_ids, QUARANTINE_DIR,
 };
 pub use crate::trace_health::{
     QuarantineError, QuarantineReport, ResetStoreReport, StoreHealth, StoreWriteRefusal,
@@ -128,6 +128,21 @@ pub struct TraceStore {
     /// Serializes dedup-scan + append per store instance (issue #220).
     /// An `Arc` so clones of one store - one home - share the lock.
     append_lock: Arc<Mutex<()>>,
+    /// Verified-stamp cache of validated scans for append (issue #6073):
+    /// a hit requires the exact `(size, mtime)` stamp taken under
+    /// `append_lock`, so any external write invalidates it.
+    scan_cache: Arc<Mutex<std::collections::HashMap<PathBuf, ScanCacheEntry>>>,
+}
+
+/// Bound on cached per-file append scans per store handle.
+const APPEND_SCAN_CACHE_CAP: usize = 256;
+
+#[derive(Debug)]
+struct ScanCacheEntry {
+    size: u64,
+    mtime: std::time::SystemTime,
+    health: StoreHealth,
+    ids: std::collections::HashSet<String>,
 }
 
 impl TraceStore {
@@ -162,6 +177,7 @@ impl TraceStore {
         Ok(TraceStore {
             home,
             append_lock: Arc::new(Mutex::new(())),
+            scan_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
     }
 
@@ -291,7 +307,43 @@ impl TraceStore {
         // Unreadable or corrupt stores (including zero-byte and oversized
         // files) refuse the write with a typed error and keep their bytes
         // untouched; only `absent` or `readable` stores may be written.
-        let (health, duplicate) = classify_for_append(&path, &span.id);
+        let stamp = file_stamp(&path);
+        let cached = stamp.as_ref().and_then(|(size, mtime)| {
+            let cache = self.scan_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.get(&path).and_then(|entry| {
+                if entry.size == *size && entry.mtime == *mtime {
+                    Some((entry.health.clone(), entry.ids.contains(&span.id)))
+                } else {
+                    None
+                }
+            })
+        });
+        let (health, duplicate) = match cached {
+            Some(hit) => hit,
+            None => {
+                let (health, ids) = scan_store_with_ids(&path);
+                let duplicate = health.is_writable() && ids.contains(&span.id);
+                let stamp_after = file_stamp(&path);
+                if let (Some((s0, t0)), Some((s1, t1))) = (&stamp, &stamp_after) {
+                    if s0 == s1 && t0 == t1 {
+                        let mut cache = self.scan_cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.len() >= APPEND_SCAN_CACHE_CAP {
+                            cache.clear();
+                        }
+                        cache.insert(
+                            path.clone(),
+                            ScanCacheEntry {
+                                size: *s1,
+                                mtime: *t1,
+                                health: health.clone(),
+                                ids,
+                            },
+                        );
+                    }
+                }
+                (health, duplicate)
+            }
+        };
         if health.is_blocked() {
             let reason = health
                 .reason()
@@ -316,6 +368,28 @@ impl TraceStore {
                 io::Error::new(e.kind(), format!("could not open {}: {e}", path.display()))
             })?;
         file.write_all(&bytes)?;
+        // Extend the verified scan entry for our own append under the lock.
+        if let Some((size, mtime)) = file_stamp(&path) {
+            let mut cache = self.scan_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.get_mut(&path) {
+                let matches_prev = stamp
+                    .as_ref()
+                    .is_some_and(|(s0, t0)| entry.size == *s0 && entry.mtime == *t0);
+                if matches_prev {
+                    entry.size = size;
+                    entry.mtime = mtime;
+                    entry.ids.insert(span.id.clone());
+                    if let StoreHealth::Readable {
+                        size_bytes,
+                        span_count,
+                    } = &mut entry.health
+                    {
+                        *size_bytes = size;
+                        *span_count += 1;
+                    }
+                }
+            }
+        }
         Ok(AppendStatus::Appended)
     }
 
