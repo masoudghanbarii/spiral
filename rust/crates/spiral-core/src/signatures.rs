@@ -116,6 +116,11 @@ pub fn signature(span: &Span) -> Option<String> {
         // The worker delivery's refusal (issue #175): the attempt's
         // payload the bound measured over, on the reason alone.
         "delivery_decode_failure" => true,
+        // Cross-run attachment access (issue #1720): the failure
+        // signature signal, never a shadow observation.
+        crate::attachment::ATTACHMENT_ISOLATION_KIND => {
+            span.attrs.get("disposition").and_then(Value::as_str) != Some("shadow")
+        }
         _ => false,
     };
     if !failing {

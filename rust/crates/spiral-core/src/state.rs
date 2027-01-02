@@ -365,6 +365,11 @@ impl Eq for Activity {}
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
+    /// Per-run materialized attachment manifests folded from
+    /// `attachment_manifest` spans (issue #1720): exactly what each run
+    /// was allowed to read, one view per run id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_attachments: Vec<crate::attachment::RunAttachmentView>,
     /// The newest secrets-directory hardening outcome recorded for this
     /// item's runs (issue #3154), folded from `secrets_hardened` spans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1550,6 +1555,18 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     state = Some(ItemState::Failed);
                 }
             }
+            // Per-run attachment isolation (issue #1720): an out-of-scope
+            // attachment access fails or parks the run per disposition,
+            // so the ingest pass never opens or merges a PR on it.
+            // Shadow observations never move state.
+            crate::attachment::ATTACHMENT_ISOLATION_KIND => {
+                stop_run = span.run;
+                match span.attrs.get("disposition").and_then(Value::as_str) {
+                    Some("failed") => state = Some(ItemState::Failed),
+                    Some("parked") => state = Some(ItemState::Parked),
+                    _ => {}
+                }
+            }
             // The anti-churn gate (issue #180): a run whose measured
             // diff the gate rejected (cosmetic, speculative,
             // coverage-padding, megadiff) fails - the empty-run
@@ -2145,6 +2162,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // the view's one copy of it, read by the API's status filter, the
     // dashboard's archived board and the restore plan.
     view.archived = archived;
+    view.run_attachments = crate::attachment::fold_run_attachments(spans);
     view.state = state;
     // The run resource tree (issue #1545): children derived from the
     // same span stream, in one pass - the derivation never feeds back

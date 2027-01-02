@@ -1117,6 +1117,10 @@ pub struct Target {
     /// ([`crate::plugins`]) - never lazily at execution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<crate::plugins::PluginRef>,
+    /// Per-target override of the definition-wide `attachment_policy`
+    /// (issue #1720). Absent inherits `[attachment_policy]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_policy: Option<crate::attachment::AttachmentPolicy>,
 }
 
 /// The `[review_thresholds]` table of `factory.toml` (issue #196): the
@@ -1695,6 +1699,15 @@ pub struct Factory {
     pub trusted_authors: Vec<String>,
     pub modes: Modes,
     pub promotion: Promotion,
+    /// The `[attachment_policy]` table (issue #1720):
+    /// `{ mode = off|shadow|on, allow_shared = false }`. Absent is `off`
+    /// with sharing disabled - legacy inline prompts still never read
+    /// through a recency cache (none exists).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::attachment::AttachmentPolicy::is_default"
+    )]
+    pub attachment_policy: crate::attachment::AttachmentPolicy,
     pub budgets: Budgets,
     /// The `[[usage_windows]]` array (issue #1866): the usage-window definitions
     /// that usage credits may be scoped to. Absent means no windows are declared -
@@ -2007,6 +2020,15 @@ impl Factory {
     /// wins, though [`validate`] already rejects duplicates.
     pub fn target(&self, repo: &str) -> Option<&Target> {
         self.target.iter().find(|t| t.repo == repo)
+    }
+
+    /// The effective attachment policy for `repo` (issue #1720): the
+    /// target's override when it names one, otherwise the definition-wide
+    /// `[attachment_policy]`.
+    pub fn attachment_policy_for(&self, repo: &str) -> crate::attachment::AttachmentPolicy {
+        self.target(repo)
+            .and_then(|t| t.attachment_policy)
+            .unwrap_or(self.attachment_policy)
     }
 
     /// The declared runner fleets as a name-keyed map (issue #208): the

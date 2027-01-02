@@ -17,6 +17,7 @@ pub mod app;
 pub mod archive;
 pub mod artifact_registry;
 pub mod assignment;
+pub mod attachment;
 pub mod attention;
 pub mod attribution;
 pub mod authz;

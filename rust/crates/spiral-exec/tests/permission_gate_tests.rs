@@ -76,6 +76,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// `Permissions` is the `[permissions]` table itself).
 fn config_with_manifest(manifest_toml: &str) -> RunnerConfig {
     RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,
