@@ -377,3 +377,124 @@ fn spans_validate_fold_into_state_scorecards_and_signatures(
 
     Ok(())
 }
+
+#[test]
+fn two_staged_runs_manifests_timeline_and_scorecards_never_cross(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut m1 = AttachmentManifest::new(FACTORY_V, item(77), 101, "aaaaaaaaaaaaaaaa");
+    m1.upsert(AttachmentManifestEntry {
+        message_id: "msg-a".into(),
+        source: "test:a".into(),
+        sha256: spiral_core::attachment::sha256_hex(b"alpha"),
+        bytes: 5,
+        rel_path: spiral_core::attachment::content_rel_path(&item(77), 101, "msg-a")?
+            .to_string_lossy()
+            .into_owned(),
+    })?;
+    let mut m2 = AttachmentManifest::new(FACTORY_V, item(77), 202, "bbbbbbbbbbbbbbbb");
+    m2.upsert(AttachmentManifestEntry {
+        message_id: "msg-b".into(),
+        source: "test:b".into(),
+        sha256: spiral_core::attachment::sha256_hex(b"beta"),
+        bytes: 4,
+        rel_path: spiral_core::attachment::content_rel_path(&item(77), 202, "msg-b")?
+            .to_string_lossy()
+            .into_owned(),
+    })?;
+
+    let start_at = |run: u64, ts: &str, n: u64| -> Span {
+        Span::new(
+            format!("{n:016x}"),
+            ts.to_string(),
+            Some(item(77)),
+            Some(run),
+            Stage::Build,
+            "run_started",
+            "daemon",
+            FACTORY_V,
+            serde_json::Map::new(),
+        )
+    };
+    let finish_at = |run: u64, ts: &str, n: u64| -> Span {
+        let mut attrs = serde_json::Map::new();
+        attrs.insert("status".into(), json!("success"));
+        Span::new(
+            format!("{n:016x}"),
+            ts.to_string(),
+            Some(item(77)),
+            Some(run),
+            Stage::Build,
+            "run_finished",
+            "runtime",
+            FACTORY_V,
+            attrs,
+        )
+    };
+    let ms1 = attachment_manifest_span(&m1, "wt-a", Mode::On, "2027-01-02T03:01:00Z");
+    let ms2 = attachment_manifest_span(&m2, "wt-b", Mode::On, "2027-01-02T03:11:00Z");
+    // Interleaved arrivals from two overlapping staged runs.
+    let spans = vec![
+        start_at(101, "2027-01-02T03:00:00Z", 101),
+        start_at(202, "2027-01-02T03:10:00Z", 202),
+        ms1.clone(),
+        finish_at(101, "2027-01-02T03:05:00Z", 1001),
+        ms2.clone(),
+        finish_at(202, "2027-01-02T03:15:00Z", 2002),
+    ];
+    // Sort by ts like the trace store reader does.
+    let mut spans = spans;
+    spans.sort_by(|a, b| a.ts.cmp(&b.ts).then(a.id.cmp(&b.id)));
+
+    let view = fold(&spans);
+    assert_eq!(view.run_attachments.len(), 2);
+    let r101 = view
+        .run_attachments
+        .iter()
+        .find(|m| m.run == 101)
+        .ok_or("run 101 manifest")?;
+    let r202 = view
+        .run_attachments
+        .iter()
+        .find(|m| m.run == 202)
+        .ok_or("run 202 manifest")?;
+    assert_eq!(r101.entries.len(), 1);
+    assert_eq!(r101.entries[0].message_id, "msg-a");
+    assert_eq!(r202.entries.len(), 1);
+    assert_eq!(r202.entries[0].message_id, "msg-b");
+
+    let groups = spiral_core::app::timeline(&spans);
+    let g101 = groups
+        .iter()
+        .find(|g| g.run == Some(101))
+        .ok_or("timeline group 101")?;
+    let g202 = groups
+        .iter()
+        .find(|g| g.run == Some(202))
+        .ok_or("timeline group 202")?;
+    assert!(g101.rows.iter().any(|r| r.id == ms1.id));
+    assert!(!g101.rows.iter().any(|r| r.id == ms2.id));
+    assert!(g202.rows.iter().any(|r| r.id == ms2.id));
+    assert!(!g202.rows.iter().any(|r| r.id == ms1.id));
+    assert!(groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .all(|r| r.kind != "attachment_isolation"));
+
+    let cards = scorecards(&spans);
+    assert_eq!(cards.len(), 2);
+    for card in &cards {
+        assert_eq!(card.cross_run_attachment_attempts, 0);
+        assert_eq!(card.attachment_shadow_attempts, 0);
+        assert!(!card.classification.is_failure);
+        assert_eq!(card.factory, FACTORY_V);
+    }
+    assert!(top_sig_clean(&spans));
+
+    Ok(())
+}
+
+fn top_sig_clean(spans: &[Span]) -> bool {
+    spiral_core::signatures::top_signatures(spans, 10)
+        .iter()
+        .all(|s| !s.signature.contains("attachment_isolation"))
+}
