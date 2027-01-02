@@ -96,11 +96,22 @@ impl CredentialScrubber {
     /// A scrubber with the built-in secret patterns, the default redaction
     /// marker and the default 4096-byte hold-back window.
     pub fn with_defaults() -> Self {
-        Self::new(
-            default_secret_patterns().into_iter().map(str::to_string),
-            DEFAULT_HOLD_BACK_BYTES,
-        )
-        .expect("built-in secret patterns are valid")
+        let rules = default_secret_patterns()
+            .into_iter()
+            .filter_map(|expr| {
+                Pattern::new(expr).ok().map(|pattern| Rule {
+                    pattern,
+                    replacement: DEFAULT_REDACTION.to_string(),
+                })
+            })
+            .collect();
+        Self {
+            rules,
+            hold_back: DEFAULT_HOLD_BACK_BYTES,
+            redaction: DEFAULT_REDACTION.to_string(),
+            stream_buf: Vec::new(),
+            context_tail: Vec::new(),
+        }
     }
 
     /// Build a scrubber from extra/custom patterns plus the built-in set,

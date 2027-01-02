@@ -8,6 +8,7 @@ use spiral_core::factory::ApprovalRule;
 use spiral_core::serde_json::Value;
 use spiral_core::span::ItemRef;
 use spiral_core::state::{fold, ItemState};
+use spiral_exec::approval_gate::GateTarget;
 use spiral_exec::approval_gate::{
     epoch_now, GateConfig, GateDecision, GateManager, GateOutcome, GatePrompt,
     REASON_APPROVAL_FILE_LOST,
@@ -44,9 +45,9 @@ fn wait_until(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
 }
 
 #[test]
-fn two_concurrent_dispatch_calls_spawn_exactly_one_run() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dispatcher = Arc::new(RunDispatcher::for_home(tmp.path()).unwrap());
+fn two_concurrent_dispatch_calls_spawn_exactly_one_run() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let dispatcher = Arc::new(RunDispatcher::for_home(tmp.path())?);
     let barrier = Arc::new(Barrier::new(2));
     let running_now = Arc::new(AtomicUsize::new(0));
     let max_concurrent = Arc::new(AtomicUsize::new(0));
@@ -66,10 +67,13 @@ fn two_concurrent_dispatch_calls_spawn_exactly_one_run() {
                 live.fetch_sub(1, Ordering::SeqCst);
                 Ok(())
             })
-            .unwrap()
+            .unwrap_or_else(|e| panic!("dispatch failed: {e}"))
         }));
     }
-    let starts: Vec<DispatchStart> = joins.into_iter().map(|j| j.join().unwrap()).collect();
+    let starts: Vec<DispatchStart> = joins
+        .into_iter()
+        .map(|j| j.join().unwrap_or_else(|_| panic!("thread join failed")))
+        .collect();
     assert_eq!(starts.iter().filter(|s| s.started()).count(), 1);
     assert_eq!(
         starts
@@ -82,19 +86,21 @@ fn two_concurrent_dispatch_calls_spawn_exactly_one_run() {
         let _ = s.join();
     }
     assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+
+    Ok(())
 }
 
 #[test]
-fn stale_run_blocks_new_dispatch_until_confirm_stop() {
-    let tmp = tempfile::tempdir().unwrap();
+fn stale_run_blocks_new_dispatch_until_confirm_stop() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
     // Prior daemon wrote a slot with pid 999999 (dead) to disk.
     {
-        let reg = RunRegistry::open(tmp.path()).unwrap();
+        let reg = RunRegistry::open(tmp.path())?;
         reg.claim("acme/app#101", "old-1", Some(999_999), epoch_now())
-            .unwrap()
-            .unwrap();
+            .map_err(|e| std::io::Error::other(format!("io: {e}")))?
+            .map_err(|e| format!("blocked: {e:?}"))?;
     }
-    let dispatcher = RunDispatcher::for_home(tmp.path()).unwrap();
+    let dispatcher = RunDispatcher::for_home(tmp.path())?;
     let stale = dispatcher.recover_stale_with(|_| false);
     assert_eq!(stale.len(), 1);
     assert_eq!(stale[0].state, RunState::Stale);
@@ -102,46 +108,48 @@ fn stale_run_blocks_new_dispatch_until_confirm_stop() {
     let calls = Arc::new(AtomicUsize::new(0));
     let c2 = Arc::clone(&calls);
     let c3 = Arc::clone(&calls);
-    let first = dispatcher
-        .dispatch("acme/app#101", "new-1", move || {
-            c2.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        })
-        .unwrap();
+    let first = dispatcher.dispatch("acme/app#101", "new-1", move || {
+        c2.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })?;
     assert!(!first.started(), "stale run must block new dispatch");
-    assert_eq!(first.existing_status().unwrap()["status"], "stale");
+    assert_eq!(
+        first.existing_status().ok_or("expected existing status")?["status"],
+        "stale"
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    assert!(dispatcher.confirm_stop("acme/app#101").unwrap());
-    let second = dispatcher
-        .dispatch("acme/app#101", "new-2", move || {
-            c3.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        })
-        .unwrap();
+    assert!(dispatcher.confirm_stop("acme/app#101")?);
+    let second = dispatcher.dispatch("acme/app#101", "new-2", move || {
+        c3.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    })?;
     assert!(second.started());
-    second.join().unwrap();
+    second.join().ok_or("expected run summary")?;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    Ok(())
 }
 
 #[test]
-fn notification_failure_retries_and_never_fails_or_times_out_the_run() {
-    let tmp = tempfile::tempdir().unwrap();
+fn notification_failure_retries_and_never_fails_or_times_out_the_run(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
     let mgr = fast_manager(tmp.path());
-    let store = TraceStore::open(tmp.path()).unwrap();
-    let registry = RunRegistry::open(tmp.path()).unwrap();
+    let store = TraceStore::open(tmp.path())?;
+    let registry = RunRegistry::open(tmp.path())?;
     registry
         .claim("acme/app#102", "run-102", Some(1), epoch_now())
-        .unwrap()
-        .unwrap();
+        .map_err(|e| std::io::Error::other(format!("io: {e}")))?
+        .map_err(|e| format!("blocked: {e:?}"))?;
 
     // Drive the full lifecycle in a background thread with a 100%-down
     // notifier: transport outage retries for hundreds of ms, then operator
     // approves via the answers file. The run must succeed and never fail.
     let mgr_bg = mgr.clone();
     let store_bg = store.clone();
-    let reg_bg = RunRegistry::open(tmp.path()).unwrap();
-    let item = ItemRef::parse("acme/app#102").unwrap();
+    let reg_bg = RunRegistry::open(tmp.path())?;
+    let item = ItemRef::parse("acme/app#102")?;
     let notify_attempts = Arc::new(AtomicUsize::new(0));
     let na_bg = Arc::clone(&notify_attempts);
 
@@ -156,7 +164,8 @@ fn notification_failure_retries_and_never_fails_or_times_out_the_run() {
     assert!(
         wait_until(Duration::from_secs(2), || mgr
             .find_gate("acme/app#102")
-            .unwrap()
+            .ok()
+            .flatten()
             .is_some()),
         "gate was not announced"
     );
@@ -173,35 +182,39 @@ fn notification_failure_retries_and_never_fails_or_times_out_the_run() {
         ),
         "item must stay awaiting-approval during notification outage"
     );
-    assert!(mgr
-        .submit_decision("acme/app#102", GateDecision::Approve, None)
-        .unwrap());
-    assert_eq!(handle.join().unwrap(), GateOutcome::Approved);
+    assert!(mgr.submit_decision("acme/app#102", GateDecision::Approve, None)?);
+    assert_eq!(
+        handle.join().map_err(|_| "thread join failed")?,
+        GateOutcome::Approved
+    );
     assert!(notify_attempts.load(Ordering::SeqCst) >= 3);
     assert_eq!(
         fold(&store.read_item(&item).spans).state,
         Some(ItemState::Building)
     );
+
+    Ok(())
 }
 
 #[test]
-fn approval_file_deleted_or_replaced_fails_cleanly_with_bounded_time() {
-    let tmp = tempfile::tempdir().unwrap();
+fn approval_file_deleted_or_replaced_fails_cleanly_with_bounded_time(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
     let mgr = fast_manager(tmp.path());
 
     // Case 1: answers file deleted while run is waiting.
-    let gate = mgr
-        .open_gate(&GatePrompt::new("acme/app#103", "db migration"))
-        .unwrap();
+    let gate = mgr.open_gate(&GatePrompt::new("acme/app#103", "db migration"))?;
     let victim = gate.answers_file.clone();
     let deleter = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
-        fs::remove_file(&victim).unwrap();
+        if let Err(e) = fs::remove_file(&victim) {
+            panic!("remove failed: {e}");
+        }
     });
     let start = Instant::now();
     let outcome = mgr.wait_for_decision(&gate, |_: &Value| -> Result<(), String> { Ok(()) });
     let elapsed = start.elapsed();
-    deleter.join().unwrap();
+    deleter.join().map_err(|_| "thread join failed")?;
     assert_eq!(outcome.reason(), Some(REASON_APPROVAL_FILE_LOST));
     assert!(
         elapsed < Duration::from_secs(2),
@@ -209,24 +222,25 @@ fn approval_file_deleted_or_replaced_fails_cleanly_with_bounded_time() {
     );
 
     // Case 2: answers path replaced by a directory (unreadable as a file).
-    let gate2 = mgr
-        .open_gate(&GatePrompt::new("acme/app#104", "config mutation"))
-        .unwrap();
-    fs::remove_file(&gate2.answers_file).unwrap();
-    fs::create_dir(&gate2.answers_file).unwrap();
+    let gate2 = mgr.open_gate(&GatePrompt::new("acme/app#104", "config mutation"))?;
+    fs::remove_file(&gate2.answers_file)?;
+    fs::create_dir(&gate2.answers_file)?;
     let start2 = Instant::now();
     let outcome2 = mgr.wait_for_decision(&gate2, |_: &Value| -> Result<(), String> { Ok(()) });
     assert_eq!(outcome2.reason(), Some(REASON_APPROVAL_FILE_LOST));
     assert!(start2.elapsed() < Duration::from_secs(1));
+
+    Ok(())
 }
 
 #[test]
-fn pause_and_wait_file_loss_fails_fold_with_structured_reason() {
-    let tmp = tempfile::tempdir().unwrap();
+fn pause_and_wait_file_loss_fails_fold_with_structured_reason(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
     let mgr = fast_manager(tmp.path());
-    let store = TraceStore::open(tmp.path()).unwrap();
-    let registry = RunRegistry::open(tmp.path()).unwrap();
-    let item = ItemRef::parse("acme/app#106").unwrap();
+    let store = TraceStore::open(tmp.path())?;
+    let registry = RunRegistry::open(tmp.path())?;
+    let item = ItemRef::parse("acme/app#106")?;
 
     let stop = Arc::new(AtomicUsize::new(0));
     let stop2 = Arc::clone(&stop);
@@ -257,6 +271,8 @@ fn pause_and_wait_file_loss_fails_fold_with_structured_reason() {
             && s.attrs.get("reason").and_then(Value::as_str) == Some(REASON_APPROVAL_FILE_LOST)
     }));
     assert_eq!(fold(&spans).state, Some(ItemState::Failed));
+
+    Ok(())
 }
 
 fn find_first_answers(root: &Path) -> std::io::Result<Option<PathBuf>> {
@@ -281,12 +297,13 @@ fn find_first_answers(root: &Path) -> std::io::Result<Option<PathBuf>> {
 }
 
 #[test]
-fn block_rule_pauses_to_awaiting_approval_and_waits_for_operator() {
-    let tmp = tempfile::tempdir().unwrap();
+fn block_rule_pauses_to_awaiting_approval_and_waits_for_operator(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
     let mgr = fast_manager(tmp.path());
-    let store = TraceStore::open(tmp.path()).unwrap();
-    let registry = RunRegistry::open(tmp.path()).unwrap();
-    let item = ItemRef::parse("acme/app#109").unwrap();
+    let store = TraceStore::open(tmp.path())?;
+    let registry = RunRegistry::open(tmp.path())?;
+    let item = ItemRef::parse("acme/app#109")?;
     let rules = vec![ApprovalRule {
         pattern: "(?i)DROP\\s+TABLE".into(),
         action: spiral_core::factory::ApprovalAction::Block,
@@ -297,15 +314,17 @@ fn block_rule_pauses_to_awaiting_approval_and_waits_for_operator() {
 
     let mgr2 = mgr.clone();
     let store2 = store.clone();
-    let reg2 = RunRegistry::open(tmp.path()).unwrap();
+    let reg2 = RunRegistry::open(tmp.path())?;
     let rules2 = rules.clone();
     let handle = std::thread::spawn(move || {
         mgr2.gate_output_line(
             &rules2,
-            &store2,
-            &reg2,
-            "acme/app#109",
-            Some(109),
+            GateTarget {
+                store: &store2,
+                registry: &reg2,
+                work_item: "acme/app#109",
+                run: Some(109),
+            },
             line,
             |_: &Value| -> Result<(), String> { Ok(()) },
         )
@@ -335,10 +354,11 @@ fn block_rule_pauses_to_awaiting_approval_and_waits_for_operator() {
         .iter()
         .any(|s| s.kind == ACTION_GATE_RESUME));
 
-    assert!(mgr
-        .submit_decision("acme/app#109", GateDecision::Approve, None)
-        .unwrap());
-    assert_eq!(handle.join().unwrap(), GateOutcome::Approved);
+    assert!(mgr.submit_decision("acme/app#109", GateDecision::Approve, None)?);
+    assert_eq!(
+        handle.join().map_err(|_| "thread join failed")?,
+        GateOutcome::Approved
+    );
     assert_eq!(
         fold(&store.read_item(&item).spans).state,
         Some(ItemState::Building)
@@ -353,27 +373,32 @@ fn block_rule_pauses_to_awaiting_approval_and_waits_for_operator() {
     let mgr_idle = fast_manager(tmp.path());
     let out_idle = mgr_idle.gate_output_line(
         &rules,
-        &store,
-        &registry,
-        "acme/app#110",
-        None,
+        GateTarget {
+            store: &store,
+            registry: &registry,
+            work_item: "acme/app#110",
+            run: None,
+        },
         "ordinary build output",
         |_: &Value| -> Result<(), String> { Ok(()) },
     );
     assert_eq!(out_idle, GateOutcome::Approved);
+
+    Ok(())
 }
 
 #[test]
-fn gate_lifecycle_scrubs_secrets_and_deny_fails_with_reason() {
-    let tmp = tempfile::tempdir().unwrap();
+fn gate_lifecycle_scrubs_secrets_and_deny_fails_with_reason(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
     let mgr = fast_manager(tmp.path());
-    let store = TraceStore::open(tmp.path()).unwrap();
-    let item = ItemRef::parse("acme/app#111").unwrap();
+    let store = TraceStore::open(tmp.path())?;
+    let item = ItemRef::parse("acme/app#111")?;
 
     // Deny flow with a secret embedded in the prompt reason.
     let mgr_b = mgr.clone();
     let store_b = store.clone();
-    let reg_b = RunRegistry::open(tmp.path()).unwrap();
+    let reg_b = RunRegistry::open(tmp.path())?;
     let secret = format!("ghp_{}", "1234567890abcdef1234567890abcdef");
     let prompt_b = GatePrompt {
         work_item: "acme/app#111".into(),
@@ -392,16 +417,15 @@ fn gate_lifecycle_scrubs_secrets_and_deny_fails_with_reason() {
     });
     assert!(wait_until(Duration::from_secs(2), || mgr
         .find_gate("acme/app#111")
-        .unwrap()
+        .ok()
+        .flatten()
         .is_some()));
-    assert!(mgr
-        .submit_decision(
-            "acme/app#111",
-            GateDecision::Deny,
-            Some("destructive migration rejected")
-        )
-        .unwrap());
-    let outcome_b = handle_b.join().unwrap();
+    assert!(mgr.submit_decision(
+        "acme/app#111",
+        GateDecision::Deny,
+        Some("destructive migration rejected")
+    )?);
+    let outcome_b = handle_b.join().map_err(|_| "thread join failed")?;
     assert!(
         matches!(outcome_b, GateOutcome::Denied { ref reason, .. } if reason == "approval-denied")
     );
@@ -411,7 +435,9 @@ fn gate_lifecycle_scrubs_secrets_and_deny_fails_with_reason() {
         s.kind == "gate-deny"
             && s.attrs.get("reason").and_then(Value::as_str) == Some("approval-denied")
     }));
-    let raw = fs::read_to_string(store.item_file_path(&item)).unwrap();
+    let raw = fs::read_to_string(store.item_file_path(&item))?;
     assert!(!raw.contains(&secret), "secret reached JSONL: {raw}");
     assert!(raw.contains("[REDACTED]"));
+
+    Ok(())
 }

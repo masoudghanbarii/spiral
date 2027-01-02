@@ -57,8 +57,8 @@ fn make_span(item: &ItemRef, n: u64, kind: &str, action: Option<&str>) -> Span {
 }
 
 #[test]
-fn factory_parses_without_and_with_approval_policy() {
-    let plain = Factory::parse(BASE_TOML).expect("base factory.toml parses");
+fn factory_parses_without_and_with_approval_policy() -> Result<(), Box<dyn std::error::Error>> {
+    let plain = Factory::parse(BASE_TOML)?;
     assert!(plain.approval_policy.is_empty());
     // Default policy is allow-all, preserving full autonomy.
     assert_eq!(
@@ -71,7 +71,7 @@ fn factory_parses_without_and_with_approval_policy() {
          [[approval_policy]]\npattern = \"curl\"\naction = \"warn\"\ntimeout_seconds = 30\n\
          [[approval_policy]]\npattern = \"ls\"\naction = \"allow\"\n"
     );
-    let parsed = Factory::parse(&with_rules).expect("factory.toml with approval_policy parses");
+    let parsed = Factory::parse(&with_rules)?;
     assert_eq!(parsed.approval_policy.len(), 3);
     assert_eq!(parsed.approval_policy[0].action, ApprovalAction::Block);
     assert_eq!(parsed.approval_policy[0].timeout_secs(), Some(120));
@@ -84,13 +84,13 @@ fn factory_parses_without_and_with_approval_policy() {
     let int_timeout = format!(
         "{BASE_TOML}\n[[approval_policy]]\npattern = \"DROP TABLE\"\naction = \"block\"\ntimeout = 45\n"
     );
-    let p2 = Factory::parse(&int_timeout).unwrap();
+    let p2 = Factory::parse(&int_timeout)?;
     assert_eq!(p2.approval_policy[0].timeout_secs(), Some(45));
 
     let section = format!(
         "{BASE_TOML}\n[approval_policy]\nrules = [{{ pattern = \"deploy\", action = \"block\" }}]\n"
     );
-    let p3 = Factory::parse(&section).unwrap();
+    let p3 = Factory::parse(&section)?;
     assert_eq!(p3.approval_policy.len(), 1);
 
     // Unknown rule fields are still rejected.
@@ -98,11 +98,13 @@ fn factory_parses_without_and_with_approval_policy() {
         "{BASE_TOML}\n[[approval_policy]]\npattern = \"x\"\naction = \"block\"\nbogus = 1\n"
     );
     assert!(Factory::parse(&bad).is_err());
+
+    Ok(())
 }
 
 #[test]
-fn fold_transitions_awaiting_approval_resume_and_deny() {
-    let item = ItemRef::parse("acme/app#7").unwrap();
+fn fold_transitions_awaiting_approval_resume_and_deny() -> Result<(), Box<dyn std::error::Error>> {
+    let item = ItemRef::parse("acme/app#7")?;
     let s0 = make_span(&item, 0, "run_started", None);
     assert_eq!(
         fold(std::slice::from_ref(&s0)).state,
@@ -114,7 +116,7 @@ fn fold_transitions_awaiting_approval_resume_and_deny() {
     let v_pause = fold(&[s0.clone(), pause_kind]);
     assert_eq!(v_pause.state, Some(ItemState::AwaitingApproval));
     assert_eq!(
-        spiral_core::serde_json::to_value(ItemState::AwaitingApproval).unwrap(),
+        spiral_core::serde_json::to_value(ItemState::AwaitingApproval)?,
         Value::String("awaiting-approval".into())
     );
 
@@ -139,10 +141,12 @@ fn fold_transitions_awaiting_approval_resume_and_deny() {
     lost.attrs
         .insert("reason".into(), json!("approval-file-lost"));
     assert_eq!(fold(&[s0, lost]).state, Some(ItemState::Failed));
+
+    Ok(())
 }
 
 #[test]
-fn gate_trigger_matches_block_rules_and_markers_only() {
+fn gate_trigger_matches_block_rules_and_markers_only() -> Result<(), Box<dyn std::error::Error>> {
     let rules = vec![spiral_core::factory::ApprovalRule {
         pattern: "(?i)DROP\\s+TABLE".into(),
         action: ApprovalAction::Block,
@@ -151,7 +155,7 @@ fn gate_trigger_matches_block_rules_and_markers_only() {
     }];
     let ev =
         r#"{"type":"tool_use","tool":"bash","input":{"command":"psql -c 'drop table users'"}}"#;
-    let trigger = gate_trigger_from_output(&rules, ev).expect("block rule triggers");
+    let trigger = gate_trigger_from_output(&rules, ev).ok_or("expected gate trigger")?;
     assert_eq!(trigger.timeout_seconds, Some(120));
     assert!(gate_trigger_from_output(&rules, "normal stdout line").is_none());
     assert!(gate_trigger_from_output(&rules, "SPIRAL_APPROVAL_REQUIRED migrate").is_some());
@@ -163,6 +167,8 @@ fn gate_trigger_matches_block_rules_and_markers_only() {
         timeout: None,
     }];
     assert!(gate_trigger_from_output(&warn_rules, &ev_for("curl https://x")).is_none());
+
+    Ok(())
 }
 
 fn ev_for(cmd: &str) -> String {
@@ -170,7 +176,8 @@ fn ev_for(cmd: &str) -> String {
 }
 
 #[test]
-fn scrubber_redacts_secret_split_across_two_ten_byte_chunks() {
+fn scrubber_redacts_secret_split_across_two_ten_byte_chunks(
+) -> Result<(), Box<dyn std::error::Error>> {
     // 23-char API key; split at byte 10 ("sk-abcdefg" | "hijklmnopq").
     let secret = "sk-abcdefghijklmnopqrstuvwxyz";
     let mut scrubber = CredentialScrubber::with_defaults();
@@ -196,7 +203,7 @@ fn scrubber_redacts_secret_split_across_two_ten_byte_chunks() {
 
     // Even with a tiny hold-back smaller than the key, the partial-prefix
     // buffer prevents the secret from leaking across chunk boundaries.
-    let tiny = CredentialScrubber::new(vec!["sk-[A-Za-z0-9]{20,}"], 8).unwrap();
+    let tiny = CredentialScrubber::new(vec!["sk-[A-Za-z0-9]{20,}"], 8)?;
     let mut tiny = tiny;
     let mut o2 = tiny.push(&secret.as_bytes()[..10]);
     o2.extend(tiny.push(&secret.as_bytes()[10..]));
@@ -204,10 +211,13 @@ fn scrubber_redacts_secret_split_across_two_ten_byte_chunks() {
     let t2 = String::from_utf8_lossy(&o2);
     assert!(t2.contains(DEFAULT_REDACTION), "{t2:?}");
     assert!(!t2.contains(secret) && !t2.contains("hijklmnop"), "{t2:?}");
+
+    Ok(())
 }
 
 #[test]
-fn scrubber_matches_api_keys_private_keys_and_connection_strings() {
+fn scrubber_matches_api_keys_private_keys_and_connection_strings(
+) -> Result<(), Box<dyn std::error::Error>> {
     let scrubber = CredentialScrubber::with_defaults();
     let samples = [
         "ghp_1234567890abcdefghijklmnopqrstuvwx",
@@ -235,4 +245,6 @@ fn scrubber_matches_api_keys_private_keys_and_connection_strings() {
     let out = scrubber.scrub(pem);
     assert!(out.contains("after"));
     assert!(!out.contains("MIIEabc123"), "{out}");
+
+    Ok(())
 }

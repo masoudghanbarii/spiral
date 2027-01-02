@@ -3886,6 +3886,26 @@ mod gate_api_tests {
         }
     }
 
+    fn claim_outer(
+        r: std::io::Result<
+            Result<spiral_store::run_registry::RunEntry, spiral_store::run_registry::RunEntry>,
+        >,
+    ) -> Result<
+        Result<spiral_store::run_registry::RunEntry, spiral_store::run_registry::RunEntry>,
+        Box<dyn std::error::Error>,
+    > {
+        Ok(r.map_err(|e| format!("registry io error: {e}"))?)
+    }
+
+    fn claim_one(
+        r: std::io::Result<
+            Result<spiral_store::run_registry::RunEntry, spiral_store::run_registry::RunEntry>,
+        >,
+    ) -> Result<spiral_store::run_registry::RunEntry, Box<dyn std::error::Error>> {
+        Ok(r.map_err(|e| format!("registry io error: {e}"))?
+            .map_err(|e| format!("claim blocked: {e:?}"))?)
+    }
+
     fn post(path: &str, body: &Value) -> Request {
         Request {
             method: "POST".into(),
@@ -3907,42 +3927,42 @@ mod gate_api_tests {
     }
 
     #[test]
-    fn approval_routes_permissioned_and_handlers_work() {
+    fn approval_routes_permissioned_and_handlers_work() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             route_permission("GET", "/api/approvals", "")
-                .unwrap()
+                .ok_or("missing route permission")?
                 .action,
             "read"
         );
         assert_eq!(
             route_permission("POST", "/api/approvals/decision", "")
-                .unwrap()
+                .ok_or("missing route permission")?
                 .action,
             "write"
         );
         assert_eq!(
             route_permission("POST", "/api/runs/confirm-stop", "")
-                .unwrap()
+                .ok_or("missing route permission")?
                 .resource,
             "runs"
         );
 
         let serial = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos();
         let home =
             std::env::temp_dir().join(format!("spiral-gate-api-{}-{serial}", std::process::id()));
-        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&home)?;
         let options = test_options(&home);
 
         // 1. Open a gate on disk, list it via GET handler, approve via POST.
         let mgr = GateManager::new(&home);
-        let gate = mgr
-            .open_gate(&GatePrompt::new("acme/app#501", "deploy to prod"))
-            .unwrap();
+        let gate = mgr.open_gate(&GatePrompt::new("acme/app#501", "deploy to prod"))?;
         let list = body_json(&api_approvals(&options));
-        assert_eq!(list["approvals"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            list["approvals"].as_array().ok_or("expected array")?.len(),
+            1
+        );
 
         let decision_resp = body_json(&api_approval_decision(
             &options,
@@ -3952,46 +3972,37 @@ mod gate_api_tests {
             ),
         ));
         assert_eq!(decision_resp["ok"], true, "{decision_resp}");
-        let answer_text = fs::read_to_string(&gate.answers_file).unwrap();
+        let answer_text = fs::read_to_string(&gate.answers_file)?;
         assert!(
             answer_text.contains("approve"),
             "API must write operator decision to answers file: {answer_text}"
         );
         // State fold reflects the gate-resume span.
-        let store = TraceStore::open(&home).unwrap();
-        let item_ref = ItemRef::parse("acme/app#501").unwrap();
+        let store = TraceStore::open(&home)?;
+        let item_ref = ItemRef::parse("acme/app#501")?;
         assert_eq!(
             state::fold(&store.read_item(&item_ref).spans).state,
             Some(spiral_core::state::ItemState::Building)
         );
 
         // 2. Stale run blocks in registry, visible via /api/workitems, cleared by confirm-stop.
-        let registry = RunRegistry::shared(&home).unwrap();
-        registry
-            .claim("acme/app#502", "stale-1", Some(888_888), epoch_now())
-            .unwrap()
-            .unwrap();
+        let registry = RunRegistry::shared(&home)?;
+        claim_one(registry.claim("acme/app#502", "stale-1", Some(888_888), epoch_now()))?;
         registry.recover_stale(|_| false, epoch_now());
-        assert!(registry
-            .claim("acme/app#502", "dup", None, epoch_now())
-            .unwrap()
-            .is_err());
+        assert!(claim_outer(registry.claim("acme/app#502", "dup", None, epoch_now()))?.is_err());
 
         let wp = workitems_payload(&options.home);
         let row = wp["items"]
             .as_array()
-            .unwrap()
+            .ok_or("expected array")?
             .iter()
             .find(|r| r["item"] == "acme/app#502")
-            .expect("stale run item surfaced in workitems payload");
+            .ok_or("expected row")?;
         assert_eq!(row["stale"], true);
         assert_eq!(row["state"], "stale");
 
         // Request stop on an active run -> stop-pending indicator stays visible.
-        registry
-            .claim("acme/app#503", "stop-1", Some(777), epoch_now())
-            .unwrap()
-            .unwrap();
+        claim_one(registry.claim("acme/app#503", "stop-1", Some(777), epoch_now()))?;
         let stop_resp = body_json(&gate_request_stop(
             &options,
             &post(
@@ -4005,15 +4016,12 @@ mod gate_api_tests {
         let wp2 = workitems_payload(&options.home);
         let row2 = wp2["items"]
             .as_array()
-            .unwrap()
+            .ok_or("expected array")?
             .iter()
             .find(|r| r["item"] == "acme/app#503")
-            .unwrap();
+            .ok_or("expected row")?;
         assert_eq!(row2["stop_pending"], true);
-        assert!(registry
-            .claim("acme/app#503", "new", None, epoch_now())
-            .unwrap()
-            .is_err());
+        assert!(claim_outer(registry.claim("acme/app#503", "new", None, epoch_now()))?.is_err());
 
         // Confirm-stop clears stale entry and unblocks work item.
         let cs = body_json(&gate_confirm_stop(
@@ -4025,11 +4033,10 @@ mod gate_api_tests {
         ));
         assert_eq!(cs["ok"], true);
         assert_eq!(cs["cleared"], true);
-        assert!(registry
-            .claim("acme/app#502", "fresh", None, epoch_now())
-            .unwrap()
-            .is_ok());
+        assert!(claim_outer(registry.claim("acme/app#502", "fresh", None, epoch_now()))?.is_ok());
 
         let _ = fs::remove_dir_all(&home);
+
+        Ok(())
     }
 }

@@ -464,8 +464,27 @@ fn match_node(node: &Ast, pos: usize, text: &[u8], cont: Cont<'_>, ctx: &mut Ctx
             min,
             max,
             greedy,
-        } => match_repeat(node, 0, *min, *max, *greedy, pos, text, cont, ctx),
+        } => match_repeat(
+            node,
+            RepeatSpec {
+                min: *min,
+                max: *max,
+                greedy: *greedy,
+            },
+            0,
+            pos,
+            text,
+            cont,
+            ctx,
+        ),
     }
+}
+
+#[derive(Clone, Copy)]
+struct RepeatSpec {
+    min: usize,
+    max: Option<usize>,
+    greedy: bool,
 }
 
 fn match_seq(nodes: &[Ast], pos: usize, text: &[u8], cont: Cont<'_>, ctx: &mut Ctx) -> bool {
@@ -482,13 +501,10 @@ fn match_seq(nodes: &[Ast], pos: usize, text: &[u8], cont: Cont<'_>, ctx: &mut C
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn match_repeat(
     node: &Ast,
+    spec: RepeatSpec,
     count: usize,
-    min: usize,
-    max: Option<usize>,
-    greedy: bool,
     pos: usize,
     text: &[u8],
     cont: Cont<'_>,
@@ -498,22 +514,22 @@ fn match_repeat(
         return false;
     }
     ctx.steps -= 1;
-    let can_more = max.is_none_or(|m| count < m);
+    let can_more = spec.max.is_none_or(|m| count < m);
     let tail = |p: usize, c: &mut Ctx| cont(p, c);
     let more = |p: usize, c: &mut Ctx| {
         if p == pos {
             // Zero-width body: never recurse on the same position.
             return false;
         }
-        match_repeat(node, count + 1, min, max, greedy, p, text, cont, c)
+        match_repeat(node, spec, count + 1, p, text, cont, c)
     };
-    if greedy {
+    if spec.greedy {
         if can_more && match_node(node, pos, text, &more, ctx) {
             return true;
         }
-        count >= min && tail(pos, ctx)
+        count >= spec.min && tail(pos, ctx)
     } else {
-        if count >= min && tail(pos, ctx) {
+        if count >= spec.min && tail(pos, ctx) {
             return true;
         }
         can_more && match_node(node, pos, text, &more, ctx)

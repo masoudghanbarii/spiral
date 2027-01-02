@@ -216,6 +216,15 @@ impl ActiveGate {
     }
 }
 
+/// Where a triggered gate writes its spans and run-slot state.
+#[derive(Debug, Clone, Copy)]
+pub struct GateTarget<'a> {
+    pub store: &'a TraceStore,
+    pub registry: &'a RunRegistry,
+    pub work_item: &'a str,
+    pub run: Option<u64>,
+}
+
 /// Retry/poll tuning for the gate wait loop.
 #[derive(Debug, Clone)]
 pub struct GateConfig {
@@ -538,14 +547,10 @@ impl GateManager {
     /// full gate lifecycle (`gate-pause` → wait → `gate-resume` /
     /// `gate-deny`). Non-triggering lines return `GateOutcome::Approved`
     /// without opening a gate or touching the store.
-    #[allow(clippy::too_many_arguments)]
     pub fn gate_output_line<N>(
         &self,
         rules: &[spiral_core::factory::ApprovalRule],
-        store: &TraceStore,
-        registry: &RunRegistry,
-        work_item: &str,
-        run: Option<u64>,
+        target: GateTarget<'_>,
         line: &str,
         notifier: N,
     ) -> GateOutcome
@@ -556,13 +561,13 @@ impl GateManager {
             None => GateOutcome::Approved,
             Some(trigger) => {
                 let prompt = GatePrompt {
-                    work_item: work_item.to_string(),
-                    run,
+                    work_item: target.work_item.to_string(),
+                    run: target.run,
                     reason: trigger.reason,
                     pattern: trigger.pattern,
                     timeout: trigger.timeout_seconds.map(Duration::from_secs),
                 };
-                self.pause_and_wait(store, registry, &prompt, notifier)
+                self.pause_and_wait(target.store, target.registry, &prompt, notifier)
             }
         }
     }

@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn gate_signal_detection() {
+    fn gate_signal_detection() -> Result<(), Box<dyn std::error::Error>> {
         assert!(is_approval_signal(
             "SPIRAL_APPROVAL_REQUIRED drop table users"
         ));
@@ -253,7 +253,8 @@ mod tests {
         assert!(!is_approval_signal("normal build output"));
         let ev =
             json!({"type": "tool_use", "tool": "bash", "input": {"command": "psql DROP TABLE"}});
-        let text = tool_use_event_text(&ev).unwrap();
+        let text = tool_use_event_text(&ev).ok_or("expected tool event")?;
         assert!(text.contains("DROP TABLE"));
+        Ok(())
     }
 }
