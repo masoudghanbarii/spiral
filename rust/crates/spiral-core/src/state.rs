@@ -45,6 +45,10 @@ pub enum ItemState {
     /// The planning phase: work is queued but the planner hasn't started yet.
     Planning,
     Building,
+    /// The run is paused at a tool-approval gate waiting for an operator
+    /// decision (issue #3370). Serialised `"awaiting_approval"`, matching
+    /// sibling state names; run-registry status is `"awaiting-approval"`.
+    AwaitingApproval,
     Verifying,
     /// The human review gate (issue #129): verification passed, the merge
     /// waits for a live human approval.
@@ -121,6 +125,7 @@ impl ItemState {
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
+            ItemState::AwaitingApproval => "awaiting_approval",
             ItemState::Merged => "merged",
             ItemState::Released => "released",
             ItemState::Live => "live",
@@ -151,6 +156,7 @@ impl ItemState {
             "building" => ItemState::Building,
             "verifying" => ItemState::Verifying,
             "review_pending" => ItemState::ReviewPending,
+            "awaiting_approval" | "awaiting-approval" => ItemState::AwaitingApproval,
             "merged" => ItemState::Merged,
             "released" => ItemState::Released,
             "live" => ItemState::Live,
@@ -184,6 +190,7 @@ impl ItemState {
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
+            ItemState::AwaitingApproval => "awaiting_approval",
             ItemState::Merged => "merged",
             ItemState::Released => "released",
             ItemState::Live => "live",
@@ -214,6 +221,7 @@ impl ItemState {
             "building" => Some(ItemState::Building),
             "verifying" => Some(ItemState::Verifying),
             "review_pending" => Some(ItemState::ReviewPending),
+            "awaiting_approval" | "awaiting-approval" => Some(ItemState::AwaitingApproval),
             "merged" => Some(ItemState::Merged),
             "released" => Some(ItemState::Released),
             "live" => Some(ItemState::Live),
@@ -1085,7 +1093,28 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
 
         let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
         let status_success = span.attrs.get("status").and_then(Value::as_str) == Some("success");
-        match span.kind.as_str() {
+        // Approval gate transitions (issue #3370): `gate-pause` parks the
+        // item in `awaiting-approval`, `gate-resume` returns it to
+        // `building`, `gate-deny` fails it with a structured reason.
+        let gate_action = crate::approval::span_gate_action(
+            &span.kind,
+            span.attrs.get("action").and_then(Value::as_str),
+        );
+        if let Some(gate) = gate_action {
+            match gate {
+                crate::approval::ACTION_GATE_PAUSE => state = Some(ItemState::AwaitingApproval),
+                crate::approval::ACTION_GATE_RESUME => state = Some(ItemState::Building),
+                crate::approval::ACTION_GATE_DENY | crate::approval::ACTION_GATE_FAILED => {
+                    state = Some(ItemState::Failed)
+                }
+                _ => {}
+            }
+        }
+        match if gate_action.is_some() {
+            ""
+        } else {
+            span.kind.as_str()
+        } {
             "event_seen" => {
                 if state.is_none() {
                     state = Some(ItemState::Seen);

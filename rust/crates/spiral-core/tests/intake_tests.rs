@@ -33,6 +33,7 @@ fn test_factory() -> Factory {
         merge_policy: Default::default(),
         pipeline: Default::default(),
         switch: Default::default(),
+        approval_policy: Vec::new(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         relay: Default::default(),

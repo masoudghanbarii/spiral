@@ -59,6 +59,7 @@ pub mod run_logs;
 /// claims a pre-execution persist records, the takeovers a forced
 /// recovery advances, and the quarantine of fenced payloads.
 pub mod run_ownership;
+pub mod run_registry;
 /// The workflow output persistence for finished runs (issue #2033): the
 /// top-level output value captured at terminal states, not a step record.
 pub mod run_results;

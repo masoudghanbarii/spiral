@@ -9,6 +9,7 @@
 //! below this crate.
 
 pub mod agent;
+pub mod approval_gate;
 pub mod artifact_guard;
 pub mod audit;
 pub mod backend;
@@ -20,6 +21,7 @@ pub mod credential_lifecycle;
 pub mod credproxy;
 pub mod deferred_install;
 pub mod deliveries;
+pub mod dispatcher;
 pub mod executor;
 pub mod filled_values;
 pub mod format_check;
@@ -65,3 +67,24 @@ pub mod tracker;
 pub mod windows_setup;
 pub mod workspace;
 pub mod worktree_guard;
+/// Scrub credential patterns out of an on-disk run transcript/log file
+/// in place (issue #3370), streaming through the shared scrubber rules.
+/// Preserves the file's inode, path and permissions.
+pub fn scrub_log(path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+    let raw = std::fs::read(path)?;
+    let mut scrubber = spiral_core::scrubber::CredentialScrubber::with_defaults();
+    let mut clean = scrubber.push(&raw);
+    clean.extend_from_slice(&scrubber.flush());
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    f.write_all(&clean)?;
+    f.flush()
+}

@@ -178,7 +178,8 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Resuming
         | ItemState::Continued
         // An operational stop (issue #5188) waits on the outside world.
-        | ItemState::Blocked => StateGroup::Waiting,
+        | ItemState::Blocked
+        | ItemState::AwaitingApproval => StateGroup::Waiting,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -2122,7 +2123,7 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
                 },
             ],
         },
-        Some(ItemState::ReviewPending) => HintSet {
+        Some(ItemState::ReviewPending) | Some(ItemState::AwaitingApproval) => HintSet {
             hints: vec![
                 KeyHint {
                     key: "Enter",
@@ -6269,7 +6270,8 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::AwaitingInput
         | ItemState::Resuming
         | ItemState::Continued
-        | ItemState::Blocked => "○",
+        | ItemState::Blocked
+        | ItemState::AwaitingApproval => "○",
         // An archived item (issue #189) is shelved, not failing: the
         // settled glyph, the same one the done states paint.
         ItemState::Archived => "✓",
@@ -6501,10 +6503,11 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 22] = [
+    const ALL_STATES: [ItemState; 23] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
+        ItemState::AwaitingApproval,
         ItemState::Verifying,
         ItemState::ReviewPending,
         ItemState::Merged,
@@ -6726,6 +6729,7 @@ mod tests {
                             | ItemState::Resuming
                             | ItemState::Continued
                             | ItemState::Blocked
+                            | ItemState::AwaitingApproval
                     ),
                     "○ is only for waiting states, saw {state:?}"
                 ),

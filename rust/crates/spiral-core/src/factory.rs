@@ -930,6 +930,85 @@ fn default_improve_guard_delta() -> f64 {
     0.10
 }
 
+/// One action of an `[[approval_policy]]` rule (issue #3370), serialised
+/// lowercase: `block` pauses the run for operator approval, `warn`
+/// records a warning and proceeds, `allow` permits the tool use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalAction {
+    Block,
+    Warn,
+    #[default]
+    Allow,
+}
+
+/// One `[[approval_policy]]` entry of `factory.toml` (issue #3370).
+/// `pattern` is matched against the structured tool-use event text
+/// (tool name + arguments); `timeout_seconds` (or `timeout` as `"30s"`,
+/// `"5m"`, `"1h"` or integer seconds) optionally bounds how long the
+/// gate waits — absent means wait indefinitely.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalRule {
+    pub pattern: String,
+    pub action: ApprovalAction,
+    #[serde(default, alias = "timeout_secs", deserialize_with = "de_opt_seconds")]
+    pub timeout_seconds: Option<u64>,
+    #[serde(default, deserialize_with = "de_opt_string_or_int")]
+    pub timeout: Option<String>,
+}
+
+impl ApprovalRule {
+    /// Effective rule timeout in seconds, when configured.
+    pub fn timeout_secs(&self) -> Option<u64> {
+        crate::approval::rule_timeout_seconds(self)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OptSeconds {
+    Int(u64),
+    Text(String),
+}
+
+fn de_opt_seconds<'de, D>(d: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<OptSeconds>::deserialize(d)?.and_then(|v| match v {
+        OptSeconds::Int(n) => Some(n),
+        OptSeconds::Text(s) => crate::approval::parse_timeout_seconds(&s),
+    }))
+}
+
+fn de_opt_string_or_int<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<OptSeconds>::deserialize(d)?.map(|v| match v {
+        OptSeconds::Int(n) => n.to_string(),
+        OptSeconds::Text(s) => s,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ApprovalPolicyRepr {
+    List(Vec<ApprovalRule>),
+    Section { rules: Vec<ApprovalRule> },
+}
+
+fn de_approval_policy<'de, D>(d: D) -> Result<Vec<ApprovalRule>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(match ApprovalPolicyRepr::deserialize(d)? {
+        ApprovalPolicyRepr::List(list) => list,
+        ApprovalPolicyRepr::Section { rules } => rules,
+    })
+}
+
 /// The frozen paths of one file (ADR-0001 D11). `factory.toml` declares
 /// which paths the factory treats as frozen; `invariants.toml` holds the
 /// frozen list itself, and every path there must also be declared in
@@ -1751,6 +1830,15 @@ pub struct Factory {
     /// enqueues per item inside the count window.
     #[serde(default)]
     pub loop_guard: LoopGuardConfig,
+    /// The `[[approval_policy]]` rules (issue #3370): tool-use patterns
+    /// that block (pause for operator approval), warn, or allow mid-run.
+    /// Absent or empty is allow-all — exactly the pre-#3370 behavior.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "de_approval_policy"
+    )]
+    pub approval_policy: Vec<ApprovalRule>,
     /// The `[contention]` table (issue #224): the rerun/reply
     /// contention guard's resolution policy. Absent is `defer` - the
     /// pre-#224 queueing behavior, its contention now spanned.

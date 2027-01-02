@@ -23,7 +23,9 @@
 //! and never both miss the same span id.
 
 use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};
+use spiral_core::scrubber::{CredentialScrubber, DEFAULT_HOLD_BACK_BYTES};
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -32,7 +34,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
-
 /// Directory names under the store home (ADR-0001 D4).
 pub(crate) const TRACES: &str = "traces";
 /// Directory name for per-source ingest positions (ADR-0001 D4).
@@ -114,12 +115,35 @@ pub struct ItemTrace {
 }
 
 /// The append-only JSONL trace store rooted at a home directory.
+/// Per-run credential scrubbers and pattern configuration shared by all
+/// clones of one `TraceStore` (issue #3370). Every span append runs its
+/// string attributes through the owning run's scrubber before JSONL
+/// serialization, so secrets never reach disk. Lives in memory only.
+#[derive(Debug)]
+struct ScrubberHub {
+    extra_patterns: Vec<String>,
+    hold_back: usize,
+    runs: HashMap<String, CredentialScrubber>,
+}
+
+impl ScrubberHub {
+    fn scrubber_for(&mut self, key: &str) -> &mut CredentialScrubber {
+        let extra = self.extra_patterns.clone();
+        let hold_back = self.hold_back;
+        self.runs.entry(key.to_string()).or_insert_with(|| {
+            CredentialScrubber::with_extra_patterns(extra, hold_back)
+                .unwrap_or_else(|_| CredentialScrubber::with_defaults())
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TraceStore {
     home: PathBuf,
     /// Serializes dedup-scan + append per store instance (issue #220).
     /// An `Arc` so clones of one store - one home - share the lock.
     append_lock: Arc<Mutex<()>>,
+    scrubbers: Arc<Mutex<ScrubberHub>>,
 }
 
 impl TraceStore {
@@ -153,8 +177,57 @@ impl TraceStore {
         }
         Ok(TraceStore {
             home,
+            scrubbers: Arc::new(Mutex::new(ScrubberHub {
+                extra_patterns: Vec::new(),
+                hold_back: DEFAULT_HOLD_BACK_BYTES,
+                runs: HashMap::new(),
+            })),
             append_lock: Arc::new(Mutex::new(())),
         })
+    }
+
+    /// Configure additional secret patterns (e.g. from factory policy)
+    /// applied on top of the built-in patterns for subsequent appends.
+    pub fn set_scrubber_patterns<I, S>(&self, patterns: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            hub.extra_patterns = patterns.into_iter().map(Into::into).collect();
+        }
+    }
+
+    /// Configure the hold-back window (bytes) for run scrubbers.
+    pub fn set_scrubber_hold_back(&self, hold_back: usize) {
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            hub.hold_back = hold_back;
+        }
+    }
+
+    /// Drop a run's in-memory scrubber instance at end of run.
+    pub fn flush_run_scrubber(&self, run: u64) {
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            hub.runs.retain(|key, _| !key.ends_with(&format!(":{run}")));
+        }
+    }
+
+    fn scrub_span(&self, span: &Span) -> Span {
+        let mut clean = span.clone();
+        let item_part = clean
+            .item
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "fleet".to_string());
+        let key = format!("{}:{}", item_part, clean.run.unwrap_or(0));
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            let scrubber = hub.scrubber_for(&key);
+            scrubber.scrub_map(&mut clean.attrs);
+            if let Some(label) = &clean.source_label {
+                clean.source_label = Some(scrubber.scrub_text(label));
+            }
+        }
+        clean
     }
 
     /// The store home, under which `traces/` and `cursors/` live.
@@ -251,7 +324,10 @@ impl TraceStore {
                 &live_scrubbed
             }
             None => span,
-        };
+        }; // Issue #3370: per-run streaming credential scrubber (with hold-back
+           // context) runs before validation and JSONL serialization as well.
+        let clean_span = self.scrub_span(span);
+        let span = &clean_span;
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
         span.validate()

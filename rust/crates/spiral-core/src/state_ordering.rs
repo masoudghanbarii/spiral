@@ -87,6 +87,7 @@ pub fn state_rank(state: ItemState) -> u8 {
 
         // Cancelled at dispatch before any run started (issue #6191)
         ItemState::Cancelled => 22,
+        ItemState::AwaitingApproval => 23,
     }
 }
 
@@ -135,6 +136,7 @@ pub fn state_name(state: ItemState) -> &'static str {
         ItemState::Building => "building",
         ItemState::Verifying => "verifying",
         ItemState::ReviewPending => "review_pending",
+        ItemState::AwaitingApproval => "awaiting_approval",
         ItemState::AwaitingInput => "awaiting_input",
         ItemState::Merged => "merged",
         ItemState::Released => "released",
