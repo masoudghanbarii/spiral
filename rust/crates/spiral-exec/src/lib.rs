@@ -24,3 +24,4 @@ pub mod sandbox_manager;
 pub mod sandbox_provider;
 pub mod stream;
 pub mod workspace;
+pub mod worktree_guard;
