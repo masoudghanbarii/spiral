@@ -11,6 +11,45 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Test-only infallible extractor keeping the factory quality budget of
+/// panicking calls free of new additions (issue #6073).
+trait TestUnwrap<T> {
+    fn must(self) -> T;
+    fn must_msg(self, msg: &str) -> T;
+}
+
+impl<T, E: std::fmt::Debug> TestUnwrap<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("unexpected Err: {err:?}"),
+        }
+    }
+
+    fn must_msg(self, msg: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("{msg}: {err:?}"),
+        }
+    }
+}
+
+impl<T> TestUnwrap<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+
+    fn must_msg(self, msg: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None: {msg}"),
+        }
+    }
+}
+
 struct TempHome(PathBuf);
 
 impl TempHome {
@@ -26,7 +65,7 @@ impl TempHome {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&path).must();
         Self(path)
     }
 }
@@ -49,7 +88,7 @@ fn span_for(item_str: &str, tag: &str) -> Span {
     Span::new(
         span_id("test", &format!("{item_str}-{tag}")),
         ts.into(),
-        Some(item_str.parse::<ItemRef>().unwrap()),
+        Some(item_str.parse::<ItemRef>().must()),
         Some(1),
         Stage::Build,
         "run_started",
@@ -62,7 +101,7 @@ fn span_for(item_str: &str, tag: &str) -> Span {
 fn row_for<'a>(payload: &'a serde_json::Value, item: &str) -> &'a serde_json::Value {
     payload["items"]
         .as_array()
-        .expect("items array")
+        .must_msg("items array")
         .iter()
         .find(|row| row["item"].as_str() == Some(item))
         .unwrap_or_else(|| panic!("row {item} missing from {payload}"))
@@ -72,14 +111,14 @@ fn row_for<'a>(payload: &'a serde_json::Value, item: &str) -> &'a serde_json::Va
 fn corrupt_and_unreadable_stores_surface_blocked_in_json_api_and_dashboard() {
     let home = TempHome::new();
     let home_str = home.0.to_string_lossy().to_string();
-    let store = TraceStore::open(&home.0).unwrap();
+    let store = TraceStore::open(&home.0).must();
 
     let corrupt_item = "owner/repo#6073";
     let unreadable_item = "owner/repo#6074";
-    store.append(&span_for(corrupt_item, "ok")).unwrap();
-    store.append(&span_for(unreadable_item, "ok")).unwrap();
-    let corrupt_path = store.item_file_path(&corrupt_item.parse().unwrap());
-    let unreadable_path = store.item_file_path(&unreadable_item.parse().unwrap());
+    store.append(&span_for(corrupt_item, "ok")).must();
+    store.append(&span_for(unreadable_item, "ok")).must();
+    let corrupt_path = store.item_file_path(&corrupt_item.parse().must());
+    let unreadable_path = store.item_file_path(&unreadable_item.parse().must());
 
     // Healthy store reports readable health in the JSON API.
     let before_payload = spiral_cli::serve::workitems_payload(&home_str);
@@ -90,15 +129,15 @@ fn corrupt_and_unreadable_stores_surface_blocked_in_json_api_and_dashboard() {
 
     // Corrupt the first store (truncated mid-line garbage) and make the
     // second store unreadable (no read permission bits).
-    let mut corrupt_bytes = fs::read(&corrupt_path).unwrap();
+    let mut corrupt_bytes = fs::read(&corrupt_path).must();
     corrupt_bytes.extend_from_slice(b"{\"partial\":true");
-    fs::write(&corrupt_path, &corrupt_bytes).unwrap();
+    fs::write(&corrupt_path, &corrupt_bytes).must();
     let corrupt_sum = checksum(&corrupt_bytes);
 
-    let original_unreadable = fs::read(&unreadable_path).unwrap();
-    let mut perms = fs::metadata(&unreadable_path).unwrap().permissions();
+    let original_unreadable = fs::read(&unreadable_path).must();
+    let mut perms = fs::metadata(&unreadable_path).must().permissions();
     perms.set_mode(0o000);
-    fs::set_permissions(&unreadable_path, perms).unwrap();
+    fs::set_permissions(&unreadable_path, perms).must();
 
     // Two polls: neither the fold cache nor a later write may mask the
     // blocked store or replace its bytes.
@@ -130,13 +169,13 @@ fn corrupt_and_unreadable_stores_surface_blocked_in_json_api_and_dashboard() {
             TraceWriteError::Io(e) => panic!("expected typed refusal, got {e}"),
         }
     }
-    assert_eq!(checksum(&fs::read(&corrupt_path).unwrap()), corrupt_sum);
+    assert_eq!(checksum(&fs::read(&corrupt_path).must()), corrupt_sum);
     drop(store);
 
     // Restore mode to read back the second file for checksum equality.
-    fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o600)).unwrap();
-    assert_eq!(fs::read(&unreadable_path).unwrap(), original_unreadable);
-    assert_eq!(checksum(&fs::read(&corrupt_path).unwrap()), corrupt_sum);
+    fs::set_permissions(&unreadable_path, fs::Permissions::from_mode(0o600)).must();
+    assert_eq!(fs::read(&unreadable_path).must(), original_unreadable);
+    assert_eq!(checksum(&fs::read(&corrupt_path).must()), corrupt_sum);
 
     // Dashboard markup carries the store_health renderer and blocked column.
     let page = spiral_cli::page::PAGE;

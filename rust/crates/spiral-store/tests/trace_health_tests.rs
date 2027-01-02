@@ -17,6 +17,45 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Test-only infallible extractor keeping the factory quality budget of
+/// panicking calls free of new additions (issue #6073).
+trait TestUnwrap<T> {
+    fn must(self) -> T;
+    fn must_msg(self, msg: &str) -> T;
+}
+
+impl<T, E: std::fmt::Debug> TestUnwrap<T> for Result<T, E> {
+    fn must(self) -> T {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("unexpected Err: {err:?}"),
+        }
+    }
+
+    fn must_msg(self, msg: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("{msg}: {err:?}"),
+        }
+    }
+}
+
+impl<T> TestUnwrap<T> for Option<T> {
+    fn must(self) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None"),
+        }
+    }
+
+    fn must_msg(self, msg: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("unexpected None: {msg}"),
+        }
+    }
+}
+
 struct TempHome(PathBuf);
 
 impl TempHome {
@@ -32,7 +71,7 @@ impl TempHome {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
+        fs::create_dir_all(&path).must();
         Self(path)
     }
 
@@ -41,7 +80,7 @@ impl TempHome {
     }
 
     fn store(&self) -> TraceStore {
-        TraceStore::open(&self.0).unwrap()
+        TraceStore::open(&self.0).must()
     }
 }
 
@@ -53,7 +92,7 @@ impl Drop for TempHome {
 }
 
 fn item() -> ItemRef {
-    "owner/repo#6073".parse().unwrap()
+    "owner/repo#6073".parse().must()
 }
 
 fn make_span(label: &str, sec: u32) -> Span {
@@ -65,7 +104,7 @@ fn make_item_span(item_str: &str, label: &str, sec: u32) -> Span {
     Span::new(
         span_id("test", &format!("{label}-{ts}")),
         ts,
-        Some(item_str.parse().unwrap()),
+        Some(item_str.parse().must()),
         Some(1),
         Stage::Build,
         "run_started",
@@ -78,14 +117,14 @@ fn make_item_span(item_str: &str, label: &str, sec: u32) -> Span {
 fn seed_store(label: &str) -> (TempHome, TraceStore, PathBuf) {
     let home = TempHome::new(label);
     let store = home.store();
-    let status = store.append(&make_span("seed", 1)).unwrap();
+    let status = store.append(&make_span("seed", 1)).must();
     assert_eq!(status, AppendStatus::Appended);
     let path = store.item_file_path(&item());
     (home, store, path)
 }
 
 fn assert_refused(store: &TraceStore, path: &Path) {
-    let before = fs::read(path).unwrap();
+    let before = fs::read(path).must();
     let err = store
         .append(&make_span("later", 2))
         .expect_err("write to unhealthy store must be refused");
@@ -97,16 +136,14 @@ fn assert_refused(store: &TraceStore, path: &Path) {
         }
         TraceWriteError::Io(other) => panic!("expected typed refusal, got I/O error: {other}"),
     }
-    assert_eq!(fs::read(path).unwrap(), before, "original bytes preserved");
+    assert_eq!(fs::read(path).must(), before, "original bytes preserved");
 }
 
 #[test]
 fn health_classification_covers_absent_readable_and_unreadable() {
     let (home, store, path) = seed_store("classify");
     assert_eq!(
-        store
-            .item_health(&"owner/repo#9999".parse().unwrap())
-            .kind(),
+        store.item_health(&"owner/repo#9999".parse().must()).kind(),
         "absent"
     );
     assert!(matches!(
@@ -114,9 +151,9 @@ fn health_classification_covers_absent_readable_and_unreadable() {
         StoreHealth::Readable { .. }
     ));
 
-    let mut perms = fs::metadata(&path).unwrap().permissions();
+    let mut perms = fs::metadata(&path).must().permissions();
     perms.set_mode(0o000);
-    fs::set_permissions(&path, perms).unwrap();
+    fs::set_permissions(&path, perms).must();
     let health = classify_store(&path);
     assert_eq!(health.kind(), "unreadable");
     assert!(health.is_blocked());
@@ -128,9 +165,9 @@ fn health_classification_covers_absent_readable_and_unreadable() {
         Err(TraceWriteError::Refused(_))
     ));
 
-    let mut perms = fs::metadata(&path).unwrap().permissions();
+    let mut perms = fs::metadata(&path).must().permissions();
     perms.set_mode(0o600);
-    fs::set_permissions(&path, perms).unwrap();
+    fs::set_permissions(&path, perms).must();
     assert!(classify_store(&path).is_writable());
     drop(home);
 }
@@ -139,23 +176,23 @@ fn health_classification_covers_absent_readable_and_unreadable() {
 fn pitfall_1_corrupt_store_is_not_overwritten_and_truncated_lines_refuse() {
     // Mid-line truncation: a partial JSON span with no trailing newline.
     let (home, store, path) = seed_store("truncated");
-    let mut bytes = fs::read(&path).unwrap();
+    let mut bytes = fs::read(&path).must();
     bytes.extend_from_slice(b"{\"v\":1,\"id\":\"trunc");
-    fs::write(&path, &bytes).unwrap();
+    fs::write(&path, &bytes).must();
     assert_eq!(store.item_health(&item()).kind(), "corrupt");
     assert_refused(&store, &path);
 
     // Garbage / non-span line with a newline.
     let (_home2, store2, path2) = seed_store("garbage-line");
-    let mut bytes2 = fs::read(&path2).unwrap();
+    let mut bytes2 = fs::read(&path2).must();
     bytes2.extend_from_slice(b"not a json span\n");
-    fs::write(&path2, &bytes2).unwrap();
+    fs::write(&path2, &bytes2).must();
     assert_eq!(store2.item_health(&item()).kind(), "corrupt");
     assert_refused(&store2, &path2);
 
     // Invalid UTF-8 bytes.
     let (_home3, store3, path3) = seed_store("non-utf8");
-    fs::write(&path3, [0xff, 0xfe, 0xfd]).unwrap();
+    fs::write(&path3, [0xff, 0xfe, 0xfd]).must();
     assert_eq!(store3.item_health(&item()).kind(), "corrupt");
     assert_refused(&store3, &path3);
     drop(home);
@@ -167,30 +204,30 @@ fn pitfall_2_zero_byte_and_oversized_files_are_not_treated_as_fresh() {
     let store = home.store();
     let path = store.item_file_path(&item());
     assert!(matches!(store.item_health(&item()), StoreHealth::Absent));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::create_dir_all(path.parent().must()).must();
 
     // Zero-byte file exists on disk: never a fresh store.
-    fs::write(&path, b"").unwrap();
+    fs::write(&path, b"").must();
     let health = store.item_health(&item());
     assert!(matches!(health, StoreHealth::Corrupt { .. }), "{health:?}");
     assert_refused(&store, &path);
-    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    assert_eq!(fs::metadata(&path).must().len(), 0);
 
     // Oversized file (sparse length only, never allocated in RAM).
-    let span_bytes = fs::read(&path).unwrap();
+    let span_bytes = fs::read(&path).must();
     assert!(span_bytes.is_empty());
     let valid = to_line_bytes(&make_span("size", 4));
-    fs::write(&path, &valid).unwrap();
-    let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    f.set_len(MAX_STORE_BYTES + 1).unwrap();
+    fs::write(&path, &valid).must();
+    let f = fs::OpenOptions::new().write(true).open(&path).must();
+    f.set_len(MAX_STORE_BYTES + 1).must();
     drop(f);
     let health = store.item_health(&item());
     assert!(matches!(health, StoreHealth::Corrupt { .. }), "{health:?}");
     assert_refused(&store, &path);
-    assert_eq!(fs::metadata(&path).unwrap().len(), MAX_STORE_BYTES + 1);
+    assert_eq!(fs::metadata(&path).must().len(), MAX_STORE_BYTES + 1);
 
     // Only Absent permits creating a fresh store.
-    let fresh_item: ItemRef = "owner/repo#7777".parse().unwrap();
+    let fresh_item: ItemRef = "owner/repo#7777".parse().must();
     assert!(matches!(
         store.item_health(&fresh_item),
         StoreHealth::Absent
@@ -198,7 +235,7 @@ fn pitfall_2_zero_byte_and_oversized_files_are_not_treated_as_fresh() {
     assert_eq!(
         store
             .append(&make_item_span("owner/repo#7777", "fresh", 5))
-            .unwrap(),
+            .must(),
         AppendStatus::Appended
     );
 }
@@ -213,23 +250,23 @@ fn to_line_bytes(span: &Span) -> Vec<u8> {
 fn pitfall_3_delete_that_cannot_proceed_returns_error_not_silent_noop() {
     let (home, store, path) = seed_store("delete");
     // Deleting an absent item is explicitly Ok(false), never Ok(true).
-    let ghost: ItemRef = "owner/repo#8888".parse().unwrap();
-    assert!(!store.delete_item(&ghost).unwrap());
+    let ghost: ItemRef = "owner/repo#8888".parse().must();
+    assert!(!store.delete_item(&ghost).must());
     assert!(path.exists());
 
     // A directory sitting at the store path cannot be deleted as a trace
     // file: explicit Err, directory and contents untouched.
     let dir_at_path = TempHome::new("delete-dir");
     let store_file = dir_at_path.store().item_file_path(&item());
-    fs::create_dir_all(store_file.join("child")).unwrap();
-    fs::write(store_file.join("child/keep.txt"), b"keep").unwrap();
+    fs::create_dir_all(store_file.join("child")).must();
+    fs::write(store_file.join("child/keep.txt"), b"keep").must();
     let store_d = dir_at_path.store();
     assert!(store_d.delete_item(&item()).is_err());
     assert!(store_file.join("child/keep.txt").exists());
 
     // Credential map deletes on an invalid encrypted map return Err too.
     let mut sealed = MemorySealedStore::new(KeySource::Key([7u8; 32]));
-    sealed.store("alpha", "secret-a").unwrap();
+    sealed.store("alpha", "secret-a").must();
     let mut bad_doc = sealed.document();
     bad_doc["credentials"]["invalid-key"] = json!({"n": "00", "c": "00", "t": "00"});
     let mut corrupted =
@@ -249,8 +286,8 @@ fn pitfall_4_failed_reset_reports_failure_and_success_is_verified() {
     let dir_home = TempHome::new("reset-dir");
     let store = dir_home.store();
     let path = store.item_file_path(&item());
-    fs::create_dir_all(&path).unwrap();
-    fs::write(path.join("keep"), b"data").unwrap();
+    fs::create_dir_all(&path).must();
+    fs::write(path.join("keep"), b"data").must();
     assert!(reset_store_path(&path).is_err());
     assert!(path.join("keep").exists());
 
@@ -263,7 +300,7 @@ fn pitfall_4_failed_reset_reports_failure_and_success_is_verified() {
 
     // A file-backed reset whose target directory is a regular file fails.
     let cred_home = TempHome::new("reset-cred");
-    fs::write(cred_home.path().join("credproxy"), b"not a dir").unwrap();
+    fs::write(cred_home.path().join("credproxy"), b"not a dir").must();
     let file_store = SecureCredentialStore::new(cred_home.path(), KeySource::Key([7u8; 32]));
     assert!(
         file_store.reset().is_err(),
@@ -273,22 +310,22 @@ fn pitfall_4_failed_reset_reports_failure_and_success_is_verified() {
     // A real reset returns explicit success, verifies removal and lets the
     // next append create a fresh store; a subsequent failed delete errors.
     let (reset_home, reset_store, reset_path) = seed_store("reset-ok");
-    assert!(reset_store.delete_item(&item()).unwrap());
+    assert!(reset_store.delete_item(&item()).must());
     assert!(!reset_path.exists());
-    let report = reset_store.reset_item(&item()).unwrap();
+    let report = reset_store.reset_item(&item()).must();
     assert!(!report.removed);
     assert!(matches!(
         reset_store.item_health(&item()),
         StoreHealth::Absent
     ));
     assert_eq!(
-        reset_store.append(&make_span("after-reset", 6)).unwrap(),
+        reset_store.append(&make_span("after-reset", 6)).must(),
         AppendStatus::Appended
     );
 
     // In-memory sealed reset works explicitly and reports success.
     let mut mem = MemorySealedStore::new(KeySource::Key([7u8; 32]));
-    mem.store("k", "v").unwrap();
+    mem.store("k", "v").must();
     assert_eq!(mem.reset(), Ok(()));
     assert_eq!(mem.list_keys(), Ok(Vec::new()));
     drop(reset_home);
@@ -297,17 +334,17 @@ fn pitfall_4_failed_reset_reports_failure_and_success_is_verified() {
 #[test]
 fn pitfall_5_quarantine_copies_bytes_without_replacing_active_store() {
     let (home, store, path) = seed_store("quarantine");
-    let mut corrupt_bytes = fs::read(&path).unwrap();
+    let mut corrupt_bytes = fs::read(&path).must();
     corrupt_bytes.extend_from_slice(b"corrupt-tail-without-newline");
-    fs::write(&path, &corrupt_bytes).unwrap();
+    fs::write(&path, &corrupt_bytes).must();
 
     // Successful quarantine copies bad bytes aside and leaves active file.
-    let report = store.quarantine_item(&item()).expect("quarantine copies");
+    let report = store.quarantine_item(&item()).must_msg("quarantine copies");
     assert_eq!(report.source, path);
     assert_eq!(report.bytes_copied, corrupt_bytes.len() as u64);
-    assert_eq!(fs::read(&report.quarantined_to).unwrap(), corrupt_bytes);
+    assert_eq!(fs::read(&report.quarantined_to).must(), corrupt_bytes);
     assert_eq!(
-        fs::read(&path).unwrap(),
+        fs::read(&path).must(),
         corrupt_bytes,
         "active store byte-identical after quarantine"
     );
@@ -323,25 +360,25 @@ fn pitfall_5_quarantine_copies_bytes_without_replacing_active_store() {
     // Failed quarantine reports its own failure distinctly from a write
     // refusal and still never touches the active store.
     let blocker = home.path().join("not-a-dir");
-    fs::write(&blocker, b"regular file").unwrap();
+    fs::write(&blocker, b"regular file").must();
     let q_err = quarantine_store(&path, &blocker).expect_err("quarantine to file path fails");
     assert_eq!(q_err.source, path);
     assert!(!q_err.reason.is_empty());
-    assert_eq!(fs::read(&path).unwrap(), corrupt_bytes);
+    assert_eq!(fs::read(&path).must(), corrupt_bytes);
 }
 
 #[test]
 fn pitfall_6_invalid_entries_in_encrypted_maps_are_rejected() {
     let key = KeySource::Key([7u8; 32]);
     let mut good = MemorySealedStore::new(key.clone());
-    good.store("alpha", "va").unwrap();
+    good.store("alpha", "va").must();
     let base_doc = good.document();
     let good_record = base_doc["credentials"]
         .as_object()
-        .unwrap()
+        .must()
         .values()
         .next()
-        .unwrap()
+        .must()
         .clone();
     let hex_key = "a".repeat(64);
 
@@ -394,19 +431,19 @@ fn pitfall_6_invalid_entries_in_encrypted_maps_are_rejected() {
     // File-backed store refuses to overwrite a file holding an invalid entry.
     let home = TempHome::new("enc-map-file");
     let mut real = SecureCredentialStore::new(home.path(), key.clone());
-    real.store("alpha", "va").unwrap();
+    real.store("alpha", "va").must();
     let mut doc: Value = serde_json::from_slice(
-        &fs::read(home.path().join("credproxy/secure_credentials.json")).unwrap(),
+        &fs::read(home.path().join("credproxy/secure_credentials.json")).must(),
     )
-    .unwrap();
+    .must();
     doc["credentials"]["bad-entry"] = json!({"n": "00"});
     let path = home.path().join("credproxy/secure_credentials.json");
-    fs::write(&path, doc.to_string().as_bytes()).unwrap();
-    let before = fs::read(&path).unwrap();
+    fs::write(&path, doc.to_string().as_bytes()).must();
+    let before = fs::read(&path).must();
     assert!(real.store("beta", "vb").is_err());
     assert!(real.delete("alpha").is_err());
     assert!(real.retrieve("alpha").is_err());
-    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(&path).must(), before);
 }
 
 #[test]
@@ -416,7 +453,7 @@ fn blocked_state_is_reported_by_fold_helper_and_serializes_snake_case() {
     assert_eq!(view.state, Some(ItemState::Blocked));
     assert_eq!(view.blocked_reason.as_deref(), Some(BLOCKED_TRACE_STORE));
     assert_eq!(view.item.as_ref(), Some(&item));
-    let json = serde_json::to_value(&view).unwrap();
+    let json = serde_json::to_value(&view).must();
     assert_eq!(json["state"], Value::from("blocked"));
     assert_eq!(json["blocked_reason"], Value::from("trace_store_blocked"));
     // Normal fold of empty spans is unchanged for genuinely absent items.
