@@ -282,6 +282,15 @@ pub struct RunnerConfig {
     /// and records one `security_finding` span per advisory on the
     /// work item's trail.
     pub scan_mode: spiral_core::factory::Mode,
+    /// The per-run attachment policy (issue #1720), the factory's
+    /// `[attachment_policy]` table. Default `off` leaves legacy inline
+    /// prompts untouched (still never recency-shared); `shadow` and `on`
+    /// materialize run-scoped attachments, span the manifest, and audit
+    /// prompt and worktree scope.
+    pub attachment_policy: spiral_core::attachment::AttachmentPolicy,
+    /// Per-target `attachment_policy` overrides (issue #1720), keyed by
+    /// `owner/repo` like [`RunnerConfig::credential_binding`].
+    pub attachment_target_policies: BTreeMap<String, spiral_core::attachment::AttachmentPolicy>,
     /// The run's git identity, the factory half (issue #291): the
     /// definition's `[identity]` table as the operator wrote it.
     /// `None` is no factory block - the settings store's entry (and
@@ -2849,6 +2858,55 @@ pub fn run_one(
     } else {
         String::new()
     };
+    // Per-run attachment isolation (issue #1720): materialize this run's
+    // attachment set into its isolated run root (and worktree when the
+    // directory exists) BEFORE the prompt is constructed, and stamp the
+    // manifest on the trace store. Off mode leaves legacy inline prompts
+    // untouched - and no recency lookup exists in any mode.
+    let attachment_policy = config
+        .attachment_target_policies
+        .get(&repo_full)
+        .copied()
+        .unwrap_or(config.attachment_policy);
+    let attachment_plan = if attachment_policy.enforces() {
+        let scope =
+            spiral_core::attachment::AttachmentScope::new(version.clone(), item.clone(), run);
+        let wt_dir = agent.worktree_path(std::path::Path::new(repo_dir), &wt);
+        let plan = crate::attachment_run::RunAttachmentPlan::prepare(
+            store.home(),
+            scope,
+            attachment_policy,
+            crate::attachment_run::AttachmentText {
+                body: &material.body,
+                comment: material.comment.as_ref(),
+            },
+            job.payload.as_ref(),
+            wt_dir,
+            &ts0,
+        );
+        let manifest_ts = iso(Some(now())).unwrap_or_default();
+        append(
+            store,
+            &spiral_core::attachment::attachment_manifest_span(
+                &plan.manifest,
+                &wt,
+                attachment_policy.mode,
+                &manifest_ts,
+            ),
+        );
+        Some(plan)
+    } else {
+        None
+    };
+    let attachment_section = attachment_plan
+        .as_ref()
+        .map(|plan| plan.section())
+        .unwrap_or_default();
+    let attachment_section_chars = if attachment_section.is_empty() {
+        0
+    } else {
+        attachment_section.chars().count() + 1
+    };
     let prompt = render_builder_prompt(
         &config.template,
         &material,
@@ -2858,7 +2916,8 @@ pub fn run_one(
             .saturating_sub(guard_chars + 1)
             .saturating_sub(held_section.chars().count())
             .saturating_sub(control_section.chars().count())
-            .saturating_sub(relay_section.chars().count()),
+            .saturating_sub(relay_section.chars().count())
+            .saturating_sub(attachment_section_chars),
     );
     let prompt = format!("{prompt}{control_section}{relay_section}\n{guard}");
     // The resume's prompt (issue #160): the pause's record rides its
@@ -2904,6 +2963,97 @@ pub fn run_one(
         ),
         None => prompt,
     };
+    let prompt = if attachment_section.is_empty() {
+        prompt
+    } else {
+        format!("{prompt}{attachment_section}")
+    };
+    // Attachment scope audit before any agent prompt is delivered: in
+    // `on` mode an out-of-scope reference fails the job here (failed
+    // `run_finished`, teardown, no agent attempt, no edit, no PR). In
+    // `shadow` mode the span and daemon log record what would have been
+    // blocked/shared without failing the run.
+    if let Some(plan) = attachment_plan.as_ref() {
+        let violations = plan.prompt_violations(&prompt);
+        if !violations.is_empty() {
+            let is_shadow = attachment_policy.mode == spiral_core::factory::Mode::Shadow;
+            let disposition = if is_shadow { "shadow" } else { "failed" };
+            let ts = iso(Some(now())).unwrap_or_default();
+            for v in violations.iter().take(16) {
+                append(
+                    store,
+                    &spiral_core::attachment::attachment_isolation_span(
+                        item,
+                        run,
+                        version,
+                        attachment_policy.mode,
+                        v,
+                        disposition,
+                        &ts,
+                    ),
+                );
+            }
+            if is_shadow {
+                for v in &violations {
+                    eprintln!(
+                        "spiral runner: run {run} attachment shadow: would block {} ({})",
+                        v.reference, v.detail
+                    );
+                }
+            } else {
+                let t_end = now();
+                let ts = iso(Some(t_end)).unwrap_or_default();
+                {
+                    let mut finished = run_finished_for(
+                        &material.labels,
+                        run,
+                        "failed",
+                        None,
+                        None,
+                        None,
+                        None,
+                        t_end - job.queued_epoch,
+                        &ts,
+                        version,
+                    );
+                    if fenced_run_finished(
+                        &ownership,
+                        store,
+                        item,
+                        run,
+                        ownership_epoch,
+                        &mut finished,
+                    ) {
+                        append(store, &finished);
+                    }
+                }
+                finish_run_teardown(
+                    store,
+                    &mut thread_lease,
+                    sandbox,
+                    &mut sandbox_lease,
+                    github,
+                    item,
+                    &repo_full,
+                    config,
+                    queue,
+                    &mut lease,
+                    rotation.as_ref(),
+                    "failed",
+                    run,
+                    t_end,
+                );
+                eprintln!(
+                    "spiral runner: run {run} failed attachment isolation before prompt: {}",
+                    violations[0].detail
+                );
+                return RunOutcome::Finished {
+                    run,
+                    status: "failed".to_string(),
+                };
+            }
+        }
+    }
     let timeout_s = slice_minutes.saturating_mul(60);
 
     // The context envelope's configuration (issue #136): the budgets,
@@ -4113,12 +4263,80 @@ pub fn run_one(
     // (issue #203), mutually exclusive by construction - the size and
     // authorship questions are asked only of work the earlier gates
     // accepted, so one rejection decides the run.
+    // Post-agent attachment containment gate (issue #1720): an agent
+    // that wrote or linked another run's attachment directory into its
+    // worktree fails here, before the verdict/publish path, and foreign
+    // entries are removed from the worktree so none land in a change.
+    let post_attachment_failures: Vec<spiral_store::attachment_store::WorktreeViolation> = match (
+        attachment_plan.as_ref(),
+        agent.worktree_path(std::path::Path::new(repo_dir), &wt),
+    ) {
+        (Some(plan), Some(wt_dir)) if started.is_some() => {
+            let found = plan.audit_worktree(&wt_dir);
+            if found.is_empty() {
+                Vec::new()
+            } else if attachment_policy.mode == spiral_core::factory::Mode::Shadow {
+                let ts = iso(Some(now())).unwrap_or_default();
+                for v in found.iter().take(16) {
+                    let pv = spiral_core::attachment::PromptViolation {
+                        reason: v.reason.clone(),
+                        reference: v.path.to_string_lossy().into_owned(),
+                        detail: v.detail.clone(),
+                    };
+                    append(
+                        store,
+                        &spiral_core::attachment::attachment_isolation_span(
+                            item,
+                            run,
+                            version,
+                            attachment_policy.mode,
+                            &pv,
+                            "shadow",
+                            &ts,
+                        ),
+                    );
+                }
+                eprintln!(
+                        "spiral runner: run {run} attachment shadow: post-run worktree would fail ({} violation(s))",
+                        found.len()
+                    );
+                Vec::new()
+            } else {
+                let ts = iso(Some(now())).unwrap_or_default();
+                for v in found.iter().take(16) {
+                    let pv = spiral_core::attachment::PromptViolation {
+                        reason: v.reason.clone(),
+                        reference: v.path.to_string_lossy().into_owned(),
+                        detail: v.detail.clone(),
+                    };
+                    append(
+                        store,
+                        &spiral_core::attachment::attachment_isolation_span(
+                            item,
+                            run,
+                            version,
+                            attachment_policy.mode,
+                            &pv,
+                            "failed",
+                            &ts,
+                        ),
+                    );
+                }
+                plan.clean_worktree(&wt_dir, &found);
+                found
+            }
+        }
+        _ => Vec::new(),
+    };
     enum Reject<'a> {
         Churn(ChurnClass, &'a str),
         Size(&'a Assessment),
         Attribution(spiral_core::commit_attribution::Verification),
+        Attachment(usize),
     }
-    let rejection = if let Some((class, reason)) = gate_reject {
+    let rejection = if !post_attachment_failures.is_empty() {
+        Some(Reject::Attachment(post_attachment_failures.len()))
+    } else if let Some((class, reason)) = gate_reject {
         Some(Reject::Churn(class, reason))
     } else if let Some(assessment) = size_reject {
         Some(Reject::Size(assessment))
@@ -4535,6 +4753,29 @@ pub fn run_one(
                          `{}` (issue #177): nothing to publish, no PR, no merge. \
                          Session `{session_text}`, transcript `{transcript}` (local).",
                         spiral_core::runner::EMPTY_RUN_REASON,
+                    ),
+                    &config.home.marker,
+                ),
+            );
+        }
+        (Some((model, session)), false, Some(Reject::Attachment(count))) => {
+            // Attachment isolation refusal: never a done note, never an
+            // issue close, and the Failed fold stops ingest from opening
+            // or merging a PR on this branch.
+            let display = display_model(model);
+            let session_text = session.as_deref().unwrap_or("unknown");
+            let _ = github.comment(
+                &repo_full,
+                item.issue,
+                &report_comment(
+                    Phase::Fail,
+                    run,
+                    display,
+                    &format!(
+                        "Run failed per-run attachment isolation ({count} cross-run attachment \
+                         violation(s)): nothing to publish, no PR, no merge. Foreign attachment \
+                         entries were removed from the worktree. Session `{session_text}`, \
+                         transcript `{transcript}` (local)."
                     ),
                     &config.home.marker,
                 ),
