@@ -2122,7 +2122,7 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
                 },
             ],
         },
-        Some(ItemState::ReviewPending) => HintSet {
+        Some(ItemState::ReviewPending) | Some(ItemState::AwaitingApproval) => HintSet {
             hints: vec![
                 KeyHint {
                     key: "Enter",
@@ -6273,7 +6273,8 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::AwaitingApproval => "○",
         // An archived item (issue #189) is shelved, not failing: the
         // settled glyph, the same one the done states paint.
-        ItemState::Archived => "✓",        ItemState::Merged
+        ItemState::Archived => "✓",
+        ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
@@ -6501,7 +6502,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 23] = [
+    const ALL_STATES: [ItemState; 24] = [
         ItemState::AwaitingApproval,
         ItemState::Seen,
         ItemState::Queued,
@@ -6727,8 +6728,9 @@ mod tests {
                             // for the runner.
                             | ItemState::Resuming
                             | ItemState::Continued
-                            | ItemState::Blocked,
-                            | ItemState::AwaitingApproval                    ),
+                            | ItemState::Blocked
+                            | ItemState::AwaitingApproval
+                    ),
                     "○ is only for waiting states, saw {state:?}"
                 ),
                 "✓" => assert!(

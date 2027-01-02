@@ -46,8 +46,8 @@ pub enum ItemState {
     Planning,
     Building,
     /// The run is paused at a tool-approval gate waiting for an operator
-    /// decision (issue #3370). Serialised `"awaiting-approval"`.
-    #[serde(rename = "awaiting-approval", alias = "awaiting_approval")]
+    /// decision (issue #3370). Serialised `"awaiting_approval"`, matching
+    /// sibling state names; run-registry status is `"awaiting-approval"`.
     AwaitingApproval,
     Verifying,
     /// The human review gate (issue #129): verification passed, the merge
@@ -125,6 +125,7 @@ impl ItemState {
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
+            ItemState::AwaitingApproval => "awaiting_approval",
             ItemState::Merged => "merged",
             ItemState::Released => "released",
             ItemState::Live => "live",
@@ -155,6 +156,7 @@ impl ItemState {
             "building" => ItemState::Building,
             "verifying" => ItemState::Verifying,
             "review_pending" => ItemState::ReviewPending,
+            "awaiting_approval" | "awaiting-approval" => ItemState::AwaitingApproval,
             "merged" => ItemState::Merged,
             "released" => ItemState::Released,
             "live" => ItemState::Live,
@@ -188,6 +190,7 @@ impl ItemState {
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
             ItemState::ReviewPending => "review_pending",
+            ItemState::AwaitingApproval => "awaiting_approval",
             ItemState::Merged => "merged",
             ItemState::Released => "released",
             ItemState::Live => "live",
@@ -218,6 +221,7 @@ impl ItemState {
             "building" => Some(ItemState::Building),
             "verifying" => Some(ItemState::Verifying),
             "review_pending" => Some(ItemState::ReviewPending),
+            "awaiting_approval" | "awaiting-approval" => Some(ItemState::AwaitingApproval),
             "merged" => Some(ItemState::Merged),
             "released" => Some(ItemState::Released),
             "live" => Some(ItemState::Live),

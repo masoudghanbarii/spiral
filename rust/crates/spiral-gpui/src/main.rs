@@ -860,24 +860,6 @@ impl Shell {
             (false, _, Some(path)) => path.iter().any(|at| at.join(word).is_file()),
             _ => true,
         };
-<<<<<<< HEAD
-        let issue = view
-            .item
-            .as_ref()
-            .map(|i| format!("{}/{}#{}", i.owner, i.repo, i.issue))
-            .unwrap_or_else(|| "—".into());
-        let (glyph, label) = match view.state {
-            Some(ItemState::Queued) => ("○", "queued"),
-            Some(ItemState::Building) => ("●", "building"),
-            Some(ItemState::Verifying) => ("●", "verifying"),
-            Some(ItemState::ReviewPending) => ("○", "review pending"),
-            Some(ItemState::AwaitingApproval) => ("○", "awaiting approval"),
-            Some(ItemState::Merged) => ("✓", "merged"),
-            Some(ItemState::Released) => ("✓", "released"),
-            Some(ItemState::Parked) => ("⚡", "parked"),
-            Some(ItemState::Failed) => ("⚡", "failed"),
-            _ => ("○", "seen"),
-=======
         let underline = prefs::on(Switch::Underline);
         let known = underline.then_some(&known as &dyn Fn(&str) -> bool);
         syntax::marks(&self.command_line, prefs::on(Switch::Highlight), known)
@@ -1035,7 +1017,6 @@ impl Shell {
     fn restore_prompt(&mut self) -> bool {
         let Some(drafts) = &mut self.drafts else {
             return false;
->>>>>>> origin/master
         };
         let place = self.state.desk.place.clone();
         if place.is_some() && drafts.get("") == Some(&self.prompt) {

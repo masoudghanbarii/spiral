@@ -1838,7 +1838,8 @@ pub struct Factory {
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "de_approval_policy"
     )]
-    pub approval_policy: Vec<ApprovalRule>,    /// The `[contention]` table (issue #224): the rerun/reply
+    pub approval_policy: Vec<ApprovalRule>,
+    /// The `[contention]` table (issue #224): the rerun/reply
     /// contention guard's resolution policy. Absent is `defer` - the
     /// pre-#224 queueing behavior, its contention now spanned.
     #[serde(default)]
@@ -1858,7 +1859,8 @@ pub struct Factory {
     pub alerting: Option<Alerting>,
     /// The `[[alert]]` rules (issue #5240). Absent is no rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub alert: Vec<AlertRule>,    /// The `[stuck]` table (issue #241): the stuck-work-item detector's
+    pub alert: Vec<AlertRule>,
+    /// The `[stuck]` table (issue #241): the stuck-work-item detector's
     /// per-state thresholds, staleness window and alert cooldown. Absent
     /// keeps the module defaults.
     #[serde(default)]

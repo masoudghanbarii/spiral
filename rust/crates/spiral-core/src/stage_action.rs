@@ -662,7 +662,7 @@ pub fn state_spelling(state: ItemState) -> String {
         ItemState::Planning => "planning".into(),
         ItemState::Building => "building".into(),
         ItemState::Verifying => "verifying".into(),
-        ItemState::ReviewPending => "review_pending".into(),
+        ItemState::ReviewPending | ItemState::AwaitingApproval => "review_pending".into(),
         ItemState::Merged => "merged".into(),
         ItemState::Released => "released".into(),
         ItemState::Live => "live".into(),

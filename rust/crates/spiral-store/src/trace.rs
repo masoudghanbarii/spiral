@@ -22,7 +22,9 @@
 //! happen under the lock, so two threads never interleave partial lines
 //! and never both miss the same span id.
 
-use spiral_core::scrubber::{CredentialScrubber, DEFAULT_HOLD_BACK_BYTES};use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};use spiral_core::span::{parse_line, to_line, ItemRef, Span};
+use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};
+use spiral_core::scrubber::{CredentialScrubber, DEFAULT_HOLD_BACK_BYTES};
+use spiral_core::span::{parse_line, to_line, ItemRef, Span};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -140,7 +142,9 @@ pub struct TraceStore {
     home: PathBuf,
     /// Serializes dedup-scan + append per store instance (issue #220).
     /// An `Arc` so clones of one store - one home - share the lock.
-    append_lock: Arc<Mutex<()>>,    scrubbers: Arc<Mutex<ScrubberHub>>,}
+    append_lock: Arc<Mutex<()>>,
+    scrubbers: Arc<Mutex<ScrubberHub>>,
+}
 
 impl TraceStore {
     /// The per-store append mutex, shared with the maintenance pass's
@@ -171,8 +175,6 @@ impl TraceStore {
             }
             enforce_dir_mode(dir, 0o700)?;
         }
-        Ok(TraceStore {
-            home,
         Ok(TraceStore {
             home,
             scrubbers: Arc::new(Mutex::new(ScrubberHub {
@@ -225,7 +227,8 @@ impl TraceStore {
                 clean.source_label = Some(scrubber.scrub_text(label));
             }
         }
-        clean    }
+        clean
+    }
 
     /// The store home, under which `traces/` and `cursors/` live.
     pub fn home(&self) -> &Path {
@@ -321,8 +324,8 @@ impl TraceStore {
                 &live_scrubbed
             }
             None => span,
-        };        // Issue #3370: per-run streaming credential scrubber (with hold-back
-        // context) runs before validation and JSONL serialization as well.
+        }; // Issue #3370: per-run streaming credential scrubber (with hold-back
+           // context) runs before validation and JSONL serialization as well.
         let clean_span = self.scrub_span(span);
         let span = &clean_span;
         // Nothing malformed may reach a file: a later read would count the

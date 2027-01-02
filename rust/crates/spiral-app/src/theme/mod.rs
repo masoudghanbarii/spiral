@@ -190,7 +190,7 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         ItemState::Verifying => t::INFO,
         // The review gate (issue #129): verification-adjacent, waiting
         // on a human — the verifying hue, read "held for review".
-        ItemState::ReviewPending | ItemState::AwaitingApproval => t::INFO,        // ✓ landed
+        ItemState::ReviewPending | ItemState::AwaitingApproval => t::INFO, // ✓ landed
         ItemState::Merged | ItemState::Released | ItemState::Live => t::SUCCESS,
         // ✓ done, no news
         ItemState::Closed | ItemState::Answered => t::TEXT_MUTED,

@@ -117,7 +117,7 @@ fn fold_transitions_awaiting_approval_resume_and_deny() -> Result<(), Box<dyn st
     assert_eq!(v_pause.state, Some(ItemState::AwaitingApproval));
     assert_eq!(
         spiral_core::serde_json::to_value(ItemState::AwaitingApproval)?,
-        Value::String("awaiting-approval".into())
+        Value::String("awaiting_approval".into())
     );
 
     let pause_attr = make_span(&item, 2, "run_progress", Some("gate-pause"));

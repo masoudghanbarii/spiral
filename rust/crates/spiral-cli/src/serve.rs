@@ -77,15 +77,17 @@ use spiral_core::task_chat::{
 use spiral_core::trigger_engine::{EventKind, TriggerAction, TriggerRule};
 use spiral_exec::approval_gate::{epoch_now, GateDecision, GateManager, GatePrompt};
 use spiral_exec::dispatcher::RunDispatcher;
-use spiral_store::run_logs;
-use spiral_store::run_registry::{RunRegistry, RunState};use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
+use spiral_store::alias_store::{AliasSetOutcome, AliasStore};
 use spiral_store::audit::{self, RemovalError};
 use spiral_store::chat_store::{AppendStatus, ChatEntry, ChatState, ChatStore, ChatStoreError};
 use spiral_store::credentials::KeySource;
 use spiral_store::credentials_secure::{migrate_legacy_api_credentials, SecureCredentialStore};
 use spiral_store::journal_fault;
 use spiral_store::pipeline_store;
-use spiral_store::session_cache::SessionCache;use spiral_store::stage_history as stage_store;
+use spiral_store::run_logs;
+use spiral_store::run_registry::{RunRegistry, RunState};
+use spiral_store::session_cache::SessionCache;
+use spiral_store::stage_history as stage_store;
 use spiral_store::sync_plan::new_sync_attempt_id;
 use spiral_store::trace::{expand_tilde, spiral_home, TraceStore, TraceStoreReader};
 use spiral_store::trigger_state;
@@ -3469,7 +3471,8 @@ pub fn workitems_payload(home: &str) -> Value {
                 _ => {
                     to_fold.insert(item.clone(), spans.clone());
                 }
-            }        }
+            }
+        }
         // Gone items leave: a poll without an item's trace does not
         // keep that item's row in the cache forever.
         let gone: Vec<ItemRef> = cache
@@ -3536,11 +3539,6 @@ pub fn workitems_payload(home: &str) -> Value {
 
         let mut row = serde_json::to_value(view).unwrap_or_default();
         if let Some(obj) = row.as_object_mut() {
-            if let Some(entry) = registry_entries.get(&label) {
-                obj.insert("stop_pending".into(), serde_json::json!(entry.stop_pending));
-                obj.insert("run_state".into(), serde_json::json!(entry.state.as_str()));
-                obj.insert("stale".into(), serde_json::json!(entry.stale));
-            }
             obj.insert("run_count".into(), serde_json::json!(view.runs.len()));
             // The fleet list's ordering tier (issue #4877).
             obj.insert(
@@ -3664,6 +3662,23 @@ pub fn workitems_payload(home: &str) -> Value {
     add_run_controls(&mut rows, &spans_by_item, &home, &reader);
     let mut items: Vec<Value> = rows.into_iter().map(|(_, _, view)| view).collect();
     mark_held_children(&mut items);
+    // Issue #3370: overlay live run-registry indicators after the cached fold
+    // rows are assembled so `stop-pending` and `stale` flags never go stale in
+    // the fold cache.
+    for row in &mut items {
+        if let Some(obj) = row.as_object_mut() {
+            let label = obj
+                .get("item")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if let Some(entry) = registry_entries.get(&label) {
+                obj.insert("stop_pending".into(), serde_json::json!(entry.stop_pending));
+                obj.insert("run_state".into(), serde_json::json!(entry.state.as_str()));
+                obj.insert("stale".into(), serde_json::json!(entry.stale));
+            }
+        }
+    }
     serde_json::json!({
         "items": items,
         "parse_errors": parse_errors,
@@ -16707,7 +16722,8 @@ fn handle_conn(
         } else if path == "/api/runs/stop" {
             gate_request_stop(options, &request, false) // issue #3370
         } else if path == "/api/runs/stop/ack" {
-            gate_request_stop(options, &request, true) // issue #3370        } else {
+            gate_request_stop(options, &request, true)
+        } else {
             send(
                 501,
                 b"{\"error\": \"unsupported method\"}",
@@ -16923,7 +16939,8 @@ fn handle_conn(
     } else if path == "/api/approvals" || path == "/api/gates" {
         api_approvals(options) // issue #3370
     } else if path == "/api/run-registry" || path == "/api/runs/registry" {
-        api_run_registry(options) // issue #3370    } else if path == "/api/triggers" {
+        api_run_registry(options)
+    } else if path == "/api/triggers" {
         api_triggers(options) // issue #131
     } else if path == "/api/automations" {
         api_automations(options) // issue #1650
@@ -17492,6 +17509,169 @@ mod filled_values_stream_tests {
             );
             serde_json::from_str::<Value>(payload)
                 .map_err(|e| format!("frame stays valid JSON: {e:?}"))?;
-        }        Ok(())
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod gate_api_tests {
+    use super::*;
+    use std::fs;
+
+    fn test_options(home: &std::path::Path) -> Options {
+        Options {
+            home: home.to_string_lossy().into_owned(),
+            ..Options::empty()
+        }
+    }
+
+    fn post(path: &str, body: &Value) -> Request {
+        Request {
+            method: "POST".into(),
+            path: path.into(),
+            body: body.to_string().into_bytes(),
+            too_large: false,
+            headers: Vec::new(),
+        }
+    }
+
+    fn body_json(resp: &[u8]) -> Value {
+        let text = String::from_utf8_lossy(resp);
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .or_else(|| text.split_once("\n\n").map(|(_, b)| b))
+            .unwrap_or(&text);
+        serde_json::from_str(body).unwrap_or_else(|e| panic!("bad JSON body {body:?}: {e}"))
+    }
+
+    fn claim_outer(
+        r: std::io::Result<
+            Result<spiral_store::run_registry::RunEntry, spiral_store::run_registry::RunEntry>,
+        >,
+    ) -> Result<
+        Result<spiral_store::run_registry::RunEntry, spiral_store::run_registry::RunEntry>,
+        Box<dyn std::error::Error>,
+    > {
+        Ok(r.map_err(|e| format!("registry io error: {e}"))?)
+    }
+
+    fn claim_one(
+        r: std::io::Result<
+            Result<spiral_store::run_registry::RunEntry, spiral_store::run_registry::RunEntry>,
+        >,
+    ) -> Result<spiral_store::run_registry::RunEntry, Box<dyn std::error::Error>> {
+        Ok(r.map_err(|e| format!("registry io error: {e}"))?
+            .map_err(|e| format!("claim blocked: {e:?}"))?)
+    }
+
+    #[test]
+    fn approval_routes_permissioned_and_handlers_work() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            route_permission("GET", "/api/approvals", "")
+                .ok_or("missing route permission")?
+                .action,
+            "read"
+        );
+        assert_eq!(
+            route_permission("POST", "/api/approvals/decision", "")
+                .ok_or("missing route permission")?
+                .action,
+            "write"
+        );
+        assert_eq!(
+            route_permission("POST", "/api/runs/confirm-stop", "")
+                .ok_or("missing route permission")?
+                .resource,
+            "runs"
+        );
+
+        let serial = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| format!("clock: {e}"))?
+            .as_nanos();
+        let home =
+            std::env::temp_dir().join(format!("spiral-gate-api-{}-{serial}", std::process::id()));
+        fs::create_dir_all(&home)?;
+        let options = test_options(&home);
+
+        let mgr = GateManager::new(&home);
+        let gate = mgr.open_gate(&GatePrompt::new("acme/app#501", "deploy to prod"))?;
+        let list = body_json(&api_approvals(&options));
+        assert_eq!(
+            list["approvals"].as_array().ok_or("expected array")?.len(),
+            1
+        );
+
+        let decision_resp = body_json(&api_approval_decision(
+            &options,
+            &post(
+                "/api/approvals/decision",
+                &serde_json::json!({"item": "acme/app#501", "decision": "approve"}),
+            ),
+        ));
+        assert_eq!(decision_resp["ok"], true, "{decision_resp}");
+        let answer_text = fs::read_to_string(&gate.answers_file)?;
+        assert!(
+            answer_text.contains("approve"),
+            "API must write operator decision to answers file: {answer_text}"
+        );
+        let store = TraceStore::open(&home)?;
+        let item_ref = ItemRef::parse("acme/app#501").map_err(|e| format!("item ref: {e:?}"))?;
+        assert_eq!(
+            state::fold(&store.read_item(&item_ref).spans).state,
+            Some(spiral_core::state::ItemState::Building)
+        );
+
+        let registry = RunRegistry::shared(&home).map_err(|e| format!("registry: {e}"))?;
+        claim_one(registry.claim("acme/app#502", "stale-1", Some(888_888), epoch_now()))?;
+        registry.recover_stale(|_| false, epoch_now());
+        assert!(claim_outer(registry.claim("acme/app#502", "dup", None, epoch_now()))?.is_err());
+
+        let wp = workitems_payload(&options.home);
+        let row = wp["items"]
+            .as_array()
+            .ok_or("expected items array")?
+            .iter()
+            .find(|r| r["item"] == "acme/app#502")
+            .ok_or("stale run item surfaced in workitems payload")?;
+        assert_eq!(row["stale"], true);
+        assert_eq!(row["state"], "stale");
+
+        claim_one(registry.claim("acme/app#503", "stop-1", Some(777), epoch_now()))?;
+        let stop_resp = body_json(&gate_request_stop(
+            &options,
+            &post(
+                "/api/runs/stop",
+                &serde_json::json!({"item": "acme/app#503"}),
+            ),
+            false,
+        ));
+        assert_eq!(stop_resp["ok"], true);
+        assert_eq!(stop_resp["run"]["stop_pending"], true);
+        let wp2 = workitems_payload(&options.home);
+        let row2 = wp2["items"]
+            .as_array()
+            .ok_or("expected items array")?
+            .iter()
+            .find(|r| r["item"] == "acme/app#503")
+            .ok_or("expected stop-pending row")?;
+        assert_eq!(row2["stop_pending"], true);
+        assert!(claim_outer(registry.claim("acme/app#503", "new", None, epoch_now()))?.is_err());
+
+        let cs = body_json(&gate_confirm_stop(
+            &options,
+            &post(
+                "/api/runs/confirm-stop",
+                &serde_json::json!({"item": "acme/app#502"}),
+            ),
+        ));
+        assert_eq!(cs["ok"], true);
+        assert_eq!(cs["cleared"], true);
+        assert!(claim_outer(registry.claim("acme/app#502", "fresh", None, epoch_now()))?.is_ok());
+
+        let _ = fs::remove_dir_all(&home);
+        Ok(())
     }
 }

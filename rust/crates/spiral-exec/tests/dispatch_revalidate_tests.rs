@@ -29,6 +29,7 @@ const NOW: f64 = 1_700_000_000.0;
 
 fn factory() -> Factory {
     let mut f = Factory {
+        approval_policy: Default::default(),
         instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),

@@ -9,7 +9,9 @@
 //! below this crate.
 
 pub mod agent;
-pub mod approval_gate;pub mod artifact_guard;pub mod audit;
+pub mod approval_gate;
+pub mod artifact_guard;
+pub mod audit;
 pub mod backend;
 pub mod branch_status;
 pub mod checkrun;
