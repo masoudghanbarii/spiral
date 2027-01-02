@@ -821,4 +821,20 @@ mod tests {
         let clean = r#"{"token_id":"sess-abc","ok":true}"#;
         assert_eq!(redact_json_assignments(clean), clean);
     }
+
+    #[test]
+    fn suggestion_guard_shares_redactor_verdict() {
+        // Both `--flag value` and `--flag=value` forms go through the one
+        // shared matcher; non-secret arguments and flags stay untouched.
+        let cmd = "retryctl run --region eu-west-2 --zz-next-auth-token Zq8w2e9r4t5 --flag=other --yy-api-key=Kp9m3n7b6v5 --dry-run";
+        let via_suggestion = redact_command(cmd);
+        let via_redactor = redact_assignments(cmd);
+        assert_eq!(via_suggestion, via_redactor);
+        assert_eq!(
+            via_suggestion,
+            "retryctl run --region eu-west-2 --zz-next-auth-token <redacted:11> --flag=other --yy-api-key=<redacted:11> --dry-run"
+        );
+        assert!(is_secret_like(cmd));
+        assert!(!is_secret_like(&via_suggestion));
+    }
 }
