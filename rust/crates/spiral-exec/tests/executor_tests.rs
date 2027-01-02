@@ -167,6 +167,7 @@ const ERROR_ANSWER: &str = "I cannot answer in JSON, sorry.";
 /// The factory for the reactor-style pass tests: verify `On`.
 fn factory() -> Factory {
     Factory {
+        approval_policy: Vec::new(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         stuck: None,

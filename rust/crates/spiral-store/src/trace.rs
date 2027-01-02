@@ -18,12 +18,15 @@
 //! again, so ingest is idempotent (ADR-0001 D4). A full scan of a file is
 //! cheap at this volume (ADR-0001 D4), which is what dedup and reads do.
 
+use spiral_core::scrubber::{CredentialScrubber, DEFAULT_HOLD_BACK_BYTES};
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// Directory names under the store home (ADR-0001 D4).
 const TRACES: &str = "traces";
@@ -77,9 +80,32 @@ pub struct ItemTrace {
 }
 
 /// The append-only JSONL trace store rooted at a home directory.
+/// Per-run credential scrubbers and pattern configuration shared by all
+/// clones of one `TraceStore` (issue #3370). Every span append runs its
+/// string attributes through the owning run's scrubber before JSONL
+/// serialization, so secrets never reach disk. Lives in memory only.
+#[derive(Debug)]
+struct ScrubberHub {
+    extra_patterns: Vec<String>,
+    hold_back: usize,
+    runs: HashMap<String, CredentialScrubber>,
+}
+
+impl ScrubberHub {
+    fn scrubber_for(&mut self, key: &str) -> &mut CredentialScrubber {
+        let extra = self.extra_patterns.clone();
+        let hold_back = self.hold_back;
+        self.runs.entry(key.to_string()).or_insert_with(|| {
+            CredentialScrubber::with_extra_patterns(extra, hold_back)
+                .unwrap_or_else(|_| CredentialScrubber::with_defaults())
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TraceStore {
     home: PathBuf,
+    scrubbers: Arc<Mutex<ScrubberHub>>,
 }
 
 impl TraceStore {
@@ -101,7 +127,58 @@ impl TraceStore {
             }
             enforce_dir_mode(dir, 0o700)?;
         }
-        Ok(TraceStore { home })
+        Ok(TraceStore {
+            home,
+            scrubbers: Arc::new(Mutex::new(ScrubberHub {
+                extra_patterns: Vec::new(),
+                hold_back: DEFAULT_HOLD_BACK_BYTES,
+                runs: HashMap::new(),
+            })),
+        })
+    }
+
+    /// Configure additional secret patterns (e.g. from factory policy)
+    /// applied on top of the built-in patterns for subsequent appends.
+    pub fn set_scrubber_patterns<I, S>(&self, patterns: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            hub.extra_patterns = patterns.into_iter().map(Into::into).collect();
+        }
+    }
+
+    /// Configure the hold-back window (bytes) for run scrubbers.
+    pub fn set_scrubber_hold_back(&self, hold_back: usize) {
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            hub.hold_back = hold_back;
+        }
+    }
+
+    /// Drop a run's in-memory scrubber instance at end of run.
+    pub fn flush_run_scrubber(&self, run: u64) {
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            hub.runs.retain(|key, _| !key.ends_with(&format!(":{run}")));
+        }
+    }
+
+    fn scrub_span(&self, span: &Span) -> Span {
+        let mut clean = span.clone();
+        let item_part = clean
+            .item
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "fleet".to_string());
+        let key = format!("{}:{}", item_part, clean.run.unwrap_or(0));
+        if let Ok(mut hub) = self.scrubbers.lock() {
+            let scrubber = hub.scrubber_for(&key);
+            scrubber.scrub_map(&mut clean.attrs);
+            if let Some(label) = &clean.source_label {
+                clean.source_label = Some(scrubber.scrub_text(label));
+            }
+        }
+        clean
     }
 
     /// The store home, under which `traces/` and `cursors/` live.
@@ -150,6 +227,11 @@ impl TraceStore {
     /// created with mode `0600` on first append, its directory with
     /// `0700` (ADR-0001 D12).
     pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+        // Credential scrubbing (issue #3370) happens before validation and
+        // serialization — once a secret lands in an append-only JSONL span
+        // it cannot be un-written. Per-run scrubber state lives in the hub.
+        let clean_span = self.scrub_span(span);
+        let span = &clean_span;
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
         span.validate()

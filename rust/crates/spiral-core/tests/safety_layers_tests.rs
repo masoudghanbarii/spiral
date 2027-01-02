@@ -82,6 +82,7 @@ fn test_factory() -> Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     Factory {
+        approval_policy: Vec::new(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         stuck: None,

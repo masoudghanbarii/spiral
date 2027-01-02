@@ -68,6 +68,7 @@ fn done_keys(keys: &[&str]) -> std::collections::HashSet<String> {
 /// in V2; the signature keeps the factory in, per ADR-0001 D5).
 fn empty_factory() -> Factory {
     Factory {
+        approval_policy: Vec::new(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         stuck: None,

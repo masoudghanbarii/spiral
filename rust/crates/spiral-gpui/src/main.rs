@@ -180,6 +180,7 @@ impl Shell {
             Some(ItemState::Building) => ("●", "building"),
             Some(ItemState::Verifying) => ("●", "verifying"),
             Some(ItemState::ReviewPending) => ("○", "review pending"),
+            Some(ItemState::AwaitingApproval) => ("○", "awaiting approval"),
             Some(ItemState::Merged) => ("✓", "merged"),
             Some(ItemState::Released) => ("✓", "released"),
             Some(ItemState::Parked) => ("⚡", "parked"),

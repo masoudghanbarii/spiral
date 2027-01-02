@@ -25,6 +25,7 @@ const SECRET: &str = "hook-secret";
 /// A factory with one watched target and the daemon's effective budgets.
 fn test_factory() -> Factory {
     Factory {
+        approval_policy: Vec::new(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
         stuck: None,

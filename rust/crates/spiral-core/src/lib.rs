@@ -4,6 +4,7 @@
 //! is passed in as a parameter. Enforced by `tests/purity.rs`.
 
 pub mod app;
+pub mod approval;
 pub mod assignment;
 pub mod attribution;
 pub mod authz;
@@ -30,6 +31,7 @@ pub mod loop_guard;
 pub mod metrics;
 pub mod migrate;
 pub mod owners;
+pub mod pattern;
 pub mod provenance;
 pub mod quality;
 pub mod release;
@@ -38,6 +40,7 @@ pub mod review;
 pub mod run_summary;
 pub mod runner;
 pub mod scorecard;
+pub mod scrubber;
 pub mod signatures;
 pub mod span;
 pub mod stage_history;

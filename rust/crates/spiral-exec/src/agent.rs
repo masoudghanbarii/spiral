@@ -433,14 +433,19 @@ impl AgentRunner for OpenCodeRunner {
             }
         };
         match outcome {
-            Ok((code, terminating_signal, terminator, duration_s, session)) => Ok(AgentExit {
-                code,
-                terminating_signal,
-                terminator,
-                session,
-                log: log_path.to_string_lossy().into_owned(),
-                duration_s,
-            }),
+            Ok((code, terminating_signal, terminator, duration_s, session)) => {
+                // Scrub secrets out of the raw child stdout/stderr transcript
+                // before callers read it back into spans or error reports.
+                let _ = crate::scrub_log(&log_path);
+                Ok(AgentExit {
+                    code,
+                    terminating_signal,
+                    terminator,
+                    session,
+                    log: log_path.to_string_lossy().into_owned(),
+                    duration_s,
+                })
+            }
             Err(e) => Err(e),
         }
     }
@@ -671,8 +676,13 @@ fn run_child(mut child: std::process::Child, timeout_s: u64) -> Result<String, A
         let _ = stderr_reader.join();
         return Err(AgentError::TimedOut { seconds: timeout_s });
     }
-    let stdout = String::from_utf8_lossy(&stdout_reader.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).into_owned();
+    let scrubber = spiral_core::scrubber::CredentialScrubber::with_defaults();
+    let stdout = scrubber.scrub(&String::from_utf8_lossy(
+        &stdout_reader.join().unwrap_or_default(),
+    ));
+    let stderr = scrubber.scrub(&String::from_utf8_lossy(
+        &stderr_reader.join().unwrap_or_default(),
+    ));
     let status = child.wait().map_err(|e| AgentError::Spawn(e.to_string()))?;
     if !status.success() {
         return Err(AgentError::Failed {

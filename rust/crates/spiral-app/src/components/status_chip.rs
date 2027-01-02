@@ -49,6 +49,7 @@ fn state_word(state: ItemState) -> &'static str {
         ItemState::Building => "Building",
         ItemState::Verifying => "Verifying",
         ItemState::ReviewPending => "ReviewPending",
+        ItemState::AwaitingApproval => "AwaitingApproval",
         ItemState::Merged => "Merged",
         ItemState::Released => "Released",
         ItemState::Live => "Live",

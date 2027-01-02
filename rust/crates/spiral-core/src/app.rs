@@ -148,7 +148,10 @@ pub fn group_of(state: ItemState) -> StateGroup {
     match state {
         ItemState::Building | ItemState::Verifying => StateGroup::Running,
         // The review gate (issue #129): waiting on a human, not moving.
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => StateGroup::Waiting,
+        ItemState::Seen
+        | ItemState::Queued
+        | ItemState::ReviewPending
+        | ItemState::AwaitingApproval => StateGroup::Waiting,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -2801,7 +2804,10 @@ fn step_selection(state: &mut AppState, direction: isize) {
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
         ItemState::Building | ItemState::Verifying => "●",
-        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending => "○",
+        ItemState::Seen
+        | ItemState::Queued
+        | ItemState::ReviewPending
+        | ItemState::AwaitingApproval => "○",
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live
@@ -2987,10 +2993,11 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 13] = [
+    const ALL_STATES: [ItemState; 14] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
+        ItemState::AwaitingApproval,
         ItemState::Verifying,
         ItemState::ReviewPending,
         ItemState::Merged,
@@ -3134,7 +3141,10 @@ mod tests {
                 "○" => assert!(
                     matches!(
                         state,
-                        ItemState::Seen | ItemState::Queued | ItemState::ReviewPending
+                        ItemState::Seen
+                            | ItemState::Queued
+                            | ItemState::ReviewPending
+                            | ItemState::AwaitingApproval
                     ),
                     "○ is only for waiting states, saw {state:?}"
                 ),

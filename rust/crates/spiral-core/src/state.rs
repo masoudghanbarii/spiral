@@ -29,6 +29,10 @@ pub enum ItemState {
     Seen,
     Queued,
     Building,
+    /// The run is paused at a tool-approval gate waiting for an operator
+    /// decision (issue #3370). Serialised `"awaiting-approval"`.
+    #[serde(rename = "awaiting-approval", alias = "awaiting_approval")]
+    AwaitingApproval,
     Verifying,
     /// The human review gate (issue #129): verification passed, the merge
     /// waits for a live human approval.
@@ -187,7 +191,28 @@ pub fn fold(spans: &[Span]) -> ItemView {
 
         let overall_fail = span.attrs.get("overall").and_then(Value::as_str) == Some("fail");
         let status_success = span.attrs.get("status").and_then(Value::as_str) == Some("success");
-        match span.kind.as_str() {
+        // Approval gate transitions (issue #3370): `gate-pause` parks the
+        // item in `awaiting-approval`, `gate-resume` returns it to
+        // `building`, `gate-deny` fails it with a structured reason.
+        let gate_action = crate::approval::span_gate_action(
+            &span.kind,
+            span.attrs.get("action").and_then(Value::as_str),
+        );
+        if let Some(gate) = gate_action {
+            match gate {
+                crate::approval::ACTION_GATE_PAUSE => state = Some(ItemState::AwaitingApproval),
+                crate::approval::ACTION_GATE_RESUME => state = Some(ItemState::Building),
+                crate::approval::ACTION_GATE_DENY | crate::approval::ACTION_GATE_FAILED => {
+                    state = Some(ItemState::Failed)
+                }
+                _ => {}
+            }
+        }
+        match if gate_action.is_some() {
+            ""
+        } else {
+            span.kind.as_str()
+        } {
             "event_seen" => {
                 if state.is_none() {
                     state = Some(ItemState::Seen);
