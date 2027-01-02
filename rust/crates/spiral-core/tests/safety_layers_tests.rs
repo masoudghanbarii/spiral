@@ -185,6 +185,7 @@ fn test_factory() -> Factory {
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: Modes {
+            prompt_delivery: spiral_core::factory::Mode::Off,
             script: Mode::Off,
             optimize: Mode::Off,
             stage: Mode::Off,

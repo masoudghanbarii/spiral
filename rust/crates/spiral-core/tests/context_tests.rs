@@ -562,6 +562,7 @@ fn the_propagation_config_defaults_to_zero_configuration() {
 #[test]
 fn the_modes_map_names_every_capability_the_factory_declares() {
     let modes = spiral_core::factory::Modes {
+        prompt_delivery: spiral_core::factory::Mode::Off,
         verify: Mode::Off,
         release: Mode::Shadow,
         rollback: Mode::Off,

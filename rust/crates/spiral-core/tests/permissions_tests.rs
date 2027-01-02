@@ -478,6 +478,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".to_string()],
         modes: Modes {
+            prompt_delivery: spiral_core::factory::Mode::Off,
             script: Mode::Off,
             optimize: Mode::Off,
             delivery: Mode::Off,
