@@ -865,21 +865,25 @@ impl WorktreeRemover {
     /// Single guarded removal entry point for one worktree (issue #7001,
     /// destructive-cleanup guard added by issue #3546).
     ///
-    /// Order of operations — never reordered:
-    /// 1. Echoed checkout identity rechecked against a fresh read.
-    /// 2. Pre-removal inspection (`inspect_worktree_with`) on git worktrees,
-    ///    then the pure guard rule (`guard_worktree_removal`):
-    ///    - verifiably clean -> approved immediately;
-    ///    - dirty -> blocked with a [`WorktreeConfirmation`] listing every
-    ///      affected path and change kind unless `confirm_token` matches a
-    ///      fresh inspection of that exact loss report;
-    ///    - unknown (failed/timed-out status or submodule read) -> blocked
-    ///      with an explicit warning unless `confirm_token` matches that
-    ///      fresh unknown report. Never silently proceeds.
-    /// 3. Only once approved, the forced directory removal runs (forced
-    ///    removal is required so clean worktrees with checked-out
-    ///    submodules still delete). Unforced removal and unforced-then-
-    ///    forced retry do not exist anywhere in this path.
+    /// Order of operations (never reordered):
+    ///
+    /// First the echoed checkout identity is rechecked against a fresh read.
+    /// Next, on git worktrees, the pre-removal inspection runs
+    /// (`inspect_worktree_with`) and the pure guard rule
+    /// (`guard_worktree_removal`) decides:
+    ///
+    /// - verifiably clean: approved immediately;
+    /// - dirty: blocked with a [`WorktreeConfirmation`] listing every
+    ///   affected path and change kind unless `confirm_token` matches a
+    ///   fresh inspection of that exact loss report;
+    /// - unknown (failed or timed-out status or submodule read): blocked
+    ///   with an explicit warning unless `confirm_token` matches that
+    ///   fresh unknown report. Never silently proceeds.
+    ///
+    /// Only once approved does the forced directory removal run (forced
+    /// removal is required so clean worktrees with checked-out submodules
+    /// still delete). Unforced removal and unforced-then-forced retry do
+    /// not exist anywhere in this path.
     ///
     /// Non-git container directories (cleanup-plan parents whose children
     /// were already removed, or checkouts whose `.git` was wiped) carry no
