@@ -530,7 +530,7 @@ impl CustodyBroker {
 
 impl Drop for CustodyBroker {
     fn drop(&mut self) {
-        let drained: BTreeMap<String, SocketWorker> = std::mem::take(&mut *lock_map(&self.sockets));
+        let drained: BTreeMap<String, SocketWorker> = std::mem::take(&mut lock_map(&self.sockets));
         let workers: Vec<SocketWorker> = drained.into_values().collect();
         for worker in workers {
             drop(worker);
@@ -742,7 +742,7 @@ pub fn scrub_command_env(cmd: &mut Command) {
         }
     }
     let mut env = agent_env(std::env::vars(), explicit);
-    env.retain(|(name, _)| !removed.iter().any(|r| r == name));
+    env.retain(|(name, _)| !removed.contains(name));
     cmd.env_clear().envs(env);
 }
 

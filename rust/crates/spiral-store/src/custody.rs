@@ -106,6 +106,20 @@ fn ensure_dir_0700(dir: &Path) -> Result<(), CustodyError> {
         .map_err(|e| lock_error("set directory permissions", e))
 }
 
+fn write_tmp_and_rename(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(tmp, path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
 fn write_json_atomic(path: &Path, value: &Value) -> Result<(), CustodyError> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| CustodyError::Io(format!("serialize json: {e}")))?;
@@ -118,20 +132,7 @@ fn write_json_atomic(path: &Path, value: &Value) -> Result<(), CustodyError> {
         std::process::id(),
         seq
     ));
-    let write_result = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, path)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        Ok(())
-    })();
-    if let Err(e) = write_result {
+    if let Err(e) = write_tmp_and_rename(&tmp, path, &bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(lock_error("atomic write", e));
     }

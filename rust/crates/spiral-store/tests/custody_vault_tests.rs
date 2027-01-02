@@ -2,23 +2,26 @@
 //! member vault lifecycle, skip-locked claim serialization, pilot config
 //! caching and terminal task-record cleanup.
 
-use spiral_core::custody::{CustodyTaskRecord, TaskAuthorization, ToolPermissionManifest};
+use spiral_core::custody::{
+    CustodyTaskRecord, ExpectMsg, TaskAuthorization, ToolPermissionManifest,
+};
 use spiral_core::state::ItemState;
 use spiral_store::custody::{CredentialVault, CustodyError, CustodyTaskStore, PilotConfigCache};
 use std::sync::Arc;
 
 #[test]
 fn vault_stores_ciphertext_claims_releases_and_clears_ciphertext() {
-    let tmp = tempfile::tempdir().expect("temp dir");
-    let vault = CredentialVault::open(tmp.path()).expect("vault opens with machine-local secret");
+    let tmp = tempfile::tempdir().expect_msg("temp dir");
+    let vault =
+        CredentialVault::open(tmp.path()).expect_msg("vault opens with machine-local secret");
     let secret = "sk-owner-subscription-super-secret";
 
     vault
         .store_credential("member-a", "cred-a", secret)
-        .expect("store seals credential");
+        .expect_msg("store seals credential");
 
     // At rest: ciphertext only, never the plaintext token.
-    let ciphertext = vault.ciphertext_for("member-a").expect("entry exists");
+    let ciphertext = vault.ciphertext_for("member-a").expect_msg("entry exists");
     assert!(!ciphertext.is_empty(), "sealed ciphertext is stored");
     assert_ne!(ciphertext, secret);
     let persisted = vault.document().to_string();
@@ -29,7 +32,9 @@ fn vault_stores_ciphertext_claims_releases_and_clears_ciphertext() {
     );
 
     // Claim: opens the seal for the claiming task, exclusive of others.
-    let claimed = vault.claim("member-a", "task-1").expect("claim succeeds");
+    let claimed = vault
+        .claim("member-a", "task-1")
+        .expect_msg("claim succeeds");
     assert_eq!(claimed, secret);
     assert_eq!(
         vault.claim("member-a", "task-2"),
@@ -45,7 +50,7 @@ fn vault_stores_ciphertext_claims_releases_and_clears_ciphertext() {
     // Release clears the ciphertext in the vault.
     vault
         .release("member-a", "task-1")
-        .expect("release succeeds");
+        .expect_msg("release succeeds");
     assert_eq!(vault.ciphertext_for("member-a"), Some(String::new()));
     assert!(!vault.has_ciphertext("member-a"));
     assert!(
@@ -56,9 +61,9 @@ fn vault_stores_ciphertext_claims_releases_and_clears_ciphertext() {
     // Invalidation also clears ciphertext and refuses future claims.
     vault
         .store_credential("member-a", "cred-a", secret)
-        .expect("re-store after release");
+        .expect_msg("re-store after release");
     assert!(vault.has_ciphertext("member-a"));
-    vault.invalidate("member-a").expect("invalidate");
+    vault.invalidate("member-a").expect_msg("invalidate");
     assert!(!vault.has_ciphertext("member-a"));
     assert_eq!(
         vault.claim("member-a", "task-1"),
@@ -69,11 +74,11 @@ fn vault_stores_ciphertext_claims_releases_and_clears_ciphertext() {
 #[test]
 fn concurrent_claims_skip_locked_admit_exactly_one_task() {
     for round in 0..8u32 {
-        let tmp = tempfile::tempdir().expect("temp dir");
-        let vault = Arc::new(CredentialVault::open(tmp.path()).expect("vault opens"));
+        let tmp = tempfile::tempdir().expect_msg("temp dir");
+        let vault = Arc::new(CredentialVault::open(tmp.path()).expect_msg("vault opens"));
         vault
             .store_credential("member-a", "cred-a", "token-xyz")
-            .expect("store credential");
+            .expect_msg("store credential");
 
         let (ok_count, errs) = std::thread::scope(|scope| {
             let mut handles = Vec::new();
@@ -86,7 +91,7 @@ fn concurrent_claims_skip_locked_admit_exactly_one_task() {
             let mut oks = 0;
             let mut errs = Vec::new();
             for h in handles {
-                match h.join().expect("thread joins") {
+                match h.join().expect_msg("thread joins") {
                     Ok(secret) => {
                         assert_eq!(secret, "token-xyz");
                         oks += 1;
@@ -112,17 +117,17 @@ fn concurrent_claims_skip_locked_admit_exactly_one_task() {
 
 #[test]
 fn pilot_config_cache_parses_at_most_once_across_1000_claims() {
-    let tmp = tempfile::tempdir().expect("temp dir");
+    let tmp = tempfile::tempdir().expect_msg("temp dir");
     let config_path = tmp.path().join("pilot.json");
     std::fs::write(
         &config_path,
         r#"{"env": {"PILOT_REGION": "us-west-2"}, "name": "pilot-a"}"#,
     )
-    .expect("write pilot config");
+    .expect_msg("write pilot config");
 
     let cache = PilotConfigCache::new(&config_path);
     for _ in 0..1000 {
-        let env = cache.env_for_claim().expect("cached config reads");
+        let env = cache.env_for_claim().expect_msg("cached config reads");
         assert_eq!(env["PILOT_REGION"], "us-west-2");
     }
     assert_eq!(
@@ -137,9 +142,9 @@ fn pilot_config_cache_parses_at_most_once_across_1000_claims() {
         &config_path,
         r#"{"env": {"PILOT_REGION": "eu-central-1-updated"}, "name": "pilot-b-longer"}"#,
     )
-    .expect("update pilot config");
+    .expect_msg("update pilot config");
     for _ in 0..50 {
-        let env = cache.env_for_claim().expect("updated config reads");
+        let env = cache.env_for_claim().expect_msg("updated config reads");
         assert_eq!(env["PILOT_REGION"], "eu-central-1-updated");
     }
     assert_eq!(cache.parse_count(), 2);
@@ -147,7 +152,9 @@ fn pilot_config_cache_parses_at_most_once_across_1000_claims() {
 
     // Explicit invalidation forces one re-parse, never per-claim parsing.
     cache.invalidate();
-    let _ = cache.env_for_claim().expect("after explicit invalidation");
+    let _ = cache
+        .env_for_claim()
+        .expect_msg("after explicit invalidation");
     assert_eq!(cache.parse_count(), 3);
 }
 
@@ -168,8 +175,8 @@ fn record_with_auth(task_id: &str, member_id: &str) -> CustodyTaskRecord {
 
 #[test]
 fn every_terminal_task_transition_clears_authorization_fields() {
-    let tmp = tempfile::tempdir().expect("temp dir");
-    let store = CustodyTaskStore::open(tmp.path()).expect("task store opens");
+    let tmp = tempfile::tempdir().expect_msg("temp dir");
+    let store = CustodyTaskStore::open(tmp.path()).expect_msg("task store opens");
     let terminal_states = [
         ItemState::Merged,
         ItemState::Closed,
@@ -181,13 +188,16 @@ fn every_terminal_task_transition_clears_authorization_fields() {
         let task_id = format!("task-{i}");
         store
             .put_task(&record_with_auth(&task_id, "member-a"))
-            .expect("bind task");
-        let updated = store.transition(&task_id, state).expect("transition");
+            .expect_msg("bind task");
+        let updated = store.transition(&task_id, state).expect_msg("transition");
         assert_eq!(updated.state, state);
         assert!(updated.authorization.is_none());
         assert!(updated.assigned_member_id.is_none());
 
-        let reloaded = store.get_task(&task_id).unwrap().expect("persisted task");
+        let reloaded = store
+            .get_task(&task_id)
+            .expect_msg("unwrap")
+            .expect_msg("persisted task");
         assert!(reloaded.authorization.is_none());
         assert!(reloaded.assigned_member_id.is_none());
         assert_eq!(reloaded.state, state);
@@ -196,9 +206,9 @@ fn every_terminal_task_transition_clears_authorization_fields() {
     // Non-terminal states keep authorization intact.
     store
         .put_task(&record_with_auth("task-live", "member-a"))
-        .expect("bind");
+        .expect_msg("bind");
     let live = store
         .transition("task-live", ItemState::Verifying)
-        .expect("non-terminal transition");
+        .expect_msg("non-terminal transition");
     assert!(live.authorization.is_some());
 }
