@@ -38,6 +38,7 @@ pub mod memory_store;
 pub mod migrate;
 pub mod notifications;
 pub mod observability_store;
+pub mod operator_hold_store;
 pub mod outbox;
 pub mod owner_directory;
 pub mod owner_lock;

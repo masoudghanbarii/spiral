@@ -78,9 +78,31 @@ pub struct IngestReport {
 /// #179): one store query, never one per item.
 pub fn views_from_store(store: &TraceStore) -> std::io::Result<Vec<(ItemRef, ItemView)>> {
     let batch = store.read_all_items()?;
-    let (spans_by_item, _) = batch.into_spans();
+    let (mut spans_by_item, _) = batch.into_spans();
+    // Operator holds (issue #5965): the daemon/runner fold reads merge the
+    // durable operator-hold store over the span fold on every pass, so
+    // held items survive restarts, stay listed and stay out of scheduling
+    // until the hold is cleared or its snooze expires. Lock-free read that
+    // never creates directories; homes without holds are byte-identical
+    // to the plain fold.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    let holds = spiral_store::operator_hold_store::load_active_lossy(store.home(), now_ms);
+    if !holds.is_empty() {
+        for key in holds.keys() {
+            if let Ok(item) = ItemRef::parse(key) {
+                spans_by_item.entry(item).or_default();
+            }
+        }
+    }
     let folded = fold_batch(&spans_by_item);
-    Ok(folded.into_iter().collect())
+    let mut views: Vec<(ItemRef, ItemView)> = folded.into_iter().collect();
+    if !holds.is_empty() {
+        spiral_core::operator_hold::merge_holds_over_pairs(&mut views, &holds, now_ms);
+        views.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    Ok(views)
 }
 
 /// Run one GitHub ingest pass over `views` (ADR-0001 F6). The `now` stamp
