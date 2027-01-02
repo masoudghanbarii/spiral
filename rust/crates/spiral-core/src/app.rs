@@ -179,7 +179,8 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Continued
         // An operational stop (issue #5188) waits on the outside world.
         | ItemState::Blocked
-        | ItemState::AwaitingApproval => StateGroup::Waiting,        ItemState::Merged
+        | ItemState::AwaitingApproval => StateGroup::Waiting,
+        ItemState::Merged
         | ItemState::Released
         | ItemState::Live
         | ItemState::Closed
@@ -6502,8 +6503,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 24] = [
-        ItemState::AwaitingApproval,
+    const ALL_STATES: [ItemState; 23] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,

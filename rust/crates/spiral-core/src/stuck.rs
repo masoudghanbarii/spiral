@@ -311,7 +311,7 @@ fn state_name(state: ItemState) -> &'static str {
         ItemState::Building => "building",
         ItemState::Verifying => "verifying",
         ItemState::ReviewPending => "review_pending",
-        ItemState::AwaitingApproval => "awaiting-approval",
+        ItemState::AwaitingApproval => "awaiting_approval",
         ItemState::Merged => "merged",
         ItemState::Released => "released",
         ItemState::Live => "live",
