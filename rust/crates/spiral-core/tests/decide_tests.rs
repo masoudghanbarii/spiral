@@ -116,6 +116,8 @@ fn empty_factory() -> Factory {
         },
         target: Vec::new(),
         quality_budget: None,
+        paused_senders: Vec::new(),
+        dispatch_revalidate: true,
     }
 }
 

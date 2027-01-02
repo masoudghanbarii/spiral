@@ -287,6 +287,7 @@ fn state_name(state: ItemState) -> &'static str {
         ItemState::Failed => "failed",
         ItemState::Parked => "parked",
         ItemState::RolledBack => "rolled_back",
+        ItemState::Cancelled => "cancelled",
     }
 }
 

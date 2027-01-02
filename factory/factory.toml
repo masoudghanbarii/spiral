@@ -2,6 +2,12 @@
 # Machine-specific values (health URLs, checkout paths) go in $SPIRAL_HOME/local.toml, never here.
 schema = 1
 trusted_authors = ["masoudghanbarii"]
+# issue #6191: senders held from causing work to start (skipped at enqueue,
+# cancelled at the dispatch boundary if their job is already queued).
+paused_senders = []
+# issue #6191: re-check sender_admission right before a queued job starts
+# work (read-only wrt budgets). Set false to gate the second look off.
+dispatch_revalidate = true
 
 [modes]            # off | shadow | on  (ADR-0001, D10)
 verify = "on"

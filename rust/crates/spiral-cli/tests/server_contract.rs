@@ -409,6 +409,61 @@ fn test_workitems_serves_the_provenance_fields() {
     assert!(plain.get("created_by_automation").is_none());
 }
 
+/// A job cancelled at the dispatch boundary (issue #6191) surfaces in
+/// `/api/workitems` as `cancelled` with `cancel_reason` — never stuck at
+/// `queued` — and the dashboard page carries the reason rendering.
+#[test]
+fn test_workitems_shows_dispatch_cancelled_with_reason() {
+    let home = tmp_path("workitems-dispatch-cancelled");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).unwrap();
+    let port = httpd.listener.local_addr().unwrap().port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home).unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#6191",
+                None,
+                "2027-01-02T10:00:00Z",
+                "queued",
+                serde_json::json!({}),
+            ))
+            .unwrap();
+        store
+            .append(&work_span(
+                "masoudghanbarii/spiral#6191",
+                None,
+                "2027-01-02T10:05:00Z",
+                "job_cancelled",
+                serde_json::json!({"reason": "sender_paused", "run_id": 77, "boundary": "dispatch"}),
+            ))
+            .unwrap();
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body).unwrap();
+    let items = payload["items"].as_array().unwrap();
+    let row = items
+        .iter()
+        .find(|it| it["item"] == "masoudghanbarii/spiral#6191")
+        .expect("cancelled item is still listed");
+    assert_eq!(row["state"], "cancelled");
+    assert_eq!(row["cancel_reason"], "sender_paused");
+    assert_eq!(row["run_count"], 0, "no agent run was recorded");
+
+    let (status, html, _) = get(port, "/");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html).unwrap();
+    assert!(
+        html.contains("it.cancel_reason"),
+        "dashboard page renders the cancellation reason"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// An empty store answers `{"items": [], "parse_errors": 0}` with 200.
 #[test]
 fn test_workitems_empty_store_is_empty_list_with_200() {

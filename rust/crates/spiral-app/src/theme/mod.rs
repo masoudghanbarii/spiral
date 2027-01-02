@@ -197,6 +197,7 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // ⚡ needs the operator
         ItemState::Parked => t::WARNING,
         ItemState::Failed | ItemState::RolledBack => t::ERROR,
+        ItemState::Cancelled => t::WARNING,
     }
 }
 
@@ -265,8 +266,9 @@ mod tests {
             ItemState::Failed,
             ItemState::Parked,
             ItemState::RolledBack,
+            ItemState::Cancelled,
         ];
-        let expected: [(&str, Color32); 13] = [
+        let expected: [(&str, Color32); 14] = [
             ("Seen", t::TEXT_SOFT),
             ("Queued", t::TEXT_SOFT),
             ("Building", t::GOLD_400),
@@ -280,6 +282,7 @@ mod tests {
             ("Failed", t::ERROR),
             ("Parked", t::WARNING),
             ("RolledBack", t::ERROR),
+            ("Cancelled", t::WARNING),
         ];
         assert_eq!(
             all_variants.len(),
@@ -301,6 +304,7 @@ mod tests {
                 "Failed" => ItemState::Failed,
                 "Parked" => ItemState::Parked,
                 "RolledBack" => ItemState::RolledBack,
+                "Cancelled" => ItemState::Cancelled,
                 other => unreachable!("{other} is not an ItemState"),
             };
             assert_eq!(

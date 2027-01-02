@@ -41,6 +41,11 @@ pub enum ItemState {
     Failed,
     Parked,
     RolledBack,
+    /// Admitted and queued, then withdrawn at the dispatch boundary
+    /// before any run started (issue #6191): the sender's permission was
+    /// revoked, paused or removed while the job waited. `cancel_reason`
+    /// names why. No agent ran and no `run_started` span exists.
+    Cancelled,
 }
 
 /// The computed view of one work item (ADR-0001 D5): everything a decision
@@ -136,6 +141,11 @@ pub struct ItemView {
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
+    /// Why an admitted job was cancelled before starting work (issue
+    /// #6191): `attrs.reason` of the `job_cancelled` span that folded
+    /// the item to [`ItemState::Cancelled`]. Unset for every other state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
 }
 
 /// Chronological sort key of a span timestamp (the tuple [`Span::ts_key`]
@@ -293,6 +303,25 @@ pub fn fold(spans: &[Span]) -> ItemView {
             "deploy_healthy" => state = Some(ItemState::Live),
             "rolled_back" => state = Some(ItemState::RolledBack),
             "parked" => state = Some(ItemState::Parked),
+            // Cancelled at dispatch (issue #6191): an admitted, waiting
+            // item (`Queued` / `Seen` / pre-state) that never entered
+            // `Building` moves to `Cancelled` with its reason. A later
+            // re-queue (`queued` / `retry_initiated`) moves it on again;
+            // a cancellation arriving after a run started never rewrites
+            // the in-flight or finished run's state.
+            "job_cancelled" => {
+                if matches!(
+                    state,
+                    None | Some(ItemState::Seen) | Some(ItemState::Queued)
+                ) {
+                    state = Some(ItemState::Cancelled);
+                    view.cancel_reason = span
+                        .attrs
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+            }
             "issue_closed" => state = Some(ItemState::Closed),
             "issue_reopened" => {
                 view.reopened = true;
@@ -319,7 +348,10 @@ pub fn fold(spans: &[Span]) -> ItemView {
                 view.force_started = true;
                 if matches!(
                     state,
-                    Some(ItemState::Seen) | Some(ItemState::Queued) | Some(ItemState::Parked)
+                    Some(ItemState::Seen)
+                        | Some(ItemState::Queued)
+                        | Some(ItemState::Parked)
+                        | Some(ItemState::Cancelled)
                 ) {
                     state = Some(ItemState::Queued);
                 }
@@ -353,6 +385,11 @@ pub fn fold(spans: &[Span]) -> ItemView {
         }
     }
 
+    // `cancel_reason` belongs to `Cancelled` alone (issue #6191): a later
+    // re-queue (`queued` / `force_started`) or run start clears it.
+    if state != Some(ItemState::Cancelled) {
+        view.cancel_reason = None;
+    }
     view.unreleased = state == Some(ItemState::Merged) && !released_after_merge;
     // Intake source attribution (issue #106): the item's first-carried
     // spellings, each field independently (the fold's state work never

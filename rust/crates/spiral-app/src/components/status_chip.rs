@@ -57,5 +57,6 @@ fn state_word(state: ItemState) -> &'static str {
         ItemState::Failed => "Failed",
         ItemState::Parked => "Parked",
         ItemState::RolledBack => "RolledBack",
+        ItemState::Cancelled => "Cancelled",
     }
 }

@@ -154,7 +154,9 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => StateGroup::Done,
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => StateGroup::Attention,
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Cancelled => {
+            StateGroup::Attention
+        }
     }
 }
 
@@ -2807,7 +2809,9 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::Live
         | ItemState::Closed
         | ItemState::Answered => "✓",
-        ItemState::Failed | ItemState::Parked | ItemState::RolledBack => "⚡",
+        ItemState::Failed | ItemState::Parked | ItemState::RolledBack | ItemState::Cancelled => {
+            "⚡"
+        }
     }
 }
 
@@ -2987,7 +2991,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 13] = [
+    const ALL_STATES: [ItemState; 14] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
@@ -3001,6 +3005,7 @@ mod tests {
         ItemState::Failed,
         ItemState::Parked,
         ItemState::RolledBack,
+        ItemState::Cancelled,
     ];
 
     /// The timestamp the tests that do not care about order carry.
@@ -3152,7 +3157,10 @@ mod tests {
                 "⚡" => assert!(
                     matches!(
                         state,
-                        ItemState::Failed | ItemState::Parked | ItemState::RolledBack
+                        ItemState::Failed
+                            | ItemState::Parked
+                            | ItemState::RolledBack
+                            | ItemState::Cancelled
                     ),
                     "⚡ is only for attention states, saw {state:?}"
                 ),

@@ -82,6 +82,8 @@ fn test_factory() -> Factory {
             reviewers: vec![],
         }],
         quality_budget: None,
+        paused_senders: Vec::new(),
+        dispatch_revalidate: true,
     }
 }
 
