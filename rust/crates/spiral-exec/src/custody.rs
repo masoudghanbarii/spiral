@@ -226,8 +226,8 @@ impl CustodyBroker {
     /// 104-byte `sun_path` limit is respected under typical temp dirs).
     pub fn socket_path_for(&self, task_id: &str) -> PathBuf {
         let digest = sha256(task_id.as_bytes());
-        self.socket_root
-            .join(format!("t-{}.sock", &to_hex(&digest[..8])))
+        let hex = to_hex(&digest[..8]);
+        self.socket_root.join(format!("t-{hex}.sock"))
     }
 
     /// Seal and store a fleet member's subscription secret in the vault.
