@@ -136,7 +136,8 @@ pub fn is_secret_value(key: &str, value: &str) -> bool {
     if value.chars().any(char::is_whitespace) {
         return false;
     }
-    if !value.bytes().any(|b| b.is_ascii_alphabetic()) || !value.bytes().any(|b| b.is_ascii_digit()) {
+    if !value.bytes().any(|b| b.is_ascii_alphabetic()) || !value.bytes().any(|b| b.is_ascii_digit())
+    {
         return false;
     }
     is_credential_key(key) && !is_placeholder(value)
@@ -434,12 +435,7 @@ impl RetrySource {
         outcome: OutcomeClass,
         effects_applied: EffectsApplied,
     ) -> DiagnosticPayload {
-        DiagnosticPayload::from_source(
-            message,
-            Some(&self.command),
-            outcome,
-            effects_applied,
-        )
+        DiagnosticPayload::from_source(message, Some(&self.command), outcome, effects_applied)
     }
 }
 
@@ -524,27 +520,16 @@ mod tests {
         let cases = [
             ("token=Abcd1234Efgh", "token=", "Abcd1234Efgh"),
             ("API_KEY: \"9f8e7d6c5b4a\"", "API_KEY: \"", "9f8e7d6c5b4a"),
+            ("--vault-token Zz9y8x7w6v", "--vault-token ", "Zz9y8x7w6v"),
+            ("password=Sup3rSecret99, done", "password=", "Sup3rSecret99"),
             (
-                "--vault-token Zz9y8x7w6v",
-                "--vault-token ",
-                "Zz9y8x7w6v",
-            ),
-            (
-                "password=Sup3rSecret99, done",
-                "password=",
-                "Sup3rSecret99",
-            ),
-            (
-                r#""password":"Passw0rd1234""#,
-                r#""password":""#,
+                r#"password":"Passw0rd1234""#,
+                r#"password":""#,
                 "Passw0rd1234",
             ),
         ];
         for (text, prefix, value) in cases {
-            assert!(
-                is_secret_assignment(text),
-                "predicate should accept {text}"
-            );
+            assert!(is_secret_assignment(text), "predicate should accept {text}");
             assert!(is_secret_like(text), "predicate should find {text}");
             let redacted = redact_assignments(text);
             assert!(
@@ -739,7 +724,10 @@ mod tests {
         assert_eq!(uncertain.outcome, OutcomeClass::UncertainOutcome);
         assert_ne!(refusal.retry_guidance(), uncertain.retry_guidance());
         assert_eq!(refusal.retry_guidance(), RetryGuidance::RetryOriginal);
-        assert_eq!(uncertain.retry_guidance(), RetryGuidance::InspectBeforeRetry);
+        assert_eq!(
+            uncertain.retry_guidance(),
+            RetryGuidance::InspectBeforeRetry
+        );
         assert_eq!(refusal.input_redacted, true);
         assert_eq!(uncertain.input_redacted, false);
 
