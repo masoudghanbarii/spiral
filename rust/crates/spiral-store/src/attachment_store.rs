@@ -53,6 +53,16 @@ pub struct WorktreeViolation {
     pub detail: String,
 }
 
+/// Shared context of one bounded worktree attachment walk.
+struct WalkCtx<'a> {
+    lexical_wt: &'a Path,
+    wt_canon: &'a Path,
+    manifest: &'a AttachmentManifest,
+    own_wi: String,
+    own_run: String,
+    store_run_canon: Option<PathBuf>,
+}
+
 /// The run-scoped attachment registry rooted at `<home>/attachments`.
 #[derive(Debug, Clone)]
 pub struct AttachmentStore {
@@ -427,22 +437,16 @@ impl AttachmentStore {
             Err(_) => return out,
         };
         let store_run_canon = self.run_dir(&scope.item, scope.run).canonicalize().ok();
-        let own_rel_wi = work_item_dir(&scope.item);
-        let own_run = scope.run.to_string();
-
-        let mut budget = 4096;
-        self.walk_attachments(
-            &attachments_dir,
-            worktree_root,
-            &wt_canon,
-            0,
-            &mut budget,
+        let ctx = WalkCtx {
+            lexical_wt: worktree_root,
+            wt_canon: &wt_canon,
             manifest,
-            &own_rel_wi,
-            &own_run,
-            &store_run_canon,
-            &mut out,
-        );
+            own_wi: work_item_dir(&scope.item),
+            own_run: scope.run.to_string(),
+            store_run_canon,
+        };
+        let mut budget = 4096;
+        self.walk_attachments(&attachments_dir, &ctx, 0, &mut budget, &mut out);
         out
     }
 
@@ -500,18 +504,12 @@ impl AttachmentStore {
         removed
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn walk_attachments(
         &self,
         dir: &Path,
-        lexical_wt: &Path,
-        wt_canon: &Path,
+        ctx: &WalkCtx<'_>,
         depth: usize,
         budget: &mut usize,
-        manifest: &AttachmentManifest,
-        own_wi: &str,
-        own_run: &str,
-        store_run_canon: &Option<PathBuf>,
         out: &mut Vec<WorktreeViolation>,
     ) {
         if *budget == 0 || depth > 6 {
@@ -523,7 +521,7 @@ impl AttachmentStore {
             let path = entry.path();
             let Ok(ft) = entry.file_type() else { continue };
             let rel: Vec<String> = path
-                .strip_prefix(lexical_wt)
+                .strip_prefix(ctx.lexical_wt)
                 .unwrap_or(&path)
                 .components()
                 .filter_map(|c| match c {
@@ -532,7 +530,7 @@ impl AttachmentStore {
                 })
                 .collect();
             // rel: attachments [wi] [run] [message] [file...]
-            if rel.len() >= 2 && rel[1] != own_wi {
+            if rel.len() >= 2 && rel[1] != ctx.own_wi {
                 if !out.iter().any(|v| v.path == path) {
                     out.push(WorktreeViolation {
                         reason: "cross_run_worktree_write".to_string(),
@@ -545,7 +543,7 @@ impl AttachmentStore {
                 }
                 continue;
             }
-            if rel.len() >= 3 && rel[2] != own_run {
+            if rel.len() >= 3 && rel[2] != ctx.own_run {
                 if !out.iter().any(|v| v.path == path) {
                     out.push(WorktreeViolation {
                         reason: "cross_run_worktree_write".to_string(),
@@ -560,15 +558,19 @@ impl AttachmentStore {
             }
             if ft.is_symlink() {
                 let target = fs::canonicalize(&path).ok();
-                let wt_run = wt_canon
+                let wt_run = ctx
+                    .wt_canon
                     .join("attachments")
-                    .join(own_wi)
-                    .join(own_run)
+                    .join(&ctx.own_wi)
+                    .join(&ctx.own_run)
                     .canonicalize()
                     .ok();
                 let inside = target.as_ref().is_some_and(|t| {
                     wt_run.as_ref().is_some_and(|w| t.starts_with(w))
-                        || store_run_canon.as_ref().is_some_and(|s| t.starts_with(s))
+                        || ctx
+                            .store_run_canon
+                            .as_ref()
+                            .is_some_and(|s| t.starts_with(s))
                 });
                 if !inside {
                     out.push(WorktreeViolation {
@@ -583,21 +585,10 @@ impl AttachmentStore {
                 continue;
             }
             if ft.is_dir() {
-                self.walk_attachments(
-                    &path,
-                    lexical_wt,
-                    wt_canon,
-                    depth + 1,
-                    budget,
-                    manifest,
-                    own_wi,
-                    own_run,
-                    store_run_canon,
-                    out,
-                );
+                self.walk_attachments(&path, ctx, depth + 1, budget, out);
             } else if ft.is_file() && entry.file_name() == "content" && rel.len() >= 4 {
                 let message_id = &rel[3];
-                if let Some(expected) = manifest.entry(message_id) {
+                if let Some(expected) = ctx.manifest.entry(message_id) {
                     let bad = fs::read(&path)
                         .map(|b| {
                             sha256_hex(&b) != expected.sha256 || b.len() as u64 != expected.bytes

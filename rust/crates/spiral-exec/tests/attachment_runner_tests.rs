@@ -25,7 +25,11 @@ const REPO: &str = "octo/attach-repo";
 const FACTORY_V: &str = "fedcba987654";
 
 fn item() -> ItemRef {
-    format!("{REPO}#55").parse().unwrap()
+    ItemRef {
+        owner: "octo".into(),
+        repo: "attach-repo".into(),
+        issue: 55,
+    }
 }
 
 enum AgentAction {
@@ -42,14 +46,14 @@ struct ScriptedAgent {
 }
 
 impl ScriptedAgent {
-    fn new(wt_dir: &Path, action: AgentAction) -> Self {
-        std::fs::create_dir_all(wt_dir).unwrap();
-        Self {
+    fn new(wt_dir: &Path, action: AgentAction) -> Result<Self, std::io::Error> {
+        std::fs::create_dir_all(wt_dir)?;
+        Ok(Self {
             wt_dir: wt_dir.to_path_buf(),
             action,
             build_calls: Cell::new(0),
             prompts: RefCell::new(Vec::new()),
-        }
+        })
     }
 }
 
@@ -85,8 +89,10 @@ impl AgentRunner for ScriptedAgent {
                 }
                 if let Some(wi_dir) = wi_dir {
                     let foreign = wi_dir.join(other_run.to_string()).join("issue-body");
-                    std::fs::create_dir_all(&foreign).unwrap();
-                    std::fs::write(foreign.join("content"), b"stolen other run body").unwrap();
+                    std::fs::create_dir_all(&foreign)
+                        .map_err(|e| AgentError::Spawn(e.to_string()))?;
+                    std::fs::write(foreign.join("content"), b"stolen other run body")
+                        .map_err(|e| AgentError::Spawn(e.to_string()))?;
                 }
             }
             AgentAction::SymlinkToForeign { link_msg, target } => {
@@ -104,9 +110,12 @@ impl AgentRunner for ScriptedAgent {
                         }
                     }
                 }
-                let msg_dir = msg_dir.expect("own materialized message dir exists");
+                let msg_dir = msg_dir.ok_or_else(|| {
+                    AgentError::Spawn("own materialized message dir exists".into())
+                })?;
                 #[cfg(unix)]
-                std::os::unix::fs::symlink(target, msg_dir.join("stolen-link")).unwrap();
+                std::os::unix::fs::symlink(target, msg_dir.join("stolen-link"))
+                    .map_err(|e| AgentError::Spawn(e.to_string()))?;
             }
         }
         Ok(AgentExit {
@@ -228,18 +237,19 @@ fn issue_payload(body: &str) -> serde_json::Value {
 }
 
 #[test]
-fn on_mode_materializes_worktree_manifest_spans_and_explicit_prompt_refs() {
-    let home_dir = tempfile::tempdir().unwrap();
-    let wt_dir = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let store = TraceStore::open(home_dir.path()).unwrap();
+fn on_mode_materializes_worktree_manifest_spans_and_explicit_prompt_refs(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home_dir = tempfile::tempdir()?;
+    let wt_dir = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = TraceStore::open(home_dir.path())?;
     let policy = AttachmentPolicy {
         mode: Mode::On,
         allow_shared: false,
     };
     let cfg = runner_config(repo_dir.path(), policy);
     let gh = FakeGitHub::new();
-    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean);
+    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean)?;
     let mut payload = issue_payload("Build the widget.");
     payload["attachments"] = json!([
         { "message_id": "spec-doc", "source": "test://spec", "content": "SPEC-ONLY-BYTES" }
@@ -290,22 +300,17 @@ fn on_mode_materializes_worktree_manifest_spans_and_explicit_prompt_refs() {
         prompt.contains(&rel),
         "worktree-relative path for materialized file"
     );
-    assert_eq!(
-        std::fs::read(wt_dir.path().join(&rel)).unwrap(),
-        b"SPEC-ONLY-BYTES"
-    );
+    assert_eq!(std::fs::read(wt_dir.path().join(&rel))?, b"SPEC-ONLY-BYTES");
 
     // Store-side canonical root also holds the same bytes.
     let astore = AttachmentStore::new(store.home());
-    let resolved = astore
-        .resolve(
-            &AttachmentScope::new(FACTORY_V, item(), 301),
-            "attachment://spec-doc",
-            &policy,
-            &[],
-        )
-        .expect("resolves in own run");
-    assert_eq!(astore.read_content(&resolved).unwrap(), b"SPEC-ONLY-BYTES");
+    let resolved = astore.resolve(
+        &AttachmentScope::new(FACTORY_V, item(), 301),
+        "attachment://spec-doc",
+        &policy,
+        &[],
+    )?;
+    assert_eq!(astore.read_content(&resolved)?, b"SPEC-ONLY-BYTES");
 
     let spans = store.read_item(&item()).spans;
     let manifest_spans: Vec<_> = spans
@@ -335,26 +340,27 @@ fn on_mode_materializes_worktree_manifest_spans_and_explicit_prompt_refs() {
     assert!(top_signatures(&spans, 5)
         .iter()
         .all(|s| !s.signature.contains("attachment_isolation")));
+
+    Ok(())
 }
 
 #[test]
-fn prompt_audit_fails_before_agent_runs_on_foreign_reference() {
-    let home_dir = tempfile::tempdir().unwrap();
-    let wt_dir = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let store = TraceStore::open(home_dir.path()).unwrap();
+fn prompt_audit_fails_before_agent_runs_on_foreign_reference(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home_dir = tempfile::tempdir()?;
+    let wt_dir = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = TraceStore::open(home_dir.path())?;
 
     // Another run's attachment exists in the same home, newer and tempting.
     let astore = AttachmentStore::new(store.home());
-    astore
-        .ingest(
-            &AttachmentScope::new(FACTORY_V, item(), 999),
-            "ffffffffffffffff",
-            "secret-msg",
-            "s",
-            b"FOREIGN_SECRET",
-        )
-        .unwrap();
+    astore.ingest(
+        &AttachmentScope::new(FACTORY_V, item(), 999),
+        "ffffffffffffffff",
+        "secret-msg",
+        "s",
+        b"FOREIGN_SECRET",
+    )?;
 
     let policy = AttachmentPolicy {
         mode: Mode::On,
@@ -362,7 +368,7 @@ fn prompt_audit_fails_before_agent_runs_on_foreign_reference() {
     };
     let cfg = runner_config(repo_dir.path(), policy);
     let gh = FakeGitHub::new();
-    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean);
+    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean)?;
     // Prompt references a message id not attached to this run.
     let payload = issue_payload("Fetch attachment://secret-msg for context");
 
@@ -408,6 +414,8 @@ fn prompt_audit_fails_before_agent_runs_on_foreign_reference() {
     assert_eq!(cards[0].outcome, Outcome::Failed);
     assert!(cards[0].cross_run_attachment_attempts >= 1);
     assert!(!top_signatures(&spans, 5).is_empty());
+
+    Ok(())
 }
 
 fn astarte_foreign_intact(home: &Path) -> bool {
@@ -427,22 +435,21 @@ fn astarte_foreign_intact(home: &Path) -> bool {
 }
 
 #[test]
-fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
-    let home_dir = tempfile::tempdir().unwrap();
-    let wt_dir = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let store = TraceStore::open(home_dir.path()).unwrap();
+fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let home_dir = tempfile::tempdir()?;
+    let wt_dir = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = TraceStore::open(home_dir.path())?;
 
     let astore = AttachmentStore::new(store.home());
-    let foreign_manifest = astore
-        .ingest(
-            &AttachmentScope::new(FACTORY_V, item(), 888),
-            "eeeeeeeeeeeeeeee",
-            "issue-body",
-            "s",
-            b"FOREIGN_BODY_888",
-        )
-        .unwrap();
+    let foreign_manifest = astore.ingest(
+        &AttachmentScope::new(FACTORY_V, item(), 888),
+        "eeeeeeeeeeeeeeee",
+        "issue-body",
+        "s",
+        b"FOREIGN_BODY_888",
+    )?;
 
     // Part A: agent writes a foreign run directory into its worktree.
     let policy = AttachmentPolicy {
@@ -451,7 +458,7 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
     };
     let cfg = runner_config(repo_dir.path(), policy);
     let gh = FakeGitHub::new();
-    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::WriteForeignRunDir(888));
+    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::WriteForeignRunDir(888))?;
     let payload = issue_payload("Implement feature cleanly.");
 
     let outcome = run_one(
@@ -497,8 +504,11 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
         .join(spiral_core::attachment::work_item_dir(&item()))
         .join("303/issue-body/content");
     assert_eq!(
-        std::fs::read(own_content).unwrap(),
-        payload["issue"]["body"].as_str().unwrap().as_bytes()
+        std::fs::read(own_content)?,
+        payload["issue"]["body"]
+            .as_str()
+            .ok_or("issue body str")?
+            .as_bytes()
     );
 
     let cards = scorecards(&spans);
@@ -512,19 +522,17 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
     );
 
     // Part B: agent creates a symlink inside its run dir pointing to run 888's content.
-    let home_dir_b = tempfile::tempdir().unwrap();
-    let wt_dir_b = tempfile::tempdir().unwrap();
-    let store_b = TraceStore::open(home_dir_b.path()).unwrap();
+    let home_dir_b = tempfile::tempdir()?;
+    let wt_dir_b = tempfile::tempdir()?;
+    let store_b = TraceStore::open(home_dir_b.path())?;
     let astore_b = AttachmentStore::new(store_b.home());
-    let fm_b = astore_b
-        .ingest(
-            &AttachmentScope::new(FACTORY_V, item(), 888),
-            "eeeeeeeeeeeeeeee",
-            "issue-body",
-            "s",
-            b"FOREIGN_BODY_888",
-        )
-        .unwrap();
+    let fm_b = astore_b.ingest(
+        &AttachmentScope::new(FACTORY_V, item(), 888),
+        "eeeeeeeeeeeeeeee",
+        "issue-body",
+        "s",
+        b"FOREIGN_BODY_888",
+    )?;
     let _ = (foreign_manifest, fm_b);
     let target = astore_b.run_dir(&item(), 888).join("issue-body/content");
     let agent_b = ScriptedAgent::new(
@@ -533,7 +541,7 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
             link_msg: "issue-body".into(),
             target,
         },
-    );
+    )?;
     let outcome_b = run_one(
         &gh,
         &agent_b,
@@ -562,21 +570,23 @@ fn pitfall_6c_agent_cross_run_write_fails_run_cleans_worktree_no_pr() {
         .spans
         .iter()
         .any(|s| s.kind == "pr_opened"));
+
+    Ok(())
 }
 
 #[test]
-fn traversal_manifest_ingest_fails_run_in_on_mode() {
-    let home_dir = tempfile::tempdir().unwrap();
-    let wt_dir = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let store = TraceStore::open(home_dir.path()).unwrap();
+fn traversal_manifest_ingest_fails_run_in_on_mode() -> Result<(), Box<dyn std::error::Error>> {
+    let home_dir = tempfile::tempdir()?;
+    let wt_dir = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = TraceStore::open(home_dir.path())?;
     let policy = AttachmentPolicy {
         mode: Mode::On,
         allow_shared: false,
     };
     let cfg = runner_config(repo_dir.path(), policy);
     let gh = FakeGitHub::new();
-    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean);
+    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean)?;
     let mut payload = issue_payload("hi");
     payload["attachments"] = json!([
         { "message_id": "../999/escape", "source": "evil", "content": "bad" }
@@ -608,15 +618,17 @@ fn traversal_manifest_ingest_fails_run_in_on_mode() {
     );
     // Nothing escaped outside the run's directory.
     assert!(!home_dir.path().join("attachments").join("999").exists());
+
+    Ok(())
 }
 
 #[test]
-fn shadow_and_off_modes_honor_policy_modes() {
+fn shadow_and_off_modes_honor_policy_modes() -> Result<(), Box<dyn std::error::Error>> {
     // Shadow: logs what would have failed, never fails the run, stamps factory version.
-    let home_dir = tempfile::tempdir().unwrap();
-    let wt_dir = tempfile::tempdir().unwrap();
-    let repo_dir = tempfile::tempdir().unwrap();
-    let store = TraceStore::open(home_dir.path()).unwrap();
+    let home_dir = tempfile::tempdir()?;
+    let wt_dir = tempfile::tempdir()?;
+    let repo_dir = tempfile::tempdir()?;
+    let store = TraceStore::open(home_dir.path())?;
     let shadow_cfg = runner_config(
         repo_dir.path(),
         AttachmentPolicy {
@@ -625,7 +637,7 @@ fn shadow_and_off_modes_honor_policy_modes() {
         },
     );
     let gh = FakeGitHub::new();
-    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean);
+    let agent = ScriptedAgent::new(wt_dir.path(), AgentAction::Clean)?;
     let outcome = run_one(
         &gh,
         &agent,
@@ -665,9 +677,9 @@ fn shadow_and_off_modes_honor_policy_modes() {
     assert_ne!(cards[0].outcome, Outcome::Failed);
 
     // Off: legacy prompt, no attachment spans, still no recency lookup anywhere.
-    let home_dir_off = tempfile::tempdir().unwrap();
-    let wt_dir_off = tempfile::tempdir().unwrap();
-    let store_off = TraceStore::open(home_dir_off.path()).unwrap();
+    let home_dir_off = tempfile::tempdir()?;
+    let wt_dir_off = tempfile::tempdir()?;
+    let store_off = TraceStore::open(home_dir_off.path())?;
     let off_cfg = runner_config(
         repo_dir.path(),
         AttachmentPolicy {
@@ -675,7 +687,7 @@ fn shadow_and_off_modes_honor_policy_modes() {
             allow_shared: false,
         },
     );
-    let agent_off = ScriptedAgent::new(wt_dir_off.path(), AgentAction::Clean);
+    let agent_off = ScriptedAgent::new(wt_dir_off.path(), AgentAction::Clean)?;
     let outcome_off = run_one(
         &gh,
         &agent_off,
@@ -700,13 +712,16 @@ fn shadow_and_off_modes_honor_policy_modes() {
         .iter()
         .any(|s| s.kind == "attachment_manifest" || s.kind == "attachment_isolation"));
     assert!(!agent_off.prompts.borrow()[0].contains("Run attachments"));
+
+    Ok(())
 }
 
 #[test]
-fn retry_and_target_policy_overrides_and_stale_root_wipe() {
-    let home_dir = tempfile::tempdir().unwrap();
-    let wt_dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(wt_dir.path()).unwrap();
+fn retry_and_target_policy_overrides_and_stale_root_wipe() -> Result<(), Box<dyn std::error::Error>>
+{
+    let home_dir = tempfile::tempdir()?;
+    let wt_dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(wt_dir.path())?;
 
     let s1 = AttachmentScope::new(FACTORY_V, item(), 410);
     let p1 = RunAttachmentPlan::prepare(
@@ -716,8 +731,10 @@ fn retry_and_target_policy_overrides_and_stale_root_wipe() {
             mode: Mode::On,
             allow_shared: false,
         },
-        "body one",
-        None,
+        spiral_exec::attachment_run::AttachmentText {
+            body: "body one",
+            comment: None,
+        },
         Some(
             &json!({ "attachments": [ { "message_id": "attempt-one-doc", "source": "t", "content": "first attempt" } ] }),
         ),
@@ -740,8 +757,10 @@ fn retry_and_target_policy_overrides_and_stale_root_wipe() {
             mode: Mode::On,
             allow_shared: false,
         },
-        "body two",
-        None,
+        spiral_exec::attachment_run::AttachmentText {
+            body: "body two",
+            comment: None,
+        },
         None,
         None,
         "nonce-second-run",
@@ -760,8 +779,10 @@ fn retry_and_target_policy_overrides_and_stale_root_wipe() {
             mode: Mode::On,
             allow_shared: false,
         },
-        "body retry",
-        None,
+        spiral_exec::attachment_run::AttachmentText {
+            body: "body retry",
+            comment: None,
+        },
         None,
         None,
         "nonce-reused-run-id",
@@ -771,10 +792,10 @@ fn retry_and_target_policy_overrides_and_stale_root_wipe() {
     assert!(p3.manifest.entry("attempt-one-doc").is_none());
 
     // Per-target policy override honored by run_one: global Off, target On.
-    let home_t = tempfile::tempdir().unwrap();
-    let wt_t = tempfile::tempdir().unwrap();
-    let repo_t = tempfile::tempdir().unwrap();
-    let store_t = TraceStore::open(home_t.path()).unwrap();
+    let home_t = tempfile::tempdir()?;
+    let wt_t = tempfile::tempdir()?;
+    let repo_t = tempfile::tempdir()?;
+    let store_t = TraceStore::open(home_t.path())?;
     let mut cfg = runner_config(
         repo_t.path(),
         AttachmentPolicy {
@@ -790,7 +811,7 @@ fn retry_and_target_policy_overrides_and_stale_root_wipe() {
         },
     );
     let gh_t = FakeGitHub::new();
-    let agent_t = ScriptedAgent::new(wt_t.path(), AgentAction::Clean);
+    let agent_t = ScriptedAgent::new(wt_t.path(), AgentAction::Clean)?;
     let outcome_t = run_one(
         &gh_t,
         &agent_t,
@@ -815,4 +836,6 @@ fn retry_and_target_policy_overrides_and_stale_root_wipe() {
         .spans
         .iter()
         .any(|s| s.kind == "attachment_manifest" && s.run == Some(412)));
+
+    Ok(())
 }

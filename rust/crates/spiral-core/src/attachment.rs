@@ -743,18 +743,14 @@ pub fn attachment_manifest_span(
 /// Span recording a cross-run / out-of-scope attachment access attempt.
 /// `disposition` is `"failed"`, `"parked"` or `"shadow"` (shadow logs what
 /// would have been shared or blocked without failing the run).
-#[allow(clippy::too_many_arguments)]
 pub fn attachment_isolation_span(
     item: &ItemRef,
     run: u64,
     factory_version: &str,
     policy_mode: Mode,
-    reason: &str,
-    reference: &str,
-    detail: &str,
+    violation: &PromptViolation,
     disposition: &str,
     ts: &str,
-    nonce: &str,
 ) -> Span {
     let mut attrs = serde_json::Map::new();
     attrs.insert("factory_version".into(), serde_json::json!(factory_version));
@@ -762,9 +758,15 @@ pub fn attachment_isolation_span(
         "policy_mode".into(),
         serde_json::json!(policy_mode.to_string()),
     );
-    attrs.insert("reason".into(), serde_json::json!(reason));
-    attrs.insert("reference".into(), serde_json::json!(reference));
-    attrs.insert("detail".into(), serde_json::json!(detail));
+    attrs.insert(
+        "reason".into(),
+        serde_json::json!(CROSS_RUN_ATTACHMENT_REASON),
+    );
+    attrs.insert("reference".into(), serde_json::json!(violation.reference));
+    attrs.insert(
+        "detail".into(),
+        serde_json::json!(format!("{}: {}", violation.reason, violation.detail)),
+    );
     attrs.insert("disposition".into(), serde_json::json!(disposition));
     attrs.insert(
         "signal".into(),
@@ -772,7 +774,10 @@ pub fn attachment_isolation_span(
     );
     let id = span_id(
         "runtime",
-        &format!("attachment_isolation:{item}:{run}:{reason}:{reference}:{ts}:{nonce}"),
+        &format!(
+            "attachment_isolation:{item}:{run}:{ts}:{}:{}",
+            violation.reference, violation.detail
+        ),
     );
     Span::new(
         id,

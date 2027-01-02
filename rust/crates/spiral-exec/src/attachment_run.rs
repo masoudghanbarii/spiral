@@ -32,6 +32,12 @@ fn record_ingest(
     }
 }
 
+/// This run's message text sources (issue body and triggering comment).
+pub struct AttachmentText<'a> {
+    pub body: &'a str,
+    pub comment: Option<&'a (String, String)>,
+}
+
 /// One run's prepared attachment plan: manifest, scope, grants and where
 /// files were materialized.
 pub struct RunAttachmentPlan {
@@ -51,13 +57,11 @@ impl RunAttachmentPlan {
     /// ingest error - traversal message ids, symlink sources, cross-run
     /// source paths - is captured as an isolation violation, never
     /// skipped silently.
-    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         home: &Path,
         scope: AttachmentScope,
         policy: AttachmentPolicy,
-        body: &str,
-        comment: Option<&(String, String)>,
+        text: AttachmentText<'_>,
         payload: Option<&Value>,
         worktree_dir: Option<PathBuf>,
         nonce: &str,
@@ -80,11 +84,11 @@ impl RunAttachmentPlan {
                 &attempt,
                 "issue-body",
                 &format!("issue-body:{}", scope.item),
-                body.as_bytes(),
+                text.body.as_bytes(),
             ),
             "issue-body",
         );
-        if let Some((login, text)) = comment {
+        if let Some((login, comment_text)) = text.comment {
             record_ingest(
                 &mut latest,
                 &mut ingest_issues,
@@ -93,7 +97,7 @@ impl RunAttachmentPlan {
                     &attempt,
                     "triggering-comment",
                     &format!("comment:{login}:{}", scope.item),
-                    text.as_bytes(),
+                    comment_text.as_bytes(),
                 ),
                 "triggering-comment",
             );

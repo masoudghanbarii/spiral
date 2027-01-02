@@ -3,6 +3,7 @@
 //! manifest hash chain, span schema, state fold, scorecards and signatures.
 
 use serde_json::json;
+use spiral_core::attachment::PromptViolation;
 use spiral_core::attachment::{
     attachment_isolation_span, attachment_manifest_span, audit_prompt, check_entry_rel_path,
     parse_reference, prompt_section, resolve_in_manifests, AttachmentError, AttachmentManifest,
@@ -16,7 +17,11 @@ use spiral_core::state::{fold, ItemState};
 const FACTORY_V: &str = "0123456789ab";
 
 fn item(n: u64) -> ItemRef {
-    format!("octo/spiral#{n}").parse().unwrap()
+    ItemRef {
+        owner: "octo".into(),
+        repo: "spiral".into(),
+        issue: n,
+    }
 }
 
 fn policy_on() -> AttachmentPolicy {
@@ -26,24 +31,28 @@ fn policy_on() -> AttachmentPolicy {
     }
 }
 
-fn manifest_for(run: u64, msg: &str, sha: &str, bytes: u64) -> AttachmentManifest {
+fn manifest_for(
+    run: u64,
+    msg: &str,
+    sha: &str,
+    bytes: u64,
+) -> Result<AttachmentManifest, AttachmentError> {
     let mut m = AttachmentManifest::new(FACTORY_V, item(7), run, "abcdef0123456789");
     m.upsert(AttachmentManifestEntry {
         message_id: msg.to_string(),
         source: format!("test:{msg}"),
         sha256: sha.to_string(),
         bytes,
-        rel_path: spiral_core::attachment::content_rel_path(&item(7), run, msg)
-            .unwrap()
+        rel_path: spiral_core::attachment::content_rel_path(&item(7), run, msg)?
             .to_string_lossy()
             .into_owned(),
-    })
-    .unwrap();
-    m
+    })?;
+    Ok(m)
 }
 
 #[test]
-fn factory_attachment_policy_parses_modes_and_target_overrides() {
+fn factory_attachment_policy_parses_modes_and_target_overrides(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Inline table syntax at root (`attachment_policy = { ... }`), and
     // appended `[[target]]` override on a unique repo name.
     let base = include_str!("../../../../factory/factory.toml");
@@ -52,7 +61,7 @@ fn factory_attachment_policy_parses_modes_and_target_overrides() {
          [[target]]\nrepo = \"octo/unique-1720-repo\"\ndefault_branch = \"master\"\nrelease = \"tag\"\ncd = false\n\
          attachment_policy = {{ mode = \"on\", allow_shared = true }}\n"
     );
-    let parsed = Factory::parse(&with_policy).expect("factory parses attachment_policy");
+    let parsed = Factory::parse(&with_policy)?;
     assert_eq!(parsed.attachment_policy.mode, Mode::Shadow);
     assert!(!parsed.attachment_policy.allow_shared);
     assert_eq!(
@@ -70,19 +79,19 @@ fn factory_attachment_policy_parses_modes_and_target_overrides() {
     );
 
     // Top-level `attachment_policy` is omitted from TOML when default (off).
-    let default_factory = Factory::parse(base).expect("repo factory parses");
+    let default_factory = Factory::parse(base)?;
     assert_eq!(default_factory.attachment_policy.mode, Mode::Off);
-    let exported = default_factory.to_toml().expect("to_toml");
+    let exported = default_factory.to_toml()?;
     assert!(!exported.contains("attachment_policy"));
     assert_eq!(
-        Factory::parse(&exported).unwrap().attachment_policy,
+        Factory::parse(&exported)?.attachment_policy,
         default_factory.attachment_policy
     );
 
     // `[attachment_policy]` table header syntax also parses.
     let table_form = format!("{base}\n[attachment_policy]\nmode = \"on\"\nallow_shared = false\n");
     assert_eq!(
-        Factory::parse(&table_form).unwrap().attachment_policy.mode,
+        Factory::parse(&table_form)?.attachment_policy.mode,
         Mode::On
     );
 
@@ -93,10 +102,12 @@ fn factory_attachment_policy_parses_modes_and_target_overrides() {
         "attachment_policy = {{ mode = \"on\", allow_shared = false, newest_first = true }}\n{base}"
     );
     assert!(Factory::parse(&bad_key).is_err());
+
+    Ok(())
 }
 
 #[test]
-fn recency_and_free_form_references_never_resolve() {
+fn recency_and_free_form_references_never_resolve() -> Result<(), Box<dyn std::error::Error>> {
     for bad in [
         "the latest attachment",
         "latest",
@@ -113,8 +124,8 @@ fn recency_and_free_form_references_never_resolve() {
         assert!(parse_reference(bad).is_err(), "{bad:?} must not parse");
     }
 
-    let current = manifest_for(1, "msg-1", &"a".repeat(64), 3);
-    let other = manifest_for(2, "msg-foreign", &"b".repeat(64), 3);
+    let current = manifest_for(1, "msg-1", &"a".repeat(64), 3)?;
+    let other = manifest_for(2, "msg-foreign", &"b".repeat(64), 3)?;
     let scope = AttachmentScope::new(FACTORY_V, item(7), 1);
     let pol = policy_on();
     assert!(
@@ -155,8 +166,7 @@ fn recency_and_free_form_references_never_resolve() {
         &current,
         Some(&other),
         Some(&grant),
-    )
-    .expect("explicit grant resolves exact entry");
+    )?;
     assert_eq!(resolved.scope.run, 2);
     assert_eq!(resolved.entry.message_id, "msg-foreign");
 
@@ -174,10 +184,12 @@ fn recency_and_free_form_references_never_resolve() {
         Some(&bad_grant)
     )
     .is_err());
+
+    Ok(())
 }
 
 #[test]
-fn manifest_rejects_traversal_and_tampering_and_reuse() {
+fn manifest_rejects_traversal_and_tampering_and_reuse() -> Result<(), Box<dyn std::error::Error>> {
     let item7 = item(7);
     for bad_path in [
         "../2/msg-1/content",
@@ -191,7 +203,7 @@ fn manifest_rejects_traversal_and_tampering_and_reuse() {
             check_entry_rel_path(&item7, 1, "msg-1", bad_path).is_err(),
             "{bad_path}"
         );
-        let mut m = manifest_for(1, "ok", &"a".repeat(64), 1);
+        let mut m = manifest_for(1, "ok", &"a".repeat(64), 1)?;
         assert!(m
             .upsert(AttachmentManifestEntry {
                 message_id: "msg-1".into(),
@@ -203,7 +215,7 @@ fn manifest_rejects_traversal_and_tampering_and_reuse() {
             .is_err());
     }
 
-    let mut m = manifest_for(1, "m1", &"a".repeat(64), 4);
+    let mut m = manifest_for(1, "m1", &"a".repeat(64), 4)?;
     assert!(m.verify(FACTORY_V, &item7, 1).is_ok());
     // Wrong run -> reuse detected.
     assert!(matches!(
@@ -216,11 +228,13 @@ fn manifest_rejects_traversal_and_tampering_and_reuse() {
         m.verify(FACTORY_V, &item7, 1),
         Err(AttachmentError::ManifestReuse { .. })
     ));
+
+    Ok(())
 }
 
 #[test]
-fn prompt_audit_flags_foreign_ids_and_paths() {
-    let current = manifest_for(11, "m-own", &"a".repeat(64), 4);
+fn prompt_audit_flags_foreign_ids_and_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let current = manifest_for(11, "m-own", &"a".repeat(64), 4)?;
     let scope = AttachmentScope::new(FACTORY_V, item(7), 11);
     let section = prompt_section(&current, |e| e.rel_path.clone());
     assert!(section.contains("attachment://m-own"));
@@ -244,6 +258,8 @@ fn prompt_audit_flags_foreign_ids_and_paths() {
     let v4 = audit_prompt(latest, &scope, &current, &policy_on(), &[]);
     assert_eq!(v4.len(), 1);
     assert_eq!(v4[0].reason, "invalid_reference");
+
+    Ok(())
 }
 
 fn run_started(run: u64) -> Span {
@@ -263,16 +279,20 @@ fn run_started(run: u64) -> Span {
 }
 
 #[test]
-fn spans_validate_fold_into_state_scorecards_and_signatures() {
-    let clean = manifest_for(5, "issue-body", &"a".repeat(64), 4);
+fn spans_validate_fold_into_state_scorecards_and_signatures(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clean = manifest_for(5, "issue-body", &"a".repeat(64), 4)?;
     let manifest_span = attachment_manifest_span(&clean, "wt-5", Mode::On, "2027-01-02T03:01:00Z");
     assert_eq!(manifest_span.factory, FACTORY_V);
     assert_eq!(
-        manifest_span.attrs.get("factory_version").unwrap(),
+        manifest_span
+            .attrs
+            .get("factory_version")
+            .ok_or("factory_version attr")?,
         FACTORY_V
     );
     assert!(manifest_span.validate().is_ok());
-    let roundtrip = parse_line(&to_line(&manifest_span)).expect("span roundtrips schema v1");
+    let roundtrip = parse_line(&to_line(&manifest_span))?;
     assert_eq!(roundtrip, manifest_span);
 
     let fail_span = attachment_isolation_span(
@@ -280,12 +300,13 @@ fn spans_validate_fold_into_state_scorecards_and_signatures() {
         5,
         FACTORY_V,
         Mode::On,
-        spiral_core::attachment::CROSS_RUN_ATTACHMENT_REASON,
-        "attachment://other",
-        "foreign reference",
+        &PromptViolation {
+            reason: "foreign_reference".into(),
+            reference: "attachment://other".into(),
+            detail: "foreign reference".into(),
+        },
         "failed",
         "2027-01-02T03:02:00Z",
-        "t1",
     );
     assert!(fail_span.validate().is_ok());
 
@@ -304,7 +325,7 @@ fn spans_validate_fold_into_state_scorecards_and_signatures() {
     assert!(cards[0].classification.is_failure);
 
     let sig = spiral_core::signatures::signature(&fail_span)
-        .expect("isolation span has failure signature");
+        .ok_or("isolation span has failure signature")?;
     assert!(sig.contains("attachment_isolation"), "{sig}");
     assert!(sig.contains("cross_run_attachment_access"), "{sig}");
 
@@ -314,12 +335,13 @@ fn spans_validate_fold_into_state_scorecards_and_signatures() {
         5,
         FACTORY_V,
         Mode::On,
-        "cross_run_attachment_access",
-        "p",
-        "parked reason",
+        &PromptViolation {
+            reason: "cross_run_attachment_access".into(),
+            reference: "p".into(),
+            detail: "parked reason".into(),
+        },
         "parked",
         "2027-01-02T03:03:00Z",
-        "t2",
     );
     assert_eq!(
         fold(&[run_started(5), park_span.clone()]).state,
@@ -335,12 +357,13 @@ fn spans_validate_fold_into_state_scorecards_and_signatures() {
         5,
         FACTORY_V,
         Mode::Shadow,
-        "cross_run_attachment_access",
-        "s",
-        "shadow",
+        &PromptViolation {
+            reason: "cross_run_attachment_access".into(),
+            reference: "s".into(),
+            detail: "shadow".into(),
+        },
         "shadow",
         "2027-01-02T03:04:00Z",
-        "t3",
     );
     assert_eq!(
         fold(&[run_started(5), shadow_span.clone()]).state,
@@ -351,4 +374,6 @@ fn spans_validate_fold_into_state_scorecards_and_signatures() {
     assert_eq!(shadow_cards[0].attachment_shadow_attempts, 1);
     assert_eq!(shadow_cards[0].outcome, Outcome::InFlight);
     assert!(spiral_core::signatures::signature(&shadow_span).is_none());
+
+    Ok(())
 }

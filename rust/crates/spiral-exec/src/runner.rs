@@ -2876,8 +2876,10 @@ pub fn run_one(
             store.home(),
             scope,
             attachment_policy,
-            &material.body,
-            material.comment.as_ref(),
+            crate::attachment_run::AttachmentText {
+                body: &material.body,
+                comment: material.comment.as_ref(),
+            },
             job.payload.as_ref(),
             wt_dir,
             &ts0,
@@ -2985,12 +2987,9 @@ pub fn run_one(
                         run,
                         version,
                         attachment_policy.mode,
-                        spiral_core::attachment::CROSS_RUN_ATTACHMENT_REASON,
-                        &v.reference,
-                        &format!("{}: {}", v.reason, v.detail),
+                        v,
                         disposition,
                         &ts,
-                        &v.reason,
                     ),
                 );
             }
@@ -4279,6 +4278,11 @@ pub fn run_one(
             } else if attachment_policy.mode == spiral_core::factory::Mode::Shadow {
                 let ts = iso(Some(now())).unwrap_or_default();
                 for v in found.iter().take(16) {
+                    let pv = spiral_core::attachment::PromptViolation {
+                        reason: v.reason.clone(),
+                        reference: v.path.to_string_lossy().into_owned(),
+                        detail: v.detail.clone(),
+                    };
                     append(
                         store,
                         &spiral_core::attachment::attachment_isolation_span(
@@ -4286,12 +4290,9 @@ pub fn run_one(
                             run,
                             version,
                             attachment_policy.mode,
-                            spiral_core::attachment::CROSS_RUN_ATTACHMENT_REASON,
-                            &v.path.to_string_lossy(),
-                            &v.detail,
+                            &pv,
                             "shadow",
                             &ts,
-                            "post-shadow",
                         ),
                     );
                 }
@@ -4303,6 +4304,11 @@ pub fn run_one(
             } else {
                 let ts = iso(Some(now())).unwrap_or_default();
                 for v in found.iter().take(16) {
+                    let pv = spiral_core::attachment::PromptViolation {
+                        reason: v.reason.clone(),
+                        reference: v.path.to_string_lossy().into_owned(),
+                        detail: v.detail.clone(),
+                    };
                     append(
                         store,
                         &spiral_core::attachment::attachment_isolation_span(
@@ -4310,12 +4316,9 @@ pub fn run_one(
                             run,
                             version,
                             attachment_policy.mode,
-                            spiral_core::attachment::CROSS_RUN_ATTACHMENT_REASON,
-                            &v.path.to_string_lossy(),
-                            &v.detail,
+                            &pv,
                             "failed",
                             &ts,
-                            "post-fail",
                         ),
                     );
                 }
