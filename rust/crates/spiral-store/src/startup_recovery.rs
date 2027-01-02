@@ -14,15 +14,20 @@
 //!     migration-flavoured error is caught; recovery backs the home up
 //!     and runs the closure again on a fresh one, so the process starts.
 //!   - **Detection must be specific** (pitfall 2): [`is_migration_related`]
-//!     matches the schema-mismatch vocabulary only - the schema-error
-//!     spellings of a database-backed store ("no such table", "no such
-//!     column", "table has no column named", "duplicate column name",
-//!     the `CREATE TABLE` `already exists` form) and this store's own
-//!     strict-parse diagnostics (serde's "missing field", "unknown
-//!     field", "unknown variant", "invalid type", any "schema" /
-//!     "incompatible" message). Permissions, a full disk, a read-only
-//!     mount and plain corruption never match; the environment's kinds
-//!     are excluded before any phrase is read.
+//!     matches stale-schema errors only - the schema-error spellings of
+//!     a database-backed store ("no such table", "no such column",
+//!     "table has no column named", "duplicate column name", the
+//!     `CREATE TABLE` `already exists` form), serde's "missing field"
+//!     (an older record lacking a field this build requires), "invalid
+//!     type", and a store schema stamp older than the reader's schema.
+//!     A home written by a **newer** build is never stale: serde's
+//!     "unknown field" / "unknown variant" (a newer record's added field
+//!     or variant), "is newer than" refusals, versions above the highest
+//!     supported and a store schema newer than the reader's schema are
+//!     left completely untouched and reported with an upgrade message
+//!     (issue #5326). Permissions, a full disk, a read-only mount and
+//!     plain corruption never match; the environment's kinds are
+//!     excluded before any phrase is read.
 //!   - **A reset must not destroy user data** (pitfall 3): the stale
 //!     home is copied whole to a timestamped sibling
 //!     (`<home>.startup-backup-<UTC stamp>`) before the original is
@@ -57,23 +62,34 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The schema-mismatch phrases of [`is_migration_related`] - lowercased,
-/// matched by substring. The four database spellings are the issue's own
-/// examples; the `already exists` form is matched only beside a
-/// `CREATE TABLE`; the serde four are what a strictly parsed store
-/// record surfaces when an older home meets a newer reader; the last two
-/// are the store's schema-stamp and refusal messages.
-const SCHEMA_PATTERNS: [&str; 10] = [
+/// The stale-schema phrases of [`is_migration_related`] - lowercased,
+/// matched by substring. The four database spellings are the original
+/// issue's examples; the `already exists` form is matched only beside a
+/// `CREATE TABLE`; `missing field` and `invalid type` are what an older
+/// record's layout surfaces when a newer reader parses it. Deliberately
+/// absent: `unknown field`, `unknown variant` and bare `schema` /
+/// `incompatible`, which a newer build's record produces just as readily
+/// (issue #5326).
+const SCHEMA_PATTERNS: [&str; 6] = [
     "no such table",
     "no such column",
     "table has no column named",
     "duplicate column name",
     "missing field",
+    "invalid type",
+];
+
+/// Lowercased substrings that say the store (or one of its records) was
+/// written by a newer build than this reader: explicit version refusals
+/// (`hooks`, session state, `contract::SchemaError`) and serde's
+/// strict-parse errors on fields or variants this build does not know.
+/// Resetting the home for any of these throws away a newer build's data
+/// for a problem this build simply cannot read (issue #5326).
+const NEWER_HOME_PHRASES: [&str; 4] = [
+    "is newer than",
+    "above the highest supported",
     "unknown field",
     "unknown variant",
-    "invalid type",
-    "schema",
-    "incompatible",
 ];
 
 /// The backup-name stamp's separator and suffix, for tests and reports.
@@ -92,22 +108,70 @@ fn environment_denied(err: &io::Error) -> bool {
     // EPERM, EIO, EACCES, ENOSPC, EROFS
 }
 
-/// Whether one startup failure says the store home's schema is stale or
-/// incompatible with the running reader - the only error class recovery
-/// is allowed to reset the home for (pitfall 4). The check is narrow by
-/// construction:
-///
-///   1. an environment denial is `false` before any message is read;
-///   2. an `already exists` message counts only in the `CREATE TABLE`
-///      context (the create colliding mid-migration); a bare
-///      `already exists` is some ordinary duplicate, never a reset;
-///   3. otherwise the message is read case-insensitively for the
-///      schema-mismatch vocabulary.
-pub fn is_migration_related(err: &io::Error) -> bool {
+/// The first unsigned integer in `text`, if any.
+fn first_number(text: &str) -> Option<u64> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let end = text[start..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|offset| start + offset)
+        .unwrap_or(text.len());
+    text[start..end].parse().ok()
+}
+
+/// `(store_schema, reader_schema)` parsed from a message naming both a
+/// store `schema <N>` and a `reader ... <M>`, e.g.
+/// `stage_index schema 2 is incompatible with reader schema 1`.
+fn store_and_reader_versions(message: &str) -> Option<(u64, u64)> {
+    let reader_pos = message.find("reader")?;
+    let store_part = message[..reader_pos].rsplit("schema").next()?;
+    if store_part.len() == message[..reader_pos].len() {
+        return None; // no `schema` before `reader`
+    }
+    let store = first_number(store_part)?;
+    let reader = first_number(&message[reader_pos..])?;
+    Some((store, reader))
+}
+
+/// Whether one startup failure says the store home (or a record in it)
+/// was written by a **newer** build than the running reader - the one
+/// direction startup recovery must never "repair" by resetting the home
+/// (issue #5326). An environment denial is never a schema skew, whatever
+/// its message says.
+fn newer_than_reader(err: &io::Error) -> bool {
     if environment_denied(err) {
         return false;
     }
     let message = err.to_string().to_lowercase();
+    if NEWER_HOME_PHRASES.iter().any(|p| message.contains(p)) {
+        return true;
+    }
+    matches!(store_and_reader_versions(&message), Some((store, reader)) if store > reader)
+}
+
+/// Whether one startup failure says the store home's schema is **stale**
+/// (written by an older build) and safe to recover - the only error class
+/// recovery is allowed to reset the home for (pitfall 4). The check is
+/// narrow by construction:
+///
+///   1. an environment denial or a newer-than-reader home is `false`
+///      before any other phrase is read (issue #5326);
+///   2. a `schema <N> ... reader ... <M>` pair is stale only when
+///      `N < M` (the home is behind the reader);
+///   3. an `already exists` message counts only in the `CREATE TABLE`
+///      context (the create colliding mid-migration); a bare
+///      `already exists` is some ordinary duplicate, never a reset;
+///   4. otherwise the message is read case-insensitively for the
+///      stale-schema vocabulary.
+pub fn is_migration_related(err: &io::Error) -> bool {
+    if environment_denied(err) || newer_than_reader(err) {
+        return false;
+    }
+    let message = err.to_string().to_lowercase();
+    if let Some((store, reader)) = store_and_reader_versions(&message) {
+        if store != reader {
+            return store < reader;
+        }
+    }
     if message.contains("already exists") {
         return message.contains("create table");
     }
@@ -166,7 +230,9 @@ pub fn guarded_open(home: &Path) -> io::Result<Startup<crate::trace::TraceStore>
 /// sequence. One recovery attempt, then the errors surface; recovery
 /// is not guarded a second time - a fresh-home failure comes back with
 /// both the original and the retry in its message, and nothing loops
-/// (pitfall 5).
+/// (pitfall 5). A home written by a newer build is never backed up,
+/// removed or retried: the error names the newer build's schema and
+/// tells the user to upgrade, leaving the home untouched (issue #5326).
 pub fn guarded_init<F, T>(home: &Path, init: F) -> io::Result<Startup<T>>
 where
     F: Fn(&Path) -> io::Result<T>,
@@ -177,6 +243,13 @@ where
             value,
             recovered: None,
         }),
+        Err(first) if newer_than_reader(&first) => Err(io::Error::new(
+            first.kind(),
+            format!(
+                "store home at {} was written by a newer build and is left untouched; upgrade Spiral to open it (refusing startup recovery): {first}",
+                home.display()
+            ),
+        )),
         Err(first) if !is_migration_related(&first) => Err(first),
         Err(first) => {
             if !existed {
@@ -661,23 +734,50 @@ mod tests {
     // ---- propagated with no backup and no reset. ----
 
     #[test]
-    fn classification_covers_the_schema_vocabularies() {
+    fn classification_covers_the_stale_schema_vocabularies() {
         let schema = [
             "no such table: runs",
             "no such column: stage_context",
             "table has no column named stage_context",
             "duplicate column name: source_identity",
             "failed to parse setup record a.json: missing field `scripts`",
-            "unknown field `cost_scope`, expected one of ...",
-            "unknown variant `ci_bad`, expected one of ...",
             "invalid type: integer `3`, expected a string",
-            "stage_index schema 2 is incompatible with reader schema 1",
+            "stage_index schema 1 is incompatible with reader schema 2",
             "create table stage_rows already exists",
         ];
         for text in schema {
             assert!(
                 is_migration_related(&io::Error::other(text)),
-                "classifies: {text}"
+                "classifies as stale: {text}"
+            );
+            assert!(
+                !newer_than_reader(&io::Error::other(text)),
+                "not newer: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn classification_refuses_a_newer_builds_home_or_record() {
+        let newer = [
+            "could not read setup record: unknown field `cost_scope`, expected one of ...",
+            "unknown variant `ci_bad`, expected one of ...",
+            "stage_index schema 2 is incompatible with reader schema 1",
+            "schema 5 is newer than this build",
+            "Session state version 4 is newer than target version 3",
+            "schema_version 5 is above the highest supported version 2",
+            "incompatible schema format",
+        ];
+        for text in newer {
+            assert!(
+                !is_migration_related(&io::Error::other(text)),
+                "never stale enough to reset: {text}"
+            );
+        }
+        for text in &newer[..6] {
+            assert!(
+                newer_than_reader(&io::Error::other(*text)),
+                "newer than reader: {text}"
             );
         }
     }
@@ -728,6 +828,59 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "one attempt, no retry");
         assert_eq!(read(&home.join_with("settings.json")), "{}", "untouched");
         assert!(sibling_backup(home.path()).is_none(), "no backup exists");
+    }
+
+    #[test]
+    fn a_newer_builds_home_is_left_untouched_with_a_clear_message() {
+        for message in [
+            "could not read setup record: unknown field `cost_scope`",
+            "unknown variant `ci_bad`, expected one of `ci_ok`, `ci_skip`",
+            "stage_index schema 2 is incompatible with reader schema 1",
+            "schema 5 is newer than this build",
+        ] {
+            let home = TempHome::new();
+            write(
+                &home.join_with("settings.json"),
+                r#"{"effort_level":"high"}"#,
+            );
+            let record = r#"{"schema":9,"record":{"future_flag":true}}"#;
+            write(&home.join_with("setups/records/ws.json"), record);
+            // Machine state `salvage` never copies: a reset would lose it.
+            write(&home.join_with("cursors/acme.json"), r#"{"cursor":42}"#);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&calls);
+            let err = guarded_init(home.path(), move |_| -> io::Result<String> {
+                count.fetch_add(1, Ordering::SeqCst);
+                Err(io::Error::new(io::ErrorKind::InvalidData, message))
+            })
+            .expect_err("a newer home is refused");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "one attempt, never a retry"
+            );
+            assert!(
+                sibling_backup(home.path()).is_none(),
+                "no backup copy and no reset for: {message}"
+            );
+            let text = err.to_string();
+            assert!(
+                text.contains("newer build")
+                    && text.contains("untouched")
+                    && text.contains("upgrade")
+                    && text.contains(message),
+                "clear message for `{message}`, got: {text}"
+            );
+            assert_eq!(read(&home.join_with("setups/records/ws.json")), record);
+            assert_eq!(
+                read(&home.join_with("cursors/acme.json")),
+                r#"{"cursor":42}"#
+            );
+            assert_eq!(
+                read(&home.join_with("settings.json")),
+                r#"{"effort_level":"high"}"#
+            );
+        }
     }
 
     // ---- pitfall 3: the backup exists and salvage restores the data ----
