@@ -150,6 +150,7 @@ pub mod reconcile;
 pub mod recover;
 pub mod redact;
 pub mod redact_patterns;
+pub mod redaction;
 pub mod refresh;
 pub mod relay;
 pub mod release;
@@ -184,6 +185,7 @@ pub mod schedule_edit;
 pub mod scheduler;
 pub mod schema;
 pub mod scorecard;
+pub mod secrets;
 pub mod settings_fetch;
 pub mod settings_sync;
 pub mod settings_tabs;
@@ -211,7 +213,9 @@ pub mod sync_plan;
 pub mod task_chat;
 pub mod terminal_blocks;
 pub mod throughput;
+pub mod time_travel;
 pub mod tool_errors;
+pub mod trace_redaction;
 pub mod tracker;
 pub mod transcript;
 pub mod trigger_engine;
@@ -228,6 +232,7 @@ pub mod work_session;
 pub mod work_type;
 pub mod workspace;
 pub mod workspace_scope;
+pub mod worktree_guard;
 /// The pure logic of the auto-refreshing diff tabs (issue #1567): a
 /// per-run worktree write watcher's debounce window, the freshness stamp
 /// a diff tab shows, the content-hash change detector, and the scroll

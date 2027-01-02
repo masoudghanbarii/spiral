@@ -102,9 +102,112 @@ pub fn patterns() -> &'static [Pattern] {
     PATTERNS
 }
 
-/// Redact one string: every whole-token match of every registered
-/// shape becomes [`REDACTED`]; everything else - all non-ASCII content
-/// included - is preserved byte-for-byte. Idempotent.
+/// The placeholder-free prefix of a PEM BEGIN marker (`-----BEGIN <label>-----`).
+const PEM_BEGIN: &str = "-----BEGIN ";
+/// The prefix of a PEM END marker (`-----END <label>-----`).
+const PEM_END: &str = "-----END ";
+/// The five hyphens framing every PEM marker and label.
+const PEM_DASHES: &str = "-----";
+
+/// The shared PEM label character set (issue #2422): uppercase ASCII
+/// letters, digits, dots and the single spaces separating words. Both the
+/// complete-block matcher and the truncated-tail matcher validate labels
+/// through [`is_pem_label`], so the two paths cannot drift apart.
+pub const PEM_LABEL_CLASS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789. ";
+
+/// The regex spelling of the shared label rule (documentation and parity
+/// assertions): uppercase words of letters, digits and dots, single-space
+/// separated. Executable matching is [`is_pem_label`], kept dependency-free.
+pub const PEM_LABEL_PATTERN: &str = r"[A-Z0-9.]+( [A-Z0-9.]+)*";
+
+/// Whether `label` is a conservative PEM label under [`PEM_LABEL_CLASS`]:
+/// non-empty uppercase/digit/dot words separated by single spaces, each
+/// carrying at least one letter or digit (so `...` or lowercase prose
+/// never matches).
+fn is_pem_label(label: &str) -> bool {
+    if label.is_empty() || label.contains("  ") {
+        return false;
+    }
+    label.split(' ').all(|word| {
+        !word.is_empty()
+            && word.bytes().any(|b| b.is_ascii_alphanumeric())
+            && word.chars().all(|c| PEM_LABEL_CLASS.contains(c))
+    })
+}
+
+/// Redact PEM blocks end to end (issue #2422), returning the redacted text
+/// and the number of blocks redacted. A complete block from
+/// `-----BEGIN <label>-----` through the matching `-----END <label>-----`
+/// becomes one [`REDACTED`] placeholder (markers included). A truncated
+/// block — a valid BEGIN marker with no matching END marker before the end
+/// of the chunk — redacts from `-----BEGIN` to the end of the chunk, since
+/// tail ingestion of a partial block leaks the body just like a whole one.
+/// Text before `-----BEGIN` (timestamps, log levels) and after a complete
+/// block's END marker (adjacent log lines) is preserved byte-for-byte.
+pub fn redact_pem(input: &str) -> (String, usize) {
+    if !input.contains(PEM_BEGIN) {
+        return (input.to_string(), 0);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    let mut count = 0usize;
+    while let Some(rel) = input[cursor..].find(PEM_BEGIN) {
+        let begin = cursor + rel;
+        let label_start = begin + PEM_BEGIN.len();
+        let rest = &input[label_start..];
+        let Some(dash_rel) = rest.find(PEM_DASHES) else {
+            break;
+        };
+        let label = &rest[..dash_rel];
+        if !is_pem_label(label) {
+            // Not a PEM marker: emit what precedes the label verbatim and
+            // keep scanning after this candidate's `-----BEGIN ` prefix.
+            out.push_str(&input[cursor..label_start]);
+            cursor = label_start;
+            continue;
+        }
+        let body_start = label_start + dash_rel + PEM_DASHES.len();
+        // Shared label rule for the matching END marker (Rust strings, no
+        // regex backreferences needed); a mismatched END never ends a block.
+        let mut search = body_start;
+        let mut matched_end = None;
+        while let Some(end_rel) = input[search..].find(PEM_END) {
+            let end_begin = search + end_rel;
+            let end_label_start = end_begin + PEM_END.len();
+            let end_rest = &input[end_label_start..];
+            let Some(end_dash_rel) = end_rest.find(PEM_DASHES) else {
+                break;
+            };
+            if &end_rest[..end_dash_rel] == label {
+                matched_end = Some(end_label_start + end_dash_rel + PEM_DASHES.len());
+                break;
+            }
+            search = end_label_start;
+        }
+        out.push_str(&input[cursor..begin]);
+        out.push_str(REDACTED);
+        count += 1;
+        match matched_end {
+            Some(end_close) => cursor = end_close,
+            None => {
+                cursor = input.len();
+                break;
+            }
+        }
+    }
+    out.push_str(&input[cursor..]);
+    (out, count)
+}
+
+/// Redact one string: every whole-token match of every registered shape
+/// becomes [`REDACTED`]; everything else (all non-ASCII content included)
+/// is preserved byte-for-byte. Idempotent.
+///
+/// Token shapes never cross a quote or backslash, so `redact` is safe on
+/// already-serialised JSON at the HTTP send boundary. PEM blocks span
+/// escaped lines and are scrubbed on structured values and spans
+/// ([`redact_json`], [`redact_span`]) and directly on raw log text via
+/// [`redact_pem`].
 pub fn redact(input: &str) -> String {
     let mut current: Option<String> = None;
     for pattern in patterns() {
@@ -114,6 +217,20 @@ pub fn redact(input: &str) -> String {
         }
     }
     current.unwrap_or_else(|| input.to_string())
+}
+
+/// `redact` plus the count of PEM blocks scrubbed, so spans can report
+/// their redaction count to observability without re-scanning raw input.
+fn redact_with_pem_count(input: &str) -> (String, usize) {
+    let (pem_clean, pem_count) = redact_pem(input);
+    let mut current: Option<String> = None;
+    for pattern in patterns() {
+        let text = current.as_deref().unwrap_or(&pem_clean);
+        if let Some(next) = redact_one(text, pattern) {
+            current = Some(next);
+        }
+    }
+    (current.unwrap_or(pem_clean), pem_count)
 }
 
 /// Every secret-shaped token of `text` as `(pattern name, token)`, for a
@@ -408,17 +525,39 @@ fn class_count(body: &[u8]) -> u8 {
 /// arrays descend, every other scalar and every key (identifiers the
 /// consumers address) passes through.
 pub fn redact_json(value: &Value) -> Value {
+    redact_json_counted(value).0
+}
+
+/// `redact_json` plus the count of PEM blocks redacted in string leaves.
+fn redact_json_counted(value: &Value) -> (Value, usize) {
     match value {
-        Value::String(text) => Value::String(redact(text)),
-        Value::Array(items) => Value::Array(items.iter().map(redact_json).collect()),
+        Value::String(text) => {
+            let (clean, count) = redact_with_pem_count(text);
+            (Value::String(clean), count)
+        }
+        Value::Array(items) => {
+            let mut count = 0;
+            let out = items
+                .iter()
+                .map(|item| {
+                    let (v, c) = redact_json_counted(item);
+                    count += c;
+                    v
+                })
+                .collect();
+            (Value::Array(out), count)
+        }
         Value::Object(map) => {
+            let mut count = 0;
             let mut out = Map::new();
             for (key, item) in map {
-                out.insert(key.clone(), redact_json(item));
+                let (v, c) = redact_json_counted(item);
+                count += c;
+                out.insert(key.clone(), v);
             }
-            Value::Object(out)
+            (Value::Object(out), count)
         }
-        other => other.clone(),
+        other => (other.clone(), 0),
     }
 }
 
@@ -439,26 +578,47 @@ pub fn redact_span(span: &Span) -> Span {
 /// span's `id` is set (the id hashes the pre-redaction raw record and
 /// must stay stable); running twice is a no-op.
 pub fn redact_span_in_place(span: &mut Span) {
-    span.kind = redact(&span.kind);
-    span.source_identity = scrub_optional(&span.source_identity);
-    span.source_label = scrub_optional(&span.source_label);
-    span.creator_identity = scrub_optional(&span.creator_identity);
-    span.origin_ticket = scrub_optional(&span.origin_ticket);
-    span.cost_scope = scrub_optional(&span.cost_scope);
-    span.created_by_automation = scrub_optional(&span.created_by_automation);
-    span.attrs = redact_map(&span.attrs);
-    span.extensions = redact_map(&span.extensions);
+    let mut pem_count = 0usize;
+    let (kind, n) = redact_with_pem_count(&span.kind);
+    span.kind = kind;
+    pem_count += n;
+    for field in [
+        &mut span.source_identity,
+        &mut span.source_label,
+        &mut span.creator_identity,
+        &mut span.origin_ticket,
+        &mut span.cost_scope,
+        &mut span.created_by_automation,
+    ] {
+        if let Some(text) = field.as_deref() {
+            let (clean, c) = redact_with_pem_count(text);
+            *field = Some(clean);
+            pem_count += c;
+        }
+    }
+    span.attrs = redact_map_counted(&span.attrs, &mut pem_count);
+    span.extensions = redact_map_counted(&span.extensions, &mut pem_count);
+    if pem_count > 0 {
+        // Per-span redaction count (issue #2422): persisted inside `attrs`
+        // so the state fold, run scorecards, trace JSON API and dashboard
+        // all see how much scrubbing happened on this span. Idempotent:
+        // a second pass finds no PEM markers and leaves the count as is.
+        let prior = span
+            .attrs
+            .get("redactions")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        span.attrs
+            .insert("redactions".into(), Value::from(prior + pem_count as u64));
+    }
 }
 
-fn scrub_optional(field: &Option<String>) -> Option<String> {
-    field.as_deref().map(redact)
-}
-
-/// `redact_json` over an owned attrs map (the span's free-form tree).
-fn redact_map(attrs: &Map<String, Value>) -> Map<String, Value> {
+fn redact_map_counted(attrs: &Map<String, Value>, pem_count: &mut usize) -> Map<String, Value> {
     let mut out = Map::new();
     for (key, value) in attrs {
-        out.insert(key.clone(), redact_json(value));
+        let (v, c) = redact_json_counted(value);
+        out.insert(key.clone(), v);
+        *pem_count += c;
     }
     out
 }

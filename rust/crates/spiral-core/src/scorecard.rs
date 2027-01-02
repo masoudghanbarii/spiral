@@ -420,6 +420,10 @@ pub struct Scorecard {
     /// `model_turns` spans. `None` when the agent reported no turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throughput: Option<crate::throughput::Throughput>,
+    /// The newest secrets-directory hardening outcome recorded for this
+    /// run (issue #3154); `None` on traces with no `secrets_hardened` span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_hardening: Option<crate::secrets::SecretsHardening>,
 }
 
 /// RFC 3339 UTC → seconds since the epoch. The small pure helper every
@@ -599,6 +603,7 @@ fn score_run(
         principal: None,
         environment: None,
         throughput: None,
+        secrets_hardening: None,
     };
     let mut turns = Vec::new();
     let mut started: Option<(String, f64)> = None; // the earliest run_started
@@ -642,6 +647,11 @@ fn score_run(
     for span in &run_spans {
         if card.item.is_none() {
             card.item = span.item.clone();
+        }
+        if span.kind == crate::secrets::HARDENING_SPAN_KIND {
+            if let Some(hardening) = crate::secrets::SecretsHardening::from_span(span) {
+                card.secrets_hardening = Some(hardening);
+            }
         }
         let epoch = rfc3339_utc_to_epoch(&span.ts);
         match span.kind.as_str() {

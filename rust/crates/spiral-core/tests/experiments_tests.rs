@@ -90,6 +90,7 @@ fn card(
         principal: None,
         environment: None,
         throughput: None,
+        secrets_hardening: None,
     }
 }
 

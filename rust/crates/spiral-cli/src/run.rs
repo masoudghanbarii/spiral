@@ -170,6 +170,37 @@ pub fn run(flags: &[String]) -> i32 {
                 return 1;
             }
         };
+        // Harden the secrets directory before the reactor can dispatch
+        // runs that receive credentials (issue #3154). A missing native
+        // ACL binding or failed DACL hardening aborts startup (exit 2),
+        // never falling back to unprotected secret storage. Volumes
+        // without ACL support record the distinct WarningNoAcl state and
+        // refuse secret writes.
+        let secrets_hardening = match spiral_store::factory_files::validate_secrets_startup(
+            &home,
+            spiral_store::secrets::default_backend(),
+        ) {
+            Ok(hardening) => hardening,
+            Err(e) => {
+                eprintln!("spiral run: {e}");
+                return 2;
+            }
+        };
+        let hardening_ts = now_utc();
+        let hardening_span = spiral_core::secrets::hardening_span(
+            None,
+            None,
+            &hardening_ts,
+            &factory_version,
+            &secrets_hardening,
+        );
+        if let Err(e) = store.append(&hardening_span) {
+            eprintln!("spiral run: could not record secrets hardening span: {e}");
+        }
+        eprintln!(
+            "spiral run: secrets directory hardening: {}",
+            secrets_hardening.label()
+        );
         // The workspace's effective model chain (issue #199): the
         // committed switch source takes the head slot on the enrolled
         // flag-on path; every closed gate leaves the factory chain
