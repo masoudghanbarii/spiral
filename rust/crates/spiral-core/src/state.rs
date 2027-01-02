@@ -376,6 +376,16 @@ pub struct ItemView {
     pub stop_pending: bool,
     /// `owner/repo#issue`, the latest item reference in the spans.
     pub item: Option<ItemRef>,
+    /// The item's latest live prompt delivery-confirmation state
+    /// (issue #6119): held (`pending`), `delivered` after confirmed
+    /// process liveness, or `restored` with its reason. Shadow-mode
+    /// rehearsals fold into `prompt_delivery_shadow` instead so a
+    /// rehearsal never overwrites the live run's prompt state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_delivery: Option<crate::prompt_delivery::PromptDeliveryView>,
+    /// The latest shadow-mode prompt gate rehearsal (issue #6119).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_delivery_shadow: Option<crate::prompt_delivery::PromptDeliveryView>,
     /// The folded state; `None` until a state-setting kind arrives -
     /// `event_seen` only sets [`ItemState::Seen`] "when there is no state
     /// yet", so the no-state moment must stay representable.
@@ -778,16 +788,6 @@ pub struct ItemView {
     /// held, delivered or released. Empty never serialises.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_children: Vec<crate::quota_hold::HeldResult>,
-    /// The item's latest live prompt delivery-confirmation state
-    /// (issue #6119): held (`pending`), `delivered` after confirmed
-    /// process liveness, or `restored` with its reason. Shadow-mode
-    /// rehearsals fold into `prompt_delivery_shadow` instead so a
-    /// rehearsal never overwrites the live run's prompt state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_delivery: Option<crate::prompt_delivery::PromptDeliveryView>,
-    /// The latest shadow-mode prompt gate rehearsal (issue #6119).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt_delivery_shadow: Option<crate::prompt_delivery::PromptDeliveryView>,
 }
 
 /// The turn's open background work, as the newest finalization (issue
