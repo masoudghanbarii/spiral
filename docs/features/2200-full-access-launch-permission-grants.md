@@ -1,6 +1,6 @@
 ---
 issue: 2200
-pr: 0
+pr: 7385
 area: factory
 status: shipped
 date: 2027-01-02
