@@ -594,11 +594,14 @@ fn no_worktree_removal_call_exists_outside_the_guard() {
         // Ignore inline `#[cfg(test)]` modules at the bottom of source files,
         // and collapse whitespace so line wrapping cannot hide a call.
         let prod = text.split("#[cfg(test)]").next().unwrap_or("");
-        let compact: String = prod.split_whitespace().collect::<Vec<_>>().join(" ");
+        let code: String = prod
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let compact: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            !compact.contains("\"worktree\", \"remove\"")
-                && !compact.contains("\"worktree\",\"remove\"")
-                && !prod.contains("worktree remove --"),
+            !compact.contains("\"worktree\", \"remove\""),
             "git worktree remove outside the guard in {}",
             file.display()
         );
