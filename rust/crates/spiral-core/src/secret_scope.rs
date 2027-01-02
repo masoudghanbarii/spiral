@@ -126,7 +126,7 @@ pub fn validation_errors(prefix: &str, secrets: Option<&[String]>) -> Vec<String
 #[must_use]
 pub fn known_store_errors(factory: &Factory, known: &BTreeSet<String>) -> Vec<String> {
     let mut errors = Vec::new();
-    let mut check = |prefix: &str, declared: Option<&Vec<String>>| {
+    let mut check = |prefix: &str, declared: Option<&[String]>| {
         if let Some(list) = declared {
             for id in list {
                 if !known.contains(id) {
@@ -138,10 +138,10 @@ pub fn known_store_errors(factory: &Factory, known: &BTreeSet<String>) -> Vec<St
             }
         }
     };
-    check("agent", factory.agent.secrets.as_ref());
+    check("agent", factory.agent.secrets.as_deref());
     for (i, target) in factory.target.iter().enumerate() {
         if let Some(agent) = target.agent.as_ref() {
-            check(&format!("target[{i}].agent"), agent.secrets.as_ref());
+            check(&format!("target[{i}].agent"), agent.secrets.as_deref());
         }
     }
     errors

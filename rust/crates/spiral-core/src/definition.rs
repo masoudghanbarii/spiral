@@ -610,14 +610,6 @@ fn remove_credentials(table: &mut Table, hints: &mut Vec<String>) {
                     if take(target_table, key) {
                         hints.push(credential_hint(key));
                     }
-                    if let Some(target_agent) = target_table
-                        .get_mut("agent")
-                        .and_then(|value| value.as_table_mut())
-                    {
-                        if take(target_agent, key) {
-                            hints.push(credential_hint(key));
-                        }
-                    }
                 }
             }
         }
