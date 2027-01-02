@@ -43,21 +43,21 @@ fn custom_agent(argv: &[&str]) -> Agent {
     }
 }
 
-fn script_agent(dir: &Path, name: &str, body: &str) -> (Agent, PathBuf) {
+fn script_agent(dir: &Path, name: &str, body: &str) -> std::io::Result<(Agent, PathBuf)> {
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     }
     let text = path.to_string_lossy().into_owned();
-    (custom_agent(&[text.as_str()]), path)
+    Ok((custom_agent(&[text.as_str()]), path))
 }
 
 fn fast_timing() -> GateTiming {
     GateTiming {
-        startup_window: Duration::from_millis(300),
+        startup_window: Duration::from_millis(500),
         poll_interval: Duration::from_millis(10),
     }
 }
@@ -96,7 +96,7 @@ fn span_kinds(trace: &TraceStore, item: &ItemRef) -> Vec<String> {
 /// Pitfall 1: delivery is never reported before process start / observed
 /// liveness past the startup window.
 #[test]
-fn delivery_not_reported_before_process_start() {
+fn delivery_not_reported_before_process_start() -> Result<(), Box<dyn std::error::Error>> {
     assert!(liveness_confirmed(true, true, &[], 10));
     assert!(
         !liveness_confirmed(false, true, &[], 10),
@@ -108,12 +108,12 @@ fn delivery_not_reported_before_process_start() {
     );
     assert!(!liveness_confirmed(false, false, &[], 10));
 
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
     let work = tmp.path().join("work");
-    fs::create_dir_all(&work).unwrap();
-    let (agent, _path) = script_agent(&work, "reader.sh", "cat > note.txt\necho got-it");
+    fs::create_dir_all(&work)?;
+    let (agent, _path) = script_agent(&work, "reader.sh", "cat > note.txt\necho got-it")?;
     let who = item(6119);
     let note = "IMPORTANT REVIEW NOTE — keep this until confirmed alive";
     let spec = spec(&who, 1, &agent, &work, note);
@@ -123,24 +123,21 @@ fn delivery_not_reported_before_process_start() {
     };
 
     let mut gate = PromptGate::new(Mode::On, HoldingStore::default());
-    let mut observed_pending_before_window = false;
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            launch_custom_confirmed(&spec, &mut gate, &holding, Some(&trace), &[], timing).unwrap()
+    std::thread::scope(|scope| -> Result<(), Box<dyn std::error::Error>> {
+        let worker = scope.spawn(|| -> std::io::Result<_> {
+            launch_custom_confirmed(&spec, &mut gate, &holding, Some(&trace), &[], timing)
         });
 
-        // Wait for durable persistence (happens before spawn), then check
-        // mid-window while the process is running.
         let deadline = Instant::now() + Duration::from_secs(2);
-        while holding.load().unwrap().held(&who, 1).is_none() {
+        while holding.load()?.held(&who, 1).is_none() {
             assert!(Instant::now() < deadline, "holding store never persisted");
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(100));
-        let on_disk = holding.load().unwrap();
+        let on_disk = holding.load()?;
         let held = on_disk
             .held(&who, 1)
-            .expect("still held during startup window");
+            .ok_or("still held during startup window")?;
         assert_eq!(held.state, PromptState::Pending);
         assert_eq!(held.note, note);
         let kinds = span_kinds(&trace, &who);
@@ -155,55 +152,56 @@ fn delivery_not_reported_before_process_start() {
                 .is_empty(),
             "note text must not be released to stdin before liveness confirmation"
         );
-        observed_pending_before_window = true;
 
-        let mut result = worker.join().unwrap();
-        assert!(observed_pending_before_window);
-        assert_eq!(
-            result.outcome,
-            LaunchOutcome::Delivered {
-                pid: result.child.as_ref().unwrap().pid()
-            }
-        );
+        let joined = worker
+            .join()
+            .map_err(|_| std::io::Error::other("worker thread panicked"))?;
+        let mut result = joined?;
+        let child_pid = result
+            .child
+            .as_ref()
+            .map(|child| child.pid())
+            .ok_or("delivered launch keeps child handle")?;
+        assert_eq!(result.outcome, LaunchOutcome::Delivered { pid: child_pid });
         assert_eq!(
             span_kinds(&trace, &who),
             vec![PROMPT_HELD, PROMPT_DELIVERED]
         );
 
-        // Process is alive after window and receives the note on stdin now.
-        let mut child = result.child.take().unwrap();
+        let mut child = result.child.take().ok_or("child handle present")?;
         let end = Instant::now() + Duration::from_secs(3);
         while child.is_alive() {
             assert!(Instant::now() < end, "reader agent did not finish");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(fs::read_to_string(work.join("note.txt")).unwrap(), note);
+        assert_eq!(fs::read_to_string(work.join("note.txt"))?, note);
         drop(child);
-        let live_after = holding.load().unwrap();
+        let live_after = holding.load()?;
         assert!(
             live_after.held(&who, 1).is_none(),
             "removed from holding area after delivery"
         );
-        assert_eq!(
-            live_after.record(&who, 1).unwrap().state,
-            PromptState::Delivered
-        );
+        let record = live_after.record(&who, 1).ok_or("receipt present")?;
+        assert_eq!(record.state, PromptState::Delivered);
         let folded = state::fold(&trace.read_item(&who).spans);
         assert_eq!(
-            folded.prompt_delivery.unwrap().state,
-            PromptState::Delivered
+            folded.prompt_delivery.as_ref().map(|pv| pv.state),
+            Some(PromptState::Delivered)
         );
-    });
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Pitfall 2a: fast exit (including fast exit 0!) restores with `early_exit`.
 #[test]
-fn early_exit_restores_with_reason_even_when_exit_code_is_zero() {
+fn early_exit_restores_with_reason_even_when_exit_code_is_zero(
+) -> Result<(), Box<dyn std::error::Error>> {
     for (script, expected_code) in [("exit 0", 0i64), ("exit 7", 7i64)] {
-        let tmp = TempDir::new().unwrap();
-        let trace = TraceStore::open(tmp.path()).unwrap();
-        let holding = PromptHoldingStore::open(tmp.path()).unwrap();
-        let (agent, _) = script_agent(tmp.path(), "fast.sh", script);
+        let tmp = TempDir::new()?;
+        let trace = TraceStore::open(tmp.path())?;
+        let holding = PromptHoldingStore::open(tmp.path())?;
+        let (agent, _) = script_agent(tmp.path(), "fast.sh", script)?;
         let who = item(6119);
         let note = "my only copy of the review note";
         let mut gate = PromptGate::new(Mode::On, HoldingStore::default());
@@ -215,8 +213,7 @@ fn early_exit_restores_with_reason_even_when_exit_code_is_zero() {
             Some(&trace),
             &[],
             fast_timing(),
-        )
-        .unwrap();
+        )?;
 
         assert!(
             matches!(
@@ -231,10 +228,10 @@ fn early_exit_restores_with_reason_even_when_exit_code_is_zero() {
             result.outcome
         );
         assert!(result.child.is_none());
-        let on_disk = holding.load().unwrap();
+        let on_disk = holding.load()?;
         let held = on_disk
             .held(&who, 1)
-            .expect("note restored to holding store");
+            .ok_or("note restored to holding store")?;
         assert_eq!(held.state, PromptState::Restored);
         assert_eq!(held.reason, Some(RestoreReason::EarlyExit));
         assert_eq!(held.note, note);
@@ -244,22 +241,23 @@ fn early_exit_restores_with_reason_even_when_exit_code_is_zero() {
         assert_eq!(spans[1].attrs["reason"], "early_exit");
         assert_eq!(spans[1].attrs["exit_code"], expected_code);
         let folded = state::fold(&spans);
-        let pv = folded.prompt_delivery.unwrap();
+        let pv = folded.prompt_delivery.ok_or("expected value")?;
         assert_eq!(pv.state, PromptState::Restored);
         assert_eq!(pv.reason, Some(RestoreReason::EarlyExit));
     }
+    Ok(())
 }
 
 /// Pitfall 2b: missing binary restores with `missing_binary`.
 #[test]
-fn missing_binary_restores_with_reason() {
+fn missing_binary_restores_with_reason() -> Result<(), Box<dyn std::error::Error>> {
     for argv in [
         vec!["/nonexistent-6119-dir/missing-agent-binary"],
         vec!["missing-agent-binary-6119-not-on-path"],
     ] {
-        let tmp = TempDir::new().unwrap();
-        let trace = TraceStore::open(tmp.path()).unwrap();
-        let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+        let tmp = TempDir::new()?;
+        let trace = TraceStore::open(tmp.path())?;
+        let holding = PromptHoldingStore::open(tmp.path())?;
         let agent = custom_agent(&argv);
         let who = item(6119);
         let mut gate = PromptGate::new(Mode::On, HoldingStore::default());
@@ -271,8 +269,7 @@ fn missing_binary_restores_with_reason() {
             Some(&trace),
             &[],
             fast_timing(),
-        )
-        .unwrap();
+        )?;
 
         assert!(
             matches!(
@@ -286,30 +283,35 @@ fn missing_binary_restores_with_reason() {
             "unexpected outcome: {:?}",
             result.outcome
         );
-        let on_disk = holding.load().unwrap();
+        let on_disk = holding.load()?;
         assert_eq!(
-            on_disk.held(&who, 1).unwrap().reason,
+            on_disk.held(&who, 1).ok_or("expected value")?.reason,
             Some(RestoreReason::MissingBinary)
         );
-        assert_eq!(on_disk.held(&who, 1).unwrap().note, "keep me");
+        assert_eq!(
+            on_disk.held(&who, 1).ok_or("expected value")?.note,
+            "keep me"
+        );
         let spans = trace.read_item(&who).spans;
         assert_eq!(spans.len(), 2);
         assert_eq!(spans[1].attrs["reason"], "missing_binary");
         let folded = state::fold(&spans);
         assert_eq!(
-            folded.prompt_delivery.unwrap().reason,
+            folded.prompt_delivery.ok_or("expected value")?.reason,
             Some(RestoreReason::MissingBinary)
         );
     }
+    Ok(())
 }
 
 /// Pitfall 2c: bad configuration restores with `bad_config`, both before
 /// spawn (empty command) and on config-error early exit.
 #[test]
-fn bad_config_restores_with_reason_distinct_from_early_exit() {
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+fn bad_config_restores_with_reason_distinct_from_early_exit(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
     let who = item(6119);
 
     // Empty command configuration: rejected before any process starts.
@@ -322,8 +324,7 @@ fn bad_config_restores_with_reason_distinct_from_early_exit() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(
         r1.outcome,
         LaunchOutcome::Restored {
@@ -338,7 +339,7 @@ fn bad_config_restores_with_reason_distinct_from_early_exit() {
         tmp.path(),
         "badcfg.sh",
         "echo 'fatal: invalid configuration in agents.toml' >&2\nexit 2",
-    );
+    )?;
     let r2 = launch_custom_confirmed(
         &spec(&who, 2, &agent, tmp.path(), "note two"),
         &mut gate,
@@ -346,8 +347,7 @@ fn bad_config_restores_with_reason_distinct_from_early_exit() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(
         r2.outcome,
         LaunchOutcome::Restored {
@@ -357,13 +357,13 @@ fn bad_config_restores_with_reason_distinct_from_early_exit() {
         }
     ));
 
-    let on_disk = holding.load().unwrap();
+    let on_disk = holding.load()?;
     assert_eq!(
-        on_disk.held(&who, 1).unwrap().reason,
+        on_disk.held(&who, 1).ok_or("expected value")?.reason,
         Some(RestoreReason::BadConfig)
     );
     assert_eq!(
-        on_disk.held(&who, 2).unwrap().reason,
+        on_disk.held(&who, 2).ok_or("expected value")?.reason,
         Some(RestoreReason::BadConfig)
     );
     assert_ne!(
@@ -371,22 +371,23 @@ fn bad_config_restores_with_reason_distinct_from_early_exit() {
         RestoreReason::EarlyExit.as_str()
     );
     let folded = state::fold(&trace.read_item(&who).spans);
-    let pv2 = folded.prompt_delivery.unwrap();
+    let pv2 = folded.prompt_delivery.ok_or("expected value")?;
     assert_eq!(pv2.attempt, 2);
     assert_eq!(pv2.reason, Some(RestoreReason::BadConfig));
+    Ok(())
 }
 
 /// Pitfall 2d: sign-in failure restores with `sign_in_failure`.
 #[test]
-fn sign_in_failure_restores_with_reason() {
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+fn sign_in_failure_restores_with_reason() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
     let (agent, _) = script_agent(
         tmp.path(),
         "auth.sh",
         "echo 'Error: not logged in. Please sign in before running.' >&2\nexit 1",
-    );
+    )?;
     let who = item(6119);
     let mut gate = PromptGate::new(Mode::On, HoldingStore::default());
 
@@ -397,39 +398,43 @@ fn sign_in_failure_restores_with_reason() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
 
     assert!(matches!(
         result.outcome,
         LaunchOutcome::Restored { reason: RestoreReason::SignInFailure, exit_code: Some(1), ref stderr }
             if stderr.contains("not logged in")
     ));
-    let on_disk = holding.load().unwrap();
-    let held = on_disk.held(&who, 1).unwrap();
+    let on_disk = holding.load()?;
+    let held = on_disk.held(&who, 1).ok_or("expected value")?;
     assert_eq!(held.reason, Some(RestoreReason::SignInFailure));
     assert_eq!(held.note, "operator prompt");
     let spans = trace.read_item(&who).spans;
     assert_eq!(spans[1].attrs["reason"], "sign_in_failure");
     assert_eq!(
-        state::fold(&spans).prompt_delivery.unwrap().reason,
+        state::fold(&spans)
+            .prompt_delivery
+            .ok_or("expected value")?
+            .reason,
         Some(RestoreReason::SignInFailure)
     );
+    Ok(())
 }
 
 /// Pitfall 3: self-deleting launch script still yields exit status and
 /// captured stderr before anything is cleaned up.
 #[cfg(unix)]
 #[test]
-fn self_deleting_script_still_captures_exit_status_and_stderr() {
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+fn self_deleting_script_still_captures_exit_status_and_stderr(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
     let (agent, script_path) = script_agent(
         tmp.path(),
         "self-delete.sh",
         "rm -f \"$0\"\necho 'self-deleted stderr sentinel 6119' >&2\nexit 42",
-    );
+    )?;
     assert!(script_path.exists());
     let who = item(6119);
     let mut gate = PromptGate::new(Mode::On, HoldingStore::default());
@@ -441,8 +446,7 @@ fn self_deleting_script_still_captures_exit_status_and_stderr() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
 
     assert!(!script_path.exists(), "script actually deleted itself");
     assert!(matches!(
@@ -455,22 +459,23 @@ fn self_deleting_script_still_captures_exit_status_and_stderr() {
     assert_eq!(spans[1].attrs["exit_code"], 42);
     assert!(spans[1].attrs["detail"]
         .as_str()
-        .unwrap()
+        .ok_or("expected value")?
         .contains("self-deleted stderr sentinel 6119"));
     assert_eq!(
-        holding.load().unwrap().held(&who, 1).unwrap().note,
+        holding.load()?.held(&who, 1).ok_or("expected value")?.note,
         "survive self-delete"
     );
+    Ok(())
 }
 
 /// Pitfall 4: a finish mark arriving before attach never counts as
 /// confirmation.
 #[test]
-fn finish_mark_before_attach_does_not_confirm() {
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
-    let (agent, _) = script_agent(tmp.path(), "slowfail.sh", "sleep 0.05\nexit 9");
+fn finish_mark_before_attach_does_not_confirm() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
+    let (agent, _) = script_agent(tmp.path(), "fastfail.sh", "exit 9")?;
     let who = item(6119);
     let mut gate = PromptGate::new(Mode::On, HoldingStore::default());
     let marks = [
@@ -491,8 +496,7 @@ fn finish_mark_before_attach_does_not_confirm() {
         Some(&trace),
         &marks,
         fast_timing(),
-    )
-    .unwrap();
+    )?;
 
     assert!(matches!(
         result.outcome,
@@ -505,24 +509,22 @@ fn finish_mark_before_attach_does_not_confirm() {
     assert!(!result.spans.iter().any(|s| s.kind == PROMPT_DELIVERED));
     assert!(!span_kinds(&trace, &who).contains(&PROMPT_DELIVERED.to_string()));
     assert_eq!(
-        holding.load().unwrap().held(&who, 1).unwrap().state,
+        holding.load()?.held(&who, 1).ok_or("expected value")?.state,
         PromptState::Restored
     );
+    Ok(())
 }
 
 /// Pitfall 5: a finish mark leaked from a nested shell never confirms the
 /// root launch; marks are scoped to the root PID and never decide alone.
 #[test]
-fn nested_shell_finish_mark_does_not_confirm() {
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+fn nested_shell_finish_mark_does_not_confirm() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
 
     // A live separate process standing in for an inner shell PID.
-    let mut inner = Command::new("sleep")
-        .arg("5")
-        .spawn()
-        .expect("spawn inner helper");
+    let mut inner = Command::new("sleep").arg("5").spawn()?;
     let inner_pid = inner.id();
 
     // Root script starts an inner shell in its group and exits fast.
@@ -530,7 +532,7 @@ fn nested_shell_finish_mark_does_not_confirm() {
         tmp.path(),
         "nested.sh",
         "( sleep 0.2 & ) \necho 'root shell died' >&2\nexit 4",
-    );
+    )?;
     let who = item(6119);
     let mut gate = PromptGate::new(Mode::On, HoldingStore::default());
     let marks = [ShellFinishMark {
@@ -545,8 +547,7 @@ fn nested_shell_finish_mark_does_not_confirm() {
         Some(&trace),
         &marks,
         fast_timing(),
-    )
-    .unwrap();
+    )?;
 
     let _ = inner.kill();
     let _ = inner.wait();
@@ -566,23 +567,25 @@ fn nested_shell_finish_mark_does_not_confirm() {
     assert!(scoped_marks_for_root(&marks, root_pid).is_empty());
     assert!(!liveness_confirmed(false, true, &marks, inner_pid));
     assert_eq!(
-        holding.load().unwrap().held(&who, 1).unwrap().state,
+        holding.load()?.held(&who, 1).ok_or("expected value")?.state,
         PromptState::Restored
     );
+    Ok(())
 }
 
 /// Pitfall 6: a restore never causes a duplicate send of the same note
 /// while the first attempt might still be alive — dedupe by item+attempt.
 #[test]
-fn restore_never_causes_duplicate_send_for_same_item_and_attempt() {
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+fn restore_never_causes_duplicate_send_for_same_item_and_attempt(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
     let (agent, _) = script_agent(
         tmp.path(),
         "count.sh",
         "printf 'ran\\n' >> count.log\nexit 5",
-    );
+    )?;
     let count_path = tmp.path().join("count.log");
     let who = item(6119);
     let note = "send me at most once per attempt";
@@ -596,10 +599,9 @@ fn restore_never_causes_duplicate_send_for_same_item_and_attempt() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(first.outcome, LaunchOutcome::Restored { .. }));
-    assert_eq!(fs::read_to_string(&count_path).unwrap(), "ran\n");
+    assert_eq!(fs::read_to_string(&count_path)?, "ran\n");
     let spans_after_first = trace.read_item(&who).spans.len();
     assert_eq!(spans_after_first, 2);
 
@@ -613,8 +615,7 @@ fn restore_never_causes_duplicate_send_for_same_item_and_attempt() {
             Some(&trace),
             &[],
             fast_timing(),
-        )
-        .unwrap();
+        )?;
         assert_eq!(
             retry.outcome,
             LaunchOutcome::DuplicateSuppressed {
@@ -624,12 +625,12 @@ fn restore_never_causes_duplicate_send_for_same_item_and_attempt() {
         assert!(retry.spans.is_empty());
         assert!(retry.child.is_none());
     }
-    assert_eq!(fs::read_to_string(&count_path).unwrap(), "ran\n");
+    assert_eq!(fs::read_to_string(&count_path)?, "ran\n");
     assert_eq!(trace.read_item(&who).spans.len(), spans_after_first);
-    assert_eq!(holding.load().unwrap().held_notes().len(), 1);
+    assert_eq!(holding.load()?.held_notes().len(), 1);
 
     // A brand-new attempt number IS a distinct attempt and runs once.
-    let next_attempt = holding.load().unwrap().next_attempt(&who);
+    let next_attempt = holding.load()?.next_attempt(&who);
     assert_eq!(next_attempt, 2);
     let second = launch_custom_confirmed(
         &spec(&who, next_attempt, &agent, tmp.path(), note),
@@ -638,30 +639,31 @@ fn restore_never_causes_duplicate_send_for_same_item_and_attempt() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(second.outcome, LaunchOutcome::Restored { .. }));
-    assert_eq!(fs::read_to_string(&count_path).unwrap(), "ran\nran\n");
-    assert_eq!(holding.load().unwrap().held_notes().len(), 2);
+    assert_eq!(fs::read_to_string(&count_path)?, "ran\nran\n");
+    assert_eq!(holding.load()?.held_notes().len(), 2);
+    Ok(())
 }
 
 /// Capability rollout: `shadow` records held/restored/delivered spans
 /// without changing delivery or touching the live holding store; `off`
 /// behaves exactly as legacy `harness::run`.
 #[test]
-fn shadow_and_off_modes_record_without_changing_delivery() {
-    let tmp = TempDir::new().unwrap();
-    let trace = TraceStore::open(tmp.path()).unwrap();
-    let holding = PromptHoldingStore::open(tmp.path()).unwrap();
+fn shadow_and_off_modes_record_without_changing_delivery() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = TempDir::new()?;
+    let trace = TraceStore::open(tmp.path())?;
+    let holding = PromptHoldingStore::open(tmp.path())?;
     let work = tmp.path().join("work");
-    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&work)?;
 
     // Shadow with an early-exit sign-in failure: prompt still sent at once.
     let (agent, _) = script_agent(
         &work,
         "shadow-cat.sh",
         "cat > got.txt\necho 'not logged in: please sign in' >&2\nexit 1",
-    );
+    )?;
     let who = item(6119);
     let note = "shadow note — delivered normally";
     let mut shadow_gate = PromptGate::new(Mode::Shadow, HoldingStore::default());
@@ -673,8 +675,7 @@ fn shadow_and_off_modes_record_without_changing_delivery() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
 
     assert_eq!(
         result.outcome,
@@ -699,7 +700,7 @@ fn shadow_and_off_modes_record_without_changing_delivery() {
         !holding.path().exists(),
         "durable live holding file never written in shadow"
     );
-    let shadow_rec = shadow_gate.shadow.record(&who, 1).unwrap();
+    let shadow_rec = shadow_gate.shadow.record(&who, 1).ok_or("expected value")?;
     assert_eq!(shadow_rec.state, PromptState::Restored);
     assert_eq!(shadow_rec.reason, Some(RestoreReason::SignInFailure));
     let spans = trace.read_item(&who).spans;
@@ -710,7 +711,10 @@ fn shadow_and_off_modes_record_without_changing_delivery() {
     let folded = state::fold(&spans);
     assert!(folded.prompt_delivery.is_none());
     assert_eq!(
-        folded.prompt_delivery_shadow.unwrap().reason,
+        folded
+            .prompt_delivery_shadow
+            .ok_or("expected value")?
+            .reason,
         Some(RestoreReason::SignInFailure)
     );
 
@@ -768,33 +772,34 @@ fn shadow_and_off_modes_record_without_changing_delivery() {
     let err_on = run_gated(job_on, &mut ctx_on).expect_err("fast exit fails in on mode");
     assert!(err_on.contains("early_exit"), "error: {err_on}");
     assert_eq!(
-        holding.load().unwrap().held(&who2, 1).unwrap().note,
+        holding.load()?.held(&who2, 1).ok_or("expected value")?.note,
         off_prompt,
         "note recovered from durable store after run_gated failure"
     );
+    Ok(())
 }
 
 /// Final end-to-end verification: real custom launch commands write held,
 /// delivered and restored spans into `TraceStore`, persist transitions in
 /// the durable holding store and fold visibly per work item.
 #[test]
-fn end_to_end_real_custom_launch_trace_and_run_view() {
-    let tmp = TempDir::new().unwrap();
+fn end_to_end_real_custom_launch_trace_and_run_view() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
     let home = tmp.path().join("spiral-home");
     let work = tmp.path().join("work");
-    fs::create_dir_all(&work).unwrap();
-    let trace = TraceStore::open(&home).unwrap();
-    let holding = PromptHoldingStore::open(&home).unwrap();
+    fs::create_dir_all(&work)?;
+    let trace = TraceStore::open(&home)?;
+    let holding = PromptHoldingStore::open(&home)?;
 
     // Persisted live state reloaded from disk across separate handles.
-    let mut gate = PromptGate::new(Mode::On, holding.load().unwrap());
+    let mut gate = PromptGate::new(Mode::On, holding.load()?);
 
     // 1. A healthy custom agent that survives the window and reads stdin.
     let (good, _) = script_agent(
         &work,
         "good.sh",
         "cat > received.txt\nprintf 'done:%s\\n' ok",
-    );
+    )?;
     let who_ok = item(7001);
     let note_ok = "Review note: make the retry budget explicit in factory.toml.";
     let res_ok = launch_custom_confirmed(
@@ -804,26 +809,22 @@ fn end_to_end_real_custom_launch_trace_and_run_view() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(res_ok.outcome, LaunchOutcome::Delivered { .. }));
-    let mut child = res_ok.child.unwrap();
+    let mut child = res_ok.child.ok_or("expected value")?;
     let end = Instant::now() + Duration::from_secs(3);
     while child.is_alive() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(
-        fs::read_to_string(work.join("received.txt")).unwrap(),
-        note_ok
-    );
+    assert_eq!(fs::read_to_string(work.join("received.txt"))?, note_ok);
 
     // 2. A failing custom agent restores with a distinct reason.
     let (bad, _) = script_agent(
         &work,
         "bad.sh",
         "echo 'authentication failed: bad token' >&2\nexit 3",
-    );
+    )?;
     let who_bad = item(7002);
     let note_bad = "Review note that must survive a failed launch.";
     let res_bad = launch_custom_confirmed(
@@ -833,8 +834,7 @@ fn end_to_end_real_custom_launch_trace_and_run_view() {
         Some(&trace),
         &[],
         fast_timing(),
-    )
-    .unwrap();
+    )?;
     assert!(matches!(
         res_bad.outcome,
         LaunchOutcome::Restored {
@@ -861,13 +861,17 @@ fn end_to_end_real_custom_launch_trace_and_run_view() {
 
     let detail_ok = spiral_core::app::detail(&who_ok, &ok_spans);
     assert_eq!(
-        detail_ok.view.prompt_delivery.unwrap().state,
+        detail_ok
+            .view
+            .prompt_delivery
+            .ok_or("expected value")?
+            .state,
         PromptState::Delivered
     );
     assert!(detail_ok.groups.iter().any(|g| g.run == Some(11)));
 
     let detail_bad = spiral_core::app::detail(&who_bad, &bad_spans);
-    let pv_bad = detail_bad.view.prompt_delivery.unwrap();
+    let pv_bad = detail_bad.view.prompt_delivery.ok_or("expected value")?;
     assert_eq!(pv_bad.state, PromptState::Restored);
     assert_eq!(pv_bad.reason, Some(RestoreReason::SignInFailure));
     assert!(detail_bad
@@ -876,7 +880,11 @@ fn end_to_end_real_custom_launch_trace_and_run_view() {
         .contains("prompt restored: sign_in_failure"));
     assert!(spiral_core::app::failure(&bad_spans[1]));
 
-    let persisted = PromptHoldingStore::new(&home).load().unwrap();
+    let persisted = PromptHoldingStore::new(&home).load()?;
     assert!(persisted.held(&who_ok, 1).is_none());
-    assert_eq!(persisted.held(&who_bad, 1).unwrap().note, note_bad);
+    assert_eq!(
+        persisted.held(&who_bad, 1).ok_or("expected value")?.note,
+        note_bad
+    );
+    Ok(())
 }

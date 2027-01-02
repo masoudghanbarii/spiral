@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 use spiral_core::factory::Mode;
 use spiral_core::failure_cause::select;
 use spiral_core::harness::{Agent, May, Program, Said};
-use spiral_core::prompt_delivery::{PromptGate, PromptState, RestoreReason};
+use spiral_core::prompt_delivery::{
+    PromptGate, PromptState, RestoreCause, RestoreReason, SpanContext,
+};
 use spiral_core::redact::redact;
 use spiral_core::span::{ItemRef, Span};
 use spiral_store::prompt_delivery::PromptHoldingStore;
@@ -435,19 +437,16 @@ pub fn launch_custom_confirmed(
     }
 
     let live_on = gate.mode == Mode::On;
-    let ts = now_ts();
-    let mut emitted = gate.hold(
-        spec.item,
-        spec.attempt,
-        spec.note,
-        spec.run,
-        &ts,
-        spec.factory_version,
-    );
+    let ts0 = now_ts();
+    let meta = SpanContext {
+        run: spec.run,
+        ts: &ts0,
+        factory: spec.factory_version,
+    };
+    let mut emitted = gate.hold(spec.item, spec.attempt, spec.note, meta);
     if live_on {
         if let Err(error) = holding.save(&gate.live) {
             let detail = format!("could not persist prompt holding store: {error}");
-            emitted.clear();
             return Ok(LaunchResult {
                 outcome: LaunchOutcome::PersistenceFailed { detail },
                 spans: Vec::new(),
@@ -460,39 +459,15 @@ pub fn launch_custom_confirmed(
     let mut child = match spawn_process(spec) {
         Ok(child) => child,
         Err(failure) => {
-            let ts = now_ts();
-            let safe = scrub(&failure.detail, spec.key);
-            let restore_spans = gate.restore(
-                spec.item,
-                spec.attempt,
+            return restore_after_failure(
+                spec,
+                gate,
+                (holding, trace),
                 failure.reason,
-                &safe,
+                &failure.detail,
                 None,
-                spec.run,
-                &ts,
-                spec.factory_version,
+                (None, emitted),
             );
-            if live_on {
-                holding.save(&gate.live)?;
-            }
-            append_spans(trace, &restore_spans)?;
-            emitted.extend(restore_spans);
-            return Ok(LaunchResult {
-                outcome: if live_on {
-                    LaunchOutcome::Restored {
-                        reason: failure.reason,
-                        exit_code: None,
-                        stderr: safe,
-                    }
-                } else {
-                    LaunchOutcome::Shadow {
-                        note_sent_immediately: false,
-                        would_restore: Some(failure.reason),
-                    }
-                },
-                spans: emitted,
-                child: None,
-            });
         }
     };
 
@@ -520,20 +495,22 @@ pub fn launch_custom_confirmed(
         std::thread::sleep(timing.poll_interval.max(Duration::from_millis(1)));
     };
 
-    let ts = now_ts();
     match probe {
         Probe::Confirmed => {
             if live_on {
                 // Release the note ONLY now, after liveness is proven.
                 child.send_note(spec.note);
             }
+            let ts = now_ts();
             let deliver_spans = gate.deliver(
                 spec.item,
                 spec.attempt,
                 child.pid,
-                spec.run,
-                &ts,
-                spec.factory_version,
+                SpanContext {
+                    run: spec.run,
+                    ts: &ts,
+                    factory: spec.factory_version,
+                },
             );
             if live_on {
                 holding.save(&gate.live)?;
@@ -561,44 +538,37 @@ pub fn launch_custom_confirmed(
             restore_after_failure(
                 spec,
                 gate,
-                holding,
-                trace,
-                live_on,
+                (holding, trace),
                 reason,
                 &raw_stderr,
                 exit_code,
-                Some(child),
-                emitted,
+                (Some(child), emitted),
             )
         }
         Probe::WaitError(message) => restore_after_failure(
             spec,
             gate,
-            holding,
-            trace,
-            live_on,
+            (holding, trace),
             RestoreReason::LaunchFailed,
             &message,
             None,
-            Some(child),
-            emitted,
+            (Some(child), emitted),
         ),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn restore_after_failure(
     spec: &CustomLaunch<'_>,
     gate: &mut PromptGate,
-    holding: &PromptHoldingStore,
-    trace: Option<&TraceStore>,
-    live_on: bool,
+    sinks: (&PromptHoldingStore, Option<&TraceStore>),
     reason: RestoreReason,
     raw_detail: &str,
     exit_code: Option<i64>,
-    child: Option<LaunchedChild>,
-    mut emitted: Vec<Span>,
+    prior: (Option<LaunchedChild>, Vec<Span>),
 ) -> io::Result<LaunchResult> {
+    let (holding, trace) = sinks;
+    let (child, mut emitted) = prior;
+    let note_sent_immediately = child.is_some() && gate.mode != Mode::On;
     let safe = scrub(raw_detail, spec.key);
     let detail = if safe.trim().is_empty() {
         format!("exited before startup window completed (exit code {exit_code:?})")
@@ -609,14 +579,18 @@ fn restore_after_failure(
     let restore_spans = gate.restore(
         spec.item,
         spec.attempt,
-        reason,
-        &detail,
-        exit_code,
-        spec.run,
-        &ts,
-        spec.factory_version,
+        RestoreCause {
+            reason,
+            detail: &detail,
+            exit_code,
+        },
+        SpanContext {
+            run: spec.run,
+            ts: &ts,
+            factory: spec.factory_version,
+        },
     );
-    if live_on {
+    if gate.mode == Mode::On {
         holding.save(&gate.live)?;
     }
     append_spans(trace, &restore_spans)?;
@@ -624,6 +598,7 @@ fn restore_after_failure(
     // Status and stderr are already captured; dropping `Group` cleans up
     // any nested shell / background members still holding the group.
     drop(child);
+    let live_on = gate.mode == Mode::On;
     Ok(LaunchResult {
         outcome: if live_on {
             LaunchOutcome::Restored {
@@ -633,7 +608,7 @@ fn restore_after_failure(
             }
         } else {
             LaunchOutcome::Shadow {
-                note_sent_immediately: true,
+                note_sent_immediately,
                 would_restore: Some(reason),
             }
         },

@@ -62,6 +62,25 @@ impl fmt::Display for PromptState {
     }
 }
 
+/// Span metadata shared by the three prompt transition spans (the
+/// caller passes `run`, timestamp and factory version — core takes no
+/// clock, ADR-0001 D2).
+#[derive(Debug, Clone, Copy)]
+pub struct SpanContext<'a> {
+    pub run: Option<u64>,
+    pub ts: &'a str,
+    pub factory: &'a str,
+}
+
+/// The cause of a restore transition: distinct reason, human detail and
+/// the captured process exit status when a child exited.
+#[derive(Debug, Clone, Copy)]
+pub struct RestoreCause<'a> {
+    pub reason: RestoreReason,
+    pub detail: &'a str,
+    pub exit_code: Option<i64>,
+}
+
 /// Why a held prompt was restored to the holding store. Distinct codes so
 /// the trace and run view tell a missing binary apart from bad config, a
 /// sign-in failure or a process that exited early for another reason.
@@ -330,25 +349,23 @@ impl PromptGate {
         item: &ItemRef,
         attempt: u64,
         note: &str,
-        run: Option<u64>,
-        ts: &str,
-        factory: &str,
+        ctx: SpanContext<'_>,
     ) -> Vec<Span> {
         let mode = self.mode;
         let Some(store) = self.active_mut() else {
             return Vec::new();
         };
-        if store.hold(item, attempt, note, ts) == HoldOutcome::Duplicate {
+        if store.hold(item, attempt, note, ctx.ts) == HoldOutcome::Duplicate {
             return Vec::new();
         }
-        let record = store.record(item, attempt).expect("just held");
+        let Some(record) = store.record(item, attempt) else {
+            return Vec::new();
+        };
         vec![base_span(
             PROMPT_HELD,
             record,
             mode,
-            run,
-            ts,
-            factory,
+            ctx,
             json!({
                 "state": PromptState::Pending.as_str(),
                 "note_chars": record.note.chars().count(),
@@ -357,31 +374,28 @@ impl PromptGate {
     }
 
     /// Mark delivered after confirmed process liveness.
-    #[allow(clippy::too_many_arguments)]
     pub fn deliver(
         &mut self,
         item: &ItemRef,
         attempt: u64,
         pid: u32,
-        run: Option<u64>,
-        ts: &str,
-        factory: &str,
+        ctx: SpanContext<'_>,
     ) -> Vec<Span> {
         let mode = self.mode;
         let Some(store) = self.active_mut() else {
             return Vec::new();
         };
-        if store.confirm(item, attempt, pid, ts) != TransitionOutcome::Applied {
+        if store.confirm(item, attempt, pid, ctx.ts) != TransitionOutcome::Applied {
             return Vec::new();
         }
-        let record = store.record(item, attempt).expect("just confirmed");
+        let Some(record) = store.record(item, attempt) else {
+            return Vec::new();
+        };
         vec![base_span(
             PROMPT_DELIVERED,
             record,
             mode,
-            run,
-            ts,
-            factory,
+            ctx,
             json!({
                 "state": PromptState::Delivered.as_str(),
                 "pid": pid,
@@ -392,52 +406,46 @@ impl PromptGate {
 
     /// Restore a note to the holding store with its reason and exit
     /// status; emits `prompt_restored` once per `(item, attempt)`.
-    #[allow(clippy::too_many_arguments)]
     pub fn restore(
         &mut self,
         item: &ItemRef,
         attempt: u64,
-        reason: RestoreReason,
-        detail: &str,
-        exit_code: Option<i64>,
-        run: Option<u64>,
-        ts: &str,
-        factory: &str,
+        cause: RestoreCause<'_>,
+        ctx: SpanContext<'_>,
     ) -> Vec<Span> {
         let mode = self.mode;
         let Some(store) = self.active_mut() else {
             return Vec::new();
         };
-        if store.restore(item, attempt, reason, detail, ts) != TransitionOutcome::Applied {
+        if store.restore(item, attempt, cause.reason, cause.detail, ctx.ts)
+            != TransitionOutcome::Applied
+        {
             return Vec::new();
         }
-        let record = store.record(item, attempt).expect("just restored");
+        let Some(record) = store.record(item, attempt) else {
+            return Vec::new();
+        };
         vec![base_span(
             PROMPT_RESTORED,
             record,
             mode,
-            run,
-            ts,
-            factory,
+            ctx,
             json!({
                 "state": PromptState::Restored.as_str(),
-                "reason": reason.as_str(),
-                "detail": detail,
-                "exit_code": exit_code,
+                "reason": cause.reason.as_str(),
+                "detail": cause.detail,
+                "exit_code": cause.exit_code,
                 "attempt_failed": true,
             }),
         )]
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn base_span(
     kind: &str,
     record: &HeldPrompt,
     mode: Mode,
-    run: Option<u64>,
-    ts: &str,
-    factory: &str,
+    ctx: SpanContext<'_>,
     extra: Value,
 ) -> Span {
     let mut attrs: Map<String, Value> = extra.as_object().cloned().unwrap_or_default();
@@ -449,17 +457,18 @@ fn base_span(
         span_id(
             "prompt_delivery",
             &format!(
-                "{}:{kind}:{ts}",
-                HoldingStore::key_for(&record.item, record.attempt)
+                "{}:{kind}:{}",
+                HoldingStore::key_for(&record.item, record.attempt),
+                ctx.ts
             ),
         ),
-        ts.to_string(),
+        ctx.ts.to_string(),
         Some(record.item.clone()),
-        run,
+        ctx.run,
         Stage::Run,
         kind,
         SOURCE,
-        factory,
+        ctx.factory,
         attrs,
     )
 }
