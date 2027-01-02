@@ -263,6 +263,33 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
                     item,
                 });
             }
+            // Operator holds (issue #5965): through the serve JSON API
+            // over the curl subprocess edge, like every other human
+            // write from the app (ADR-0001 D15). The answer refreshes
+            // fleet and detail in the fold.
+            Effect::SetHold {
+                item,
+                kind,
+                expires_at_ms,
+                reason,
+            } => {
+                let _ = out.send(Msg::HoldFinished {
+                    result: set_hold_request(
+                        serve_base().as_str(),
+                        &item,
+                        kind,
+                        expires_at_ms,
+                        reason.as_deref(),
+                    ),
+                    item,
+                });
+            }
+            Effect::ReopenHeld { item } => {
+                let _ = out.send(Msg::ReopenHeldFinished {
+                    result: reopen_hold_request(serve_base().as_str(), &item),
+                    item,
+                });
+            }
             // The rename (issue #1595): one POST against the serve
             // process's rename endpoint - the same subprocess edge as
             // the manual run - carrying the title and the expected
@@ -553,6 +580,96 @@ fn run_control(base: &str, item: &ItemRef, action: ControlAction) -> Result<Stri
             String::from_utf8_lossy(&output.stderr).trim()
         )),
     }
+}
+
+/// One POST of an operator-hold write to `spiral serve` (issue #5965),
+/// sharing `run_control`'s curl subprocess edge and status-line framing.
+fn hold_post(base: &str, path: &str, body: &str, ok_words: &str) -> Result<String, String> {
+    let url = format!("{}{}", base.trim_end_matches('/'), path);
+    let output = match std::process::Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "10",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-w",
+            "\n%{http_code}",
+            "-d",
+            body,
+            &url,
+        ])
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => return Err(format!("running curl for the hold write: {e}")),
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let (body_text, code) = match text.rsplit_once('\n') {
+        Some((body, status)) => (body, status.trim().parse::<u16>().ok()),
+        None => ("", None),
+    };
+    match code {
+        Some(status) if (200..300).contains(&status) => Ok(ok_words.to_string()),
+        Some(status) => {
+            let message = serde_json::from_str::<serde_json::Value>(body_text)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                })
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| body_text.to_string());
+            Err(if message.is_empty() {
+                format!("hold write refused (HTTP {status:?})")
+            } else {
+                message
+            })
+        }
+        None => Err(format!(
+            "spiral serve on {base} did not answer: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
+fn set_hold_request(
+    base: &str,
+    item: &ItemRef,
+    kind: spiral_core::operator_hold::HoldKind,
+    expires_at_ms: Option<u64>,
+    reason: Option<&str>,
+) -> Result<String, String> {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "kind".into(),
+        serde_json::Value::String(kind.as_str().to_string()),
+    );
+    if let Some(exp) = expires_at_ms {
+        map.insert("expires_at_ms".into(), serde_json::Value::from(exp));
+    }
+    if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+        map.insert(
+            "reason".into(),
+            serde_json::Value::String(reason.to_string()),
+        );
+    }
+    let body = serde_json::Value::Object(map).to_string();
+    let words = format!("{item} {}", kind.as_str());
+    hold_post(base, &format!("/api/items/{item}/hold"), &body, &words)
+}
+
+fn reopen_hold_request(base: &str, item: &ItemRef) -> Result<String, String> {
+    hold_post(
+        base,
+        &format!("/api/items/{item}/reopen"),
+        "{}",
+        &format!("{item} re-opened"),
+    )
 }
 
 // -- The desktop-control channel (issue #1695) ------------------------------
@@ -1206,31 +1323,59 @@ fn load_aliases(home: &Path) -> Result<std::collections::BTreeMap<String, String
 /// Every item's fold, kept while its trace file is unchanged. The app asks
 /// every two seconds and the store holds thousands of items; only the few
 /// files that moved are read again.
+type FileStamp = (SystemTime, u64);
+type ViewStamp = (FileStamp, Option<FileStamp>);
+
 #[derive(Default)]
-struct FoldCache(HashMap<ItemRef, ((SystemTime, u64), ItemView)>);
+struct FoldCache(HashMap<ItemRef, (ViewStamp, ItemView)>);
 
 impl FoldCache {
     /// The fleet for `Effect::LoadItems`: one fold per item in the store's
-    /// order. `None` when the store cannot be read; an absent store is an
-    /// empty fleet.
+    /// order, merged over with the durable operator-hold store's active
+    /// holds (issue #5965). The hold document's own `(mtime, len)` stamp
+    /// rides inside every cache key, so setting or clearing a hold never
+    /// serves a stale cached fold even if a trace span is not what moved.
     fn views(&mut self, home: &Path) -> Option<Vec<ItemView>> {
+        let now_ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        let holds = spiral_store::operator_hold_store::load_active_lossy(home, now_ms);
         if !home.join("traces").exists() {
-            return Some(Vec::new());
+            let mut views = Vec::new();
+            for (key, hold) in &holds {
+                let mut view = ItemView {
+                    item: ItemRef::parse(key).ok(),
+                    ..ItemView::default()
+                };
+                spiral_core::operator_hold::apply_hold_to_view(&mut view, hold, now_ms);
+                views.push(view);
+            }
+            return Some(views);
         }
         let store = open_if_present(home)?;
         let items = store.list_items().ok()?;
+        let hold_stamp = std::fs::metadata(
+            home.join(spiral_store::operator_hold_store::DIR)
+                .join(spiral_store::operator_hold_store::FILE),
+        )
+        .and_then(|meta| Ok((meta.modified()?, meta.len())))
+        .ok();
         let mut kept = HashMap::with_capacity(items.len());
-        let mut views = Vec::with_capacity(items.len());
+        let mut views = Vec::with_capacity(items.len() + holds.len());
         for item in items {
             // Stamped before the read: a write in between is read again.
-            let stamp = std::fs::metadata(store.item_file_path(&item))
+            let file_stamp: Option<FileStamp> = std::fs::metadata(store.item_file_path(&item))
                 .and_then(|meta| Ok((meta.modified()?, meta.len())))
                 .ok();
+            let stamp = file_stamp.map(|fs| (fs, hold_stamp));
             let held = self.0.remove(&item);
-            let view = match (held, stamp) {
+            let mut view = match (held, stamp) {
                 (Some((at, view)), Some(stamp)) if at == stamp => view,
                 _ => fold(&store.read_item(&item).spans),
             };
+            if let Some(hold) = holds.get(&item.to_string()) {
+                spiral_core::operator_hold::apply_hold_to_view(&mut view, hold, now_ms);
+            }
             if view.item.is_some() {
                 views.push(view.clone());
             }
@@ -1239,6 +1384,26 @@ impl FoldCache {
             }
         }
         self.0 = kept;
+        if !holds.is_empty() {
+            // A held item whose trace file is not listed still sits in
+            // the fleet list immediately (issue #5965).
+            let mut present: std::collections::BTreeSet<String> = views
+                .iter()
+                .filter_map(|view| view.item.as_ref().map(ToString::to_string))
+                .collect();
+            for (key, hold) in &holds {
+                if !present.insert(key.clone()) {
+                    continue;
+                }
+                let mut view = ItemView {
+                    item: ItemRef::parse(key).ok(),
+                    ..ItemView::default()
+                };
+                spiral_core::operator_hold::apply_hold_to_view(&mut view, hold, now_ms);
+                views.push(view);
+            }
+            views.sort_by(|a, b| a.item.cmp(&b.item));
+        }
         Some(views)
     }
 }
@@ -1258,6 +1423,17 @@ fn load_detail(home: &Path, item: &ItemRef) -> ItemDetail {
             loaded.control = spiral_core::run_control::control_status(
                 &spiral_exec::run_control::with_finish(spans, item, &store.fleet_spans()),
             );
+            // Merge the operator-hold store's active hold over the detail
+            // fold (issue #5965), so the inspector agrees with the fleet
+            // list and the JSON API immediately after restart or choice.
+            let now_ms = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64);
+            if let Some(hold) = spiral_store::operator_hold_store::load_active_lossy(home, now_ms)
+                .get(&item.to_string())
+            {
+                spiral_core::operator_hold::apply_hold_to_view(&mut loaded.view, hold, now_ms);
+            }
             loaded
         }
         None => detail(item, &[]),
@@ -2736,6 +2912,92 @@ mod tests {
         assert_ne!(after[0], before[0]);
         std::fs::remove_file(store.item_file_path(&first))?;
         assert_eq!(folds.views(&home).map(|v| v.len()), Some(1));
+        std::fs::remove_dir_all(&home)?;
+        Ok(())
+    }
+
+    /// Issue #5965: a hold written straight to the operator-hold store
+    /// (without touching the trace file's mtime or length) still busts
+    /// `FoldCache`'s cached view and merges into `load_detail`; clearing
+    /// it restores the unheld fold. Also lists a held item with no trace
+    /// file at all.
+    #[test]
+    fn fold_cache_and_detail_merge_operator_holds_without_stale_views(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use spiral_core::operator_hold::{HoldKind, OperatorHold};
+        use spiral_store::operator_hold_store::OperatorHoldStore;
+
+        let home = std::env::temp_dir().join(format!(
+            "spiral-worker-hold-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let store = TraceStore::open(&home)?;
+        let item: ItemRef = "octo/widget#41".parse()?;
+        store.append(&Span::new(
+            spiral_core::span::span_id("test", "hold-cache-seed"),
+            "2026-12-21T00:00:00Z".to_string(),
+            Some(item.clone()),
+            None,
+            spiral_core::span::Stage::Intake,
+            "queued",
+            "test",
+            "fac0",
+            Default::default(),
+        ))?;
+
+        let mut folds = FoldCache::default();
+        let first = folds.views(&home).ok_or("views")?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].state, Some(spiral_core::state::ItemState::Queued));
+
+        // Set a hold directly in the durable store (trace file unchanged).
+        let now_ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let hold = OperatorHold::new(
+            &item.to_string(),
+            HoldKind::Snoozed,
+            now_ms,
+            Some(now_ms + 60_000),
+        )?;
+        OperatorHoldStore::open(&home)?.set(hold.clone())?;
+        // Also a held item that has no trace file on disk.
+        let traceless = OperatorHold::new("octo/widget#42", HoldKind::Parked, now_ms, None)?;
+        OperatorHoldStore::open(&home)?.set(traceless)?;
+
+        let held_views = folds.views(&home).ok_or("held views")?;
+        assert_eq!(held_views.len(), 2, "held traceless item listed too");
+        let held_view = held_views
+            .iter()
+            .find(|v| v.item.as_ref() == Some(&item))
+            .expect("held item present");
+        assert_eq!(held_view.state, Some(spiral_core::state::ItemState::Parked));
+        assert_eq!(held_view.hold_kind, Some(HoldKind::Snoozed));
+
+        // Detail view merges the same active hold.
+        let detail = load_detail(&home, &item);
+        assert_eq!(
+            detail.view.state,
+            Some(spiral_core::state::ItemState::Parked)
+        );
+        assert_eq!(detail.view.hold_kind, Some(HoldKind::Snoozed));
+
+        // Clear the hold in the store only: cached fold must not stick.
+        OperatorHoldStore::open(&home)?.clear(&item.to_string())?;
+        let after_clear = folds.views(&home).ok_or("cleared views")?;
+        let cleared_view = after_clear
+            .iter()
+            .find(|v| v.item.as_ref() == Some(&item))
+            .expect("item still listed");
+        assert_eq!(cleared_view.hold_kind, None);
+        assert_eq!(
+            cleared_view.state,
+            Some(spiral_core::state::ItemState::Queued)
+        );
+
         std::fs::remove_dir_all(&home)?;
         Ok(())
     }

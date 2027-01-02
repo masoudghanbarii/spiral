@@ -5943,6 +5943,13 @@ fn scheduling_pass(
     last_span_id: Option<String>,
     deferred: &mut BTreeSet<String>,
 ) -> Option<String> {
+    // Snooze expiry from the hold store before the scheduling fold
+    // (issue #5965): an expired snooze emits its transition span and
+    // re-enters the queue on this pass rather than lapsing unseen.
+    let now_ms = (tick * 1000.0).max(0.0) as u64;
+    if let Err(e) = spiral_store::operator_hold_store::sweep_snooze_expiry(store, now_ms) {
+        eprintln!("spiral runner: the snooze expiry sweep failed: {e}");
+    }
     let views = match crate::ingest_github::views_from_store(store) {
         Ok(views) => views,
         Err(e) => {

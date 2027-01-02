@@ -2241,6 +2241,9 @@ impl AgentDashboard {
                 }
             }
         }
+        // Startup hold sweep (issue #5965): a snooze that expired while
+        // the server was down emits its transition before the first read.
+        let _ = sweep_snooze_expiry_once(&bound_opts.home);
         Ok(AgentDashboard {
             listener,
             options: Arc::new(bound_opts.clone()),
@@ -2288,6 +2291,16 @@ impl AgentDashboard {
                 if pruned > 0 {
                     eprintln!("spiral serve: the janitor pruned {pruned} expired run slot(s)");
                 }
+            });
+        // The snooze-expiry sweep (issue #5965): runs off the durable hold
+        // store, never the visible board, so an unlisted item's snooze
+        // expiry emits its transition span and re-lists the item.
+        let sweep_home = self.options.home.clone();
+        let _ = std::thread::Builder::new()
+            .name("serve/snooze-expiry".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(SNOOZE_SWEEP_INTERVAL);
+                sweep_snooze_expiry_once(&sweep_home);
             });
         // The run event watcher (issue #2029): boots once, publishes the
         // tracked items' state-fold and span events to the live streams.
@@ -3002,6 +3015,231 @@ fn mark_held_children(items: &mut [Value]) {
     }
 }
 
+/// The snooze-expiry sweep tick of `spiral serve` (issue #5965): an
+/// unlisted item's snooze still expires on schedule without waiting for
+/// a browser poll.
+pub const SNOOZE_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// One snooze-expiry sweep pass against `home`: reads the durable hold
+/// store first and opens the trace store only when a snooze is actually
+/// due, so an idle server never writes a file. Returns the number of
+/// snoozes expired (and transitions emitted).
+pub fn sweep_snooze_expiry_once(home: &str) -> usize {
+    use spiral_store::operator_hold_store::OperatorHoldStore;
+    let home_path = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    let now_ms = (system_now_f64() * 1000.0) as u64;
+    let due = OperatorHoldStore::load(&home_path)
+        .map(|map| map.values().any(|hold| hold.is_expired(now_ms)))
+        .unwrap_or(false);
+    if !due {
+        return 0;
+    }
+    let store = match TraceStore::open(&home_path) {
+        Ok(store) => store,
+        Err(e) => {
+            eprintln!("spiral serve: snooze sweep could not open trace store: {e}");
+            return 0;
+        }
+    };
+    match spiral_store::operator_hold_store::sweep_snooze_expiry(&store, now_ms) {
+        Ok(outcomes) => outcomes.len(),
+        Err(e) => {
+            eprintln!("spiral serve: snooze expiry sweep failed: {e}");
+            0
+        }
+    }
+}
+
+fn holds_home(options: &Options) -> PathBuf {
+    if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    }
+}
+
+/// `POST /api/items/{item}/hold` (issue #5965): place an operator hold on
+/// a work item. Body: `{"kind": "parked"}` or
+/// `{"kind": "snoozed", "expires_at_ms": <unix ms>}` (or `"snooze_ms"` /
+/// `"snooze_s"` duration relative to now), plus optional `"reason"`.
+/// Persists the hold record synchronously (fsync + atomic rename) before
+/// appending the `operator_hold` span mirror, so the hold survives an
+/// immediate kill. Response: 200 with the resulting state and hold.
+fn api_hold_set(options: &Options, item_text: &str, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large", "message": "hold body is too large"}),
+        );
+    }
+    let map = match serde_json::from_slice::<Value>(&request.body) {
+        Ok(Value::Object(map)) => map,
+        _ => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_body",
+                    "message": "the hold body must be one JSON object naming kind"}),
+            )
+        }
+    };
+    let kind_word = map.get("kind").and_then(Value::as_str).unwrap_or("");
+    let Some(kind) = spiral_core::operator_hold::HoldKind::parse(kind_word) else {
+        let err = spiral_core::operator_hold::HoldError::InvalidKind(kind_word.to_string());
+        return json(
+            400,
+            serde_json::json!({"error": err.code(), "message": err.message()}),
+        );
+    };
+    let now_ms = (system_now_f64() * 1000.0) as u64;
+    let expires_at_ms = map
+        .get("expires_at_ms")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            map.get("snooze_ms")
+                .and_then(Value::as_u64)
+                .map(|ms| now_ms.saturating_add(ms))
+        })
+        .or_else(|| {
+            map.get("snooze_s")
+                .and_then(Value::as_f64)
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .map(|s| now_ms.saturating_add((s * 1000.0) as u64))
+        });
+    let hold =
+        match spiral_core::operator_hold::OperatorHold::new(item_text, kind, now_ms, expires_at_ms)
+        {
+            Ok(hold) => hold,
+            Err(err) => {
+                return json(
+                    400,
+                    serde_json::json!({"error": err.code(), "message": err.message()}),
+                )
+            }
+        };
+    let reason = map.get("reason").and_then(Value::as_str);
+    let store = match TraceStore::open(holds_home(options)) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    match spiral_store::operator_hold_store::set_hold(&store, hold, reason) {
+        Ok(outcome) => {
+            let mut value = serde_json::to_value(&outcome).unwrap_or_default();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("ok".into(), Value::Bool(true));
+            }
+            json(200, value)
+        }
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "operator_hold_store", "message": format!("{e}")}),
+        ),
+    }
+}
+
+/// `POST /api/items/{item}/reopen` (issue #5965): clear an operator hold
+/// and re-open the item onto its **existing** run (the `hold_cleared`
+/// span carries the item's newest run number; no new run is started and
+/// a repeated re-open appends nothing). Body is optional JSON.
+fn api_hold_reopen(options: &Options, item_text: &str, request: &Request) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    if request.too_large {
+        return json(
+            413,
+            serde_json::json!({"error": "body_too_large", "message": "reopen body is too large"}),
+        );
+    }
+    if !request.body.is_empty() && serde_json::from_slice::<Value>(&request.body).is_err() {
+        return json(
+            400,
+            serde_json::json!({"error": "bad_body",
+                "message": "the reopen body must be empty or one JSON object"}),
+        );
+    }
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{e}")}),
+            )
+        }
+    };
+    let store = match TraceStore::open(holds_home(options)) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "trace_store", "message": format!("{e}")}),
+            )
+        }
+    };
+    let now_ms = (system_now_f64() * 1000.0) as u64;
+    match spiral_store::operator_hold_store::reopen_held(&store, &item, now_ms) {
+        Ok(outcome) => {
+            let mut value = serde_json::to_value(&outcome).unwrap_or_default();
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("ok".into(), Value::Bool(true));
+            }
+            json(200, value)
+        }
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "operator_hold_store", "message": format!("{e}")}),
+        ),
+    }
+}
+
+/// `GET /api/holds` (issue #5965): the active operator holds (`holds`)
+/// and every stored record (`all`, including a snooze awaiting its sweep
+/// span). Read-only: never creates the store directory on a GET.
+fn api_holds_get(options: &Options) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    match spiral_store::operator_hold_store::OperatorHoldStore::load(&holds_home(options)) {
+        Ok(map) => {
+            let now_ms = (system_now_f64() * 1000.0) as u64;
+            let active: Vec<&spiral_core::operator_hold::OperatorHold> =
+                map.values().filter(|hold| hold.is_active(now_ms)).collect();
+            let all: Vec<&spiral_core::operator_hold::OperatorHold> = map.values().collect();
+            json(
+                200,
+                serde_json::json!({"schema": 1, "holds": active, "all": all}),
+            )
+        }
+        Err(e) => json(
+            500,
+            serde_json::json!({"error": "operator_hold_store", "message": format!("{e}")}),
+        ),
+    }
+}
+
 pub fn workitems_payload(home: &str) -> Value {
     let home = if home.is_empty() {
         spiral_home()
@@ -3060,7 +3298,21 @@ pub fn workitems_payload(home: &str) -> Value {
             item.to_string()
         })
         .collect();
-    let (spans_by_item, parse_errors) = batch.into_spans();
+    let (mut spans_by_item, parse_errors) = batch.into_spans();
+    // Operator holds (issue #5965): load the durable hold store over the
+    // folded state. Held items join the fold set even when their trace
+    // file is absent, so a restart lists them immediately. Active holds
+    // only: a snooze past its expiry never renders as still held.
+    let holds_now_ms = (system_now_f64() * 1000.0) as u64;
+    let active_operator_holds =
+        spiral_store::operator_hold_store::load_active_lossy(&home, holds_now_ms);
+    if !active_operator_holds.is_empty() {
+        for key in active_operator_holds.keys() {
+            if let Ok(item) = ItemRef::parse(key) {
+                spans_by_item.entry(item).or_default();
+            }
+        }
+    }
     // The trigger rules table (issue #141): loaded once, the same read
     // the manual-run endpoint makes - every row's `manual_run` field
     // folds the same configuration the backend acts on.
@@ -3123,8 +3375,11 @@ pub fn workitems_payload(home: &str) -> Value {
         let Some(view) = views.get(item) else {
             // This request's own copy: another request (or home) may have
             // evicted the shared cache entry since it was read above.
-            if let Some(row) = cached.remove(item) {
-                rows.push(row);
+            if let Some((ts, cached_label, mut row_val)) = cached.remove(item) {
+                if let Some(hold) = active_operator_holds.get(&item.to_string()) {
+                    spiral_core::operator_hold::apply_hold_to_row(&mut row_val, hold, holds_now_ms);
+                }
+                rows.push((ts, cached_label, row_val));
             }
             continue;
         };
@@ -3258,10 +3513,21 @@ pub fn workitems_payload(home: &str) -> Value {
                 label: label.clone(),
                 row: row.clone(),
             };
-            if cache.len() > WORKITEMS_CACHE_CAP {
-                cache.clear();
-            }
+            // Hold-aware cap eviction (issue #5965): the count cap drops
+            // non-held cache entries only; items under an active operator
+            // hold are exempt until the hold clears or expires.
+            spiral_core::operator_hold::retain_within_cap(
+                &mut cache,
+                WORKITEMS_CACHE_CAP,
+                &active_operator_holds,
+                holds_now_ms,
+                |key: &ItemRef| Some(key.to_string()),
+            );
             cache.insert(item.clone(), entry);
+        }
+        let mut row = row;
+        if let Some(hold) = active_operator_holds.get(&item.to_string()) {
+            spiral_core::operator_hold::apply_hold_to_row(&mut row, hold, holds_now_ms);
         }
         rows.push((view.last_ts.as_deref().and_then(ts_key), label, row));
     }
@@ -7260,6 +7526,18 @@ fn restore_item(path: &str) -> Option<String> {
     item_write_segment(path, "/restore")
 }
 
+/// `POST /api/items/{item}/hold` (and `/api/runs/{item}/hold`, each with
+/// `/api/v1/` too): set or replace an operator hold (parked or snoozed).
+fn hold_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/hold")
+}
+
+/// `POST /api/items/{item}/reopen`: clear a hold and re-open the item on
+/// its existing run (never a second run).
+fn reopen_item(path: &str) -> Option<String> {
+    item_write_segment(path, "/reopen")
+}
+
 /// The work item a pause POST path names (`/api/runs/{item}/pause` and
 /// `/api/items/{item}/pause`, with their `/api/v1/` spellings),
 /// percent-decoded; `None` for any other POST path.
@@ -8961,9 +9239,15 @@ fn add_run_controls(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let finishes = cache.fleet.by_run(home, reader);
-    if cache.rows.len() > WORKITEMS_CACHE_CAP {
-        cache.rows.clear();
-    }
+    let controls_now_ms = (system_now_f64() * 1000.0) as u64;
+    let control_holds = spiral_store::operator_hold_store::load_active_lossy(home, controls_now_ms);
+    spiral_core::operator_hold::retain_within_cap(
+        &mut cache.rows,
+        WORKITEMS_CACHE_CAP,
+        &control_holds,
+        controls_now_ms,
+        |key: &(PathBuf, ItemRef)| Some(key.1.to_string()),
+    );
     for (_, label, row) in rows {
         let Ok(item) = ItemRef::parse(label) else {
             continue;
@@ -14021,6 +14305,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
         ("GET", "/api/running_agents") => resource_route("lifecycle"), // issue #1709: same data, one fold
         ("GET", "/api/client") => resource_route("client"), // issue #1644: the bundled client state
         ("GET", "/api/workitems") => resource_route("workitems"),
+        ("GET", "/api/holds") => resource_route("workitems"), // issue #5965
         ("GET", "/api/scorecards") => resource_route("scorecards"),
         ("GET", "/api/experiments") => resource_route("experiments"),
         ("GET", "/api/metrics") => resource_route("metrics"),
@@ -14389,6 +14674,18 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     });
                 }
                 if let Some(item) = restore_item(path) {
+                    return Some(RoutePermission {
+                        action: "write",
+                        resource: "runs",
+                        item: Some(item),
+                        stream: false,
+                        field_scope: false,
+                    });
+                }
+                // Operator holds (issue #5965): park, snooze and re-open
+                // one work item - the same write scope the board's other
+                // per-item actions carry.
+                if let Some(item) = hold_item(path).or_else(|| reopen_item(path)) {
                     return Some(RoutePermission {
                         action: "write",
                         resource: "runs",
@@ -16036,6 +16333,10 @@ fn handle_conn(
             api_archive(options, retry_guard, &item, &request)
         } else if let Some(item) = restore_item(&path) {
             api_restore(options, retry_guard, &item, &request)
+        } else if let Some(item) = hold_item(&path) {
+            api_hold_set(options, &item, &request)
+        } else if let Some(item) = reopen_item(&path) {
+            api_hold_reopen(options, &item, &request)
         } else if let Some(item) = agent_archive_item(&path) {
             // The agent-run archival write (issue #2115).
             api_agent_archive(options, retry_guard, row_locks, &item, &request)
@@ -16293,6 +16594,8 @@ fn handle_conn(
         )
     } else if path == "/api/running_agents" {
         api_running_agents(options) // issue #1709
+    } else if path == "/api/holds" {
+        api_holds_get(options)
     } else if path == "/api/workitems" {
         // The field gate rides the caller's credential (issue #124):
         // every permission-mapped route computed one above, so the None
