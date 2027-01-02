@@ -514,6 +514,27 @@ pub struct Budgets {
     /// default 120). Zero refuses every provision.
     #[serde(default = "default_desktop_boot_seconds")]
     pub desktop_boot_seconds: u64,
+    /// How long after the agent's settle response a continuation window
+    /// stays open for post-settle background activity, in seconds
+    /// (issue #3075; default 30). Zero disables the quiet window: only an
+    /// explicit continuation or final signal keeps it open.
+    #[serde(default = "default_continuation_window_seconds")]
+    pub continuation_window_seconds: u64,
+    /// The maximum chained continuation runs per parent run (issue #3075;
+    /// default 3). Quiet gaps chain into one continuation run; this caps
+    /// explicit chained links. Zero opens no new chained continuation.
+    #[serde(default = "default_max_chained_continuations")]
+    pub max_chained_continuations: u64,
+}
+
+/// The default of `[budgets]` `continuation_window_seconds` (issue #3075).
+fn default_continuation_window_seconds() -> u64 {
+    crate::continuation::DEFAULT_CONTINUATION_WINDOW_SECS
+}
+
+/// The default of `[budgets]` `max_chained_continuations` (issue #3075).
+fn default_max_chained_continuations() -> u64 {
+    crate::continuation::DEFAULT_MAX_CHAINED_CONTINUATIONS
 }
 
 /// The default of the optional `[budgets]` `cooldown_seconds` (issue #40).

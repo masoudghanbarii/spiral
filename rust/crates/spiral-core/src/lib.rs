@@ -42,6 +42,7 @@ pub mod confidence_gate;
 pub mod connectors;
 pub mod context;
 pub mod context_usage;
+pub mod continuation;
 pub mod contract;
 pub mod cost;
 pub mod credential_resolution;
@@ -138,6 +139,7 @@ pub mod platform;
 /// validation the issue asks for (definition load and run queue).
 pub mod plugins;
 pub mod plural;
+pub mod post_settle_wire;
 pub mod pr_import;
 pub mod profiles;
 pub mod projects;

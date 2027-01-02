@@ -119,6 +119,8 @@ fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerCon
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
         command_deadline_seconds: 300,
+        continuation_window_seconds: spiral_core::continuation::DEFAULT_CONTINUATION_WINDOW_SECS,
+        max_chained_continuations: spiral_core::continuation::DEFAULT_MAX_CHAINED_CONTINUATIONS,
         // The quota pause's budget (issue #158): the tests' factory
         // count, one pause over it fails clean.
         quota_retries: 3,

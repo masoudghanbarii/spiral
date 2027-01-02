@@ -87,6 +87,9 @@ pub fn state_rank(state: ItemState) -> u8 {
 
         // Cancelled at dispatch before any run started (issue #6191)
         ItemState::Cancelled => 22,
+
+        // Post-settle continuation window open (issue #3075) — active work
+        ItemState::Settling => 23,
     }
 }
 
@@ -134,6 +137,7 @@ pub fn state_name(state: ItemState) -> &'static str {
         ItemState::Planning => "planning",
         ItemState::Building => "building",
         ItemState::Verifying => "verifying",
+        ItemState::Settling => "settling",
         ItemState::ReviewPending => "review_pending",
         ItemState::AwaitingInput => "awaiting_input",
         ItemState::Merged => "merged",

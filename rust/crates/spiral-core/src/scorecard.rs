@@ -544,13 +544,19 @@ fn score_run(
     let end = next_start.unwrap_or(None);
     let mut run_spans: Vec<&Span> = spans
         .iter()
-        .filter(|span| match span.run {
-            Some(span_run) => span_run == run,
-            None => match (start, span.ts_key(), end) {
-                (Some(start), Some(key), Some(end)) => key >= start && key < end,
-                (Some(start), Some(key), None) => key >= start,
-                _ => false,
-            },
+        .filter(|span| {
+            // Linked continuation spans carry `parent_run` and belong to this
+            // run's full activity window (issue #3075), even though their own
+            // `run` number is the continuation run's number.
+            crate::continuation::is_continuation_of(span, run)
+                || match span.run {
+                    Some(span_run) => span_run == run,
+                    None => match (start, span.ts_key(), end) {
+                        (Some(start), Some(key), Some(end)) => key >= start && key < end,
+                        (Some(start), Some(key), None) => key >= start,
+                        _ => false,
+                    },
+                }
         })
         .collect();
     run_spans.sort_by(|a, b| a.ts_key().cmp(&b.ts_key()).then_with(|| a.id.cmp(&b.id)));
@@ -958,6 +964,28 @@ fn score_run(
             }
         }
     };
+    // Post-settle continuation window (issue #3075): a run is never scored
+    // completed while its continuation window/run is still open — even when
+    // a `run_finished` span landed at settle. Once drained (window expiry or
+    // explicit final completion), `finished_ts` and `duration_s` measure the
+    // full activity window through final drain, not just the settle moment.
+    let cont_window_secs = crate::continuation::DEFAULT_CONTINUATION_WINDOW_SECS;
+    if crate::continuation::open_parent_runs(spans, None, cont_window_secs).contains(&run) {
+        card.finished_ts = None;
+        card.duration_s = None;
+        card.outcome = Outcome::InFlight;
+    } else if let Some(end_ts) = crate::continuation::finalized_end_ts(spans, run) {
+        if let Some((_, start_epoch)) = &started {
+            if let Some(end_epoch) = rfc3339_utc_to_epoch(&end_ts) {
+                let duration = end_epoch - start_epoch;
+                if duration.is_finite() {
+                    card.duration_s = Some(duration);
+                }
+            }
+        }
+        card.finished_ts = Some(end_ts);
+    }
+
     // The classification (issue #217): computed from the decided
     // outcome in the same fold, so a card can never carry a
     // classification its outcome disagrees with.

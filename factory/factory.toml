@@ -84,6 +84,12 @@ script_operations = 200
 max_desktops = 2
 desktop_disk_bytes = 21474836480
 desktop_boot_seconds = 120
+# issue #3075: post-settle continuation window and chained continuation cap.
+# A run stays `settling` (non-terminal) after its settle response until this
+# quiet window drains with no further activity; teardown is refused while any
+# continuation run is still open.
+continuation_window_seconds = 30
+max_chained_continuations = 3
 # issue #285: the fine-grained wall-clock deadline on one agent shell
 # command when the agent does not bound it itself - the prompt contract
 # names it, the builder environment carries it, and the command guard's

@@ -109,6 +109,13 @@ pub struct RunnerConfig {
     /// it, the builder environment carries it, the transcript scan
     /// judges against it. Every use clamps it to the attempt ceiling.
     pub command_deadline_seconds: u64,
+    /// `factory.budgets.continuation_window_seconds` (issue #3075): how long
+    /// after a settle response a continuation window stays open for
+    /// post-settle activity, in seconds.
+    pub continuation_window_seconds: u64,
+    /// `factory.budgets.max_chained_continuations` (issue #3075): the maximum
+    /// chained continuation runs per parent run before budget exhaustion.
+    pub max_chained_continuations: u64,
     /// `factory/prompts/builder.md`, read by the CLI before the jobs.
     pub template: String,
     /// `factory.instructions` (issue #5239): composed after the command
@@ -1453,6 +1460,8 @@ pub fn run_one(
         config
     } else {
         pinned_config = RunnerConfig {
+            continuation_window_seconds: config.continuation_window_seconds,
+            max_chained_continuations: config.max_chained_continuations,
             chain,
             ..config.clone()
         };
@@ -2081,6 +2090,8 @@ pub fn run_one(
             ) {
                 Some(chain) => {
                     bound_config = RunnerConfig {
+                        continuation_window_seconds: config.continuation_window_seconds,
+                        max_chained_continuations: config.max_chained_continuations,
                         chain,
                         ..config.clone()
                     };
@@ -3763,6 +3774,173 @@ pub fn run_one(
         ) {
             append(store, &span);
         }
+        // Post-settle continuation tracking (issue #3075): when the real
+        // agent wire stream produced output after its `stop` settle response,
+        // open (or chain into) ONE linked continuation run of this parent run
+        // and emit `post_settle_activity` spans for that output. The state
+        // fold and scorecard hold the parent in `Settling` while the window
+        // is open — never terminal. Because `run_one` reads the transcript of
+        // an exited agent process, the stream has ended by here: drain the
+        // quiet window once it has expired (or refuse further chained
+        // continuations at the factory `max_chained_continuations` budget) so
+        // the parent finalizes and teardown is allowed once — and only once —
+        // the continuation has closed. Streams with no post-settle output emit
+        // nothing here.
+        if let Some(dialect) = spiral_core::post_settle_wire::WireDialect::for_model(model.as_ref())
+        {
+            use spiral_core::continuation as cont;
+            let stream_lines: Vec<String> = transcript.lines().map(str::to_string).collect();
+            let det = spiral_core::post_settle_wire::detect_post_settle(dialect, &stream_lines);
+            if det.resumed() {
+                let window_secs = config.continuation_window_seconds;
+                // Whole-second timestamps strictly increasing in emission
+                // order so chronological span sorting never reorders a
+                // close span before its open/settle span.
+                let base_epoch = now().floor();
+                let mut last_epoch = base_epoch - (det.post_settle_indices.len() as f64 + 4.0);
+                let mut next_ts = |preferred: Option<String>| {
+                    let mut ep = preferred
+                        .as_deref()
+                        .and_then(spiral_core::scorecard::rfc3339_utc_to_epoch)
+                        .unwrap_or(last_epoch + 1.0);
+                    if ep <= last_epoch {
+                        ep = last_epoch + 1.0;
+                    }
+                    last_epoch = ep;
+                    iso(Some(ep)).unwrap_or_else(|| ts.clone())
+                };
+                let frame_ts_at = |idx: usize| -> Option<String> {
+                    stream_lines
+                        .get(idx)
+                        .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                        .and_then(|v| {
+                            v.get("timestamp")
+                                .and_then(|t| t.as_str())
+                                .map(str::to_string)
+                        })
+                };
+                let spans_now = store.read_item(item).spans;
+                let window_still_open =
+                    cont::open_parent_runs(&spans_now, None, window_secs).contains(&run);
+                if window_still_open
+                    || !spans_now.iter().any(|s| {
+                        s.kind == cont::AGENT_SETTLED_KIND && cont::parent_run_of(s) == Some(run)
+                    })
+                {
+                    if !spans_now.iter().any(|s| {
+                        s.kind == cont::AGENT_SETTLED_KIND && cont::parent_run_of(s) == Some(run)
+                    }) {
+                        let settle_ts = next_ts(frame_ts_at(det.post_settle_indices[0]));
+                        append(
+                            store,
+                            &cont::agent_settled_span(
+                                Some(item),
+                                run,
+                                window_secs,
+                                &settle_ts,
+                                version,
+                            ),
+                        );
+                    }
+                    let spans_now = store.read_item(item).spans;
+                    let runs = cont::continuation_runs(&spans_now);
+                    let open_cr = runs
+                        .iter()
+                        .find(|c| c.parent_run == run && c.open)
+                        .map(|c| c.run);
+                    let prior_count = runs.iter().filter(|c| c.parent_run == run).count() as u64;
+                    let cr_run = match open_cr {
+                        Some(cr) => Some(cr),
+                        None if config.max_chained_continuations == 0
+                            || prior_count >= config.max_chained_continuations =>
+                        {
+                            None
+                        }
+                        None => {
+                            let depth = prior_count + 1;
+                            let next_run = spans_now
+                                .iter()
+                                .filter_map(|s| s.run)
+                                .max()
+                                .unwrap_or(run)
+                                .max(run)
+                                + 1;
+                            let open_ts = next_ts(None);
+                            append(
+                                store,
+                                &cont::continuation_open_span(
+                                    Some(item),
+                                    run,
+                                    next_run,
+                                    window_secs,
+                                    depth,
+                                    None,
+                                    &open_ts,
+                                    version,
+                                ),
+                            );
+                            Some(next_run)
+                        }
+                    };
+                    if let Some(cr_run) = cr_run {
+                        for &idx in &det.post_settle_indices {
+                            let activity_ts = next_ts(frame_ts_at(idx));
+                            append(
+                                store,
+                                &cont::post_settle_span(
+                                    Some(item),
+                                    run,
+                                    cr_run,
+                                    None,
+                                    &activity_ts,
+                                    version,
+                                ),
+                            );
+                        }
+                    }
+                    // Drain the recorded stream's continuation window now
+                    // that the agent process has exited: activity past the
+                    // chain budget closes as `budget_exhausted`, otherwise
+                    // the quiet window expires at the last activity's
+                    // deadline and closes as `window_expired`.
+                    let after_activity = store.read_item(item).spans;
+                    let runs_now = cont::continuation_runs(&after_activity);
+                    let drain_epoch = if cr_run.is_none() {
+                        last_epoch
+                    } else {
+                        runs_now
+                            .iter()
+                            .filter(|cr| cr.parent_run == run && cr.open)
+                            .filter_map(|cr| cr.window_deadline_epoch(window_secs))
+                            .fold(last_epoch, f64::max)
+                    };
+                    if cr_run.is_none() {
+                        let budget_ts = iso(Some(drain_epoch)).unwrap_or_else(|| ts.clone());
+                        append(
+                            store,
+                            &cont::continuation_finalized_span(
+                                Some(item),
+                                run,
+                                None,
+                                cont::REASON_BUDGET_EXHAUSTED,
+                                &budget_ts,
+                                version,
+                            ),
+                        );
+                    } else {
+                        for due in cont::drain_due_spans(
+                            &after_activity,
+                            drain_epoch,
+                            window_secs,
+                            None,
+                            version,
+                        ) {
+                            append(store, &due);
+                        }
+                    }
+                }
+            }
+        }
         // The attempt's tokens and streaming time (issue #5292), read
         // first: the turns also name the model that answered (issue
         // #4935). An unreadable transcript records nothing and fails
@@ -5433,11 +5611,38 @@ fn finish_run_teardown(
     t_end: f64,
 ) {
     let mut teardown = CleanupRunner::new();
-    if let (Some(runtime), Some(lease)) = (runtime, sandbox_lease.take()) {
-        teardown.named(CleanupPhase::Cache, "fleet sandbox lease", move || {
-            runtime.teardown(lease, status, t_end);
-            Ok(())
-        });
+    // Continuation teardown gate (issue #3075): never tear down a sandbox
+    // while a continuation run or window is open after the parent's settle —
+    // that background work is still running in the sandbox. Leave the lease
+    // untaken so a later drain pass can reclaim it once continuation closes.
+    let cont_window_secs = config.continuation_window_seconds;
+    let item_spans_now = store.read_item(item).spans;
+    let teardown_refusal = spiral_core::continuation::session_teardown_check(
+        &item_spans_now,
+        Some(t_end),
+        cont_window_secs,
+    )
+    .err();
+    if let Some(refusal) = &teardown_refusal {
+        let defer_ts = iso(Some(t_end)).unwrap_or_default();
+        append(
+            store,
+            &spiral_core::continuation::teardown_deferred_span(
+                Some(item),
+                run,
+                &refusal.parent_runs,
+                &defer_ts,
+                &config.factory_version,
+            ),
+        );
+    }
+    if teardown_refusal.is_none() {
+        if let (Some(runtime), Some(lease)) = (runtime, sandbox_lease.take()) {
+            teardown.named(CleanupPhase::Cache, "fleet sandbox lease", move || {
+                runtime.teardown(lease, status, t_end);
+                Ok(())
+            });
+        }
     }
     if status != "checkpoint" {
         teardown.named(CleanupPhase::Stream, "in-flight label", || {

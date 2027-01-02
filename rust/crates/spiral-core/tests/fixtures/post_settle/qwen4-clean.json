@@ -1,0 +1,28 @@
+{
+  "frames": [
+    "{\"part\": {\"id\": \"part_msg_2579dab020014C0fcZ4o7UFkqg_0\", \"messageID\": \"msg_2579dab020014C0fcZ4o7UFkqg\", \"sessionID\": \"ses_da862cbe8ffewiAYLDUlBOoFVb\", \"text\": \"Good question \\u2014 that was my mistake. The skill's description says it should be \\\"consulted at the start of every task, regardless of what the task is,\\\" so I loaded it defensively. But looking at it, it's a set of safety guardrails (backup files before editing, confirm before actions, etc.) \\u2014 it's not something that helps with your actual request. It wasn't needed for fetching a GitHub issue URL.\\n\\nNow, the real issue: **the link you gave returns a 404**. Both the GitHub page and the API say the repo or issue doesn't exist:\\n\\n- `https://github.com/masoudghanbarii/NyxProtocol/issues/18` \\u2192 404\\n- `https://api.github.com/repos/masoudghanbarii/NyxProtocol/issues/18` \\u2192 404\\n\\nPossible reasons:\\n1. The repository or issue is **private** (I can't access it without auth)\\n2. The username or repo name is misspelled\\n3. The issue number is wrong\\n\\nCould you double-check the URL? If it's a private repo, you could paste the issue content here and I can work with it directly.\", \"type\": \"text\"}, \"sessionID\": \"ses_da862cbe8ffewiAYLDUlBOoFVb\", \"timestamp\": \"2026-12-08T21:44:40.452Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_2579dab020014C0fcZ4o7UFkqg\", \"reason\": \"stop\", \"sessionID\": \"ses_da862cbe8ffewiAYLDUlBOoFVb\", \"tokens\": {\"cache\": {\"read\": 9438, \"write\": 0}, \"input\": 25, \"output\": 283, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_da862cbe8ffewiAYLDUlBOoFVb\", \"timestamp\": \"2026-12-08T21:44:45.993Z\", \"type\": \"step_finish\"}"
+  ],
+  "model": "llamacpp/qwen4",
+  "program": "opencode",
+  "provenance": {
+    "kind": "real_provider_session",
+    "note": "Frames serialized verbatim from recorded assistant text parts, recorded finish/tokens step-finish fields, and recorded synthetic wake-up prompts; timestamps are recorded epoch ms rendered as RFC3339.",
+    "source_message_seq_range": [
+      50,
+      51
+    ],
+    "source_session_id": "ses_da862cbe8ffewiAYLDUlBOoFVb",
+    "store": "opencode.db (OpenCode session_message/session_part, read-only)",
+    "wire_format": "opencode --format json"
+  },
+  "recorded_gap_after_settle_s": 0.0,
+  "recorded_ground_truth": {
+    "post_settle_output_indices": [],
+    "settle_frame_indices": [
+      1
+    ]
+  },
+  "schema": "spiral-post-settle-corpus/v1",
+  "session_id": "ses_da862cbe8ffewiAYLDUlBOoFVb"
+}

@@ -187,7 +187,7 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // ● the gold: something is moving (planning, building, verifying)
         ItemState::Planning => t::GOLD_400,
         ItemState::Building => t::GOLD_400,
-        ItemState::Verifying => t::INFO,
+        ItemState::Verifying | ItemState::Settling => t::INFO,
         // The review gate (issue #129): verification-adjacent, waiting
         // on a human - the verifying hue, read "held for review".
         ItemState::ReviewPending => t::INFO,

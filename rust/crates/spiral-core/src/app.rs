@@ -164,7 +164,9 @@ impl StateGroup {
 /// `ItemState` variant is a compile error here until it is placed.
 pub fn group_of(state: ItemState) -> StateGroup {
     match state {
-        ItemState::Planning | ItemState::Building | ItemState::Verifying => StateGroup::Running,
+        ItemState::Planning | ItemState::Building | ItemState::Verifying | ItemState::Settling => {
+            StateGroup::Running
+        }
         // The review gate (issue #129): waiting on a human, not moving.
         // A split (issue #217) waits for the rest of the work the same
         // way - a partial run is not done and not failed. A checkpoint
@@ -572,6 +574,9 @@ pub struct TimelineGroup {
     /// The run number the group is named by; `None` for the group before
     /// the first run (and for a runless span no time window fits).
     pub run: Option<u64>,
+    /// When this group is a linked continuation run, the parent run it
+    /// continues (issue #3075). `None` for root runs and the runless group.
+    pub parent_run: Option<u64>,
     /// The run's display label (issue #117): the automation's own name
     /// when the run's `run_started` metadata carried one, `None` for the
     /// built-in naming. The header prefers it; board placement stays
@@ -618,13 +623,44 @@ pub struct ItemDetail {
 /// its own; a runless span without a usable sort key cannot sit in a
 /// window, so it shows in the `run: None` group too. Pure: takes data
 /// and returns data.
+/// The parent run of a continuation run number, read from `attrs.parent_run`
+/// on its spans (never the run itself).
+fn continuation_parent_for_run(spans: &[Span], run: u64) -> Option<u64> {
+    for span in spans {
+        if span.run != Some(run) {
+            continue;
+        }
+        let is_cont_kind = matches!(
+            span.kind.as_str(),
+            crate::continuation::POST_SETTLE_KIND
+                | crate::continuation::CONTINUATION_OPEN_KIND
+                | crate::continuation::CONTINUATION_FINALIZED_KIND
+        );
+        if !is_cont_kind {
+            continue;
+        }
+        if let Some(p) = span
+            .attrs
+            .get(crate::continuation::PARENT_RUN_ATTR)
+            .and_then(Value::as_u64)
+        {
+            if p != run {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
     // The run windows, drawn exactly as the scorecard draws them: one
     // per run number with a `run_started` span, each opening at its
     // earliest start, the next run's start closing it.
     let mut starts: Vec<(Option<TsKey>, &str, u64)> = spans
         .iter()
-        .filter(|span| span.kind == "run_started")
+        .filter(|span| {
+            span.kind == "run_started" || span.kind == crate::continuation::CONTINUATION_OPEN_KIND
+        })
         .filter_map(|span| span.run.map(|run| (span.ts_key(), span.id.as_str(), run)))
         .collect();
     starts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
@@ -671,8 +707,12 @@ pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
             (
                 key,
                 TimelineGroup {
+                    parent_run: continuation_parent_for_run(spans, run),
                     run: Some(run),
-                    label: automation_label(spans, run),
+                    label: automation_label(spans, run).or_else(|| {
+                        continuation_parent_for_run(spans, run)
+                            .map(|p| format!("continuation of run {p}"))
+                    }),
                     rows,
                 },
             )
@@ -703,6 +743,7 @@ pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
         groups.push((
             key,
             TimelineGroup {
+                parent_run: None,
                 run: None,
                 label: None,
                 rows: before,
@@ -714,6 +755,7 @@ pub fn timeline(spans: &[Span]) -> Vec<TimelineGroup> {
         groups.push((
             key,
             TimelineGroup {
+                parent_run: continuation_parent_for_run(spans, run),
                 run: Some(run),
                 label: None, // no `run_started` named this run
                 rows,
@@ -780,6 +822,46 @@ fn row_of(span: &Span) -> TimelineRow {
 /// kind. Missing attrs read as nothing, never as an error. Pure.
 pub fn summary(span: &Span) -> String {
     match span.kind.as_str() {
+        crate::continuation::POST_SETTLE_KIND => {
+            let parent = crate::continuation::parent_run_of(span);
+            match parent {
+                Some(p) => format!("post-settle activity · continuation of run {p}"),
+                None => "post-settle activity".to_string(),
+            }
+        }
+        crate::continuation::CONTINUATION_OPEN_KIND => {
+            let parent = crate::continuation::parent_run_of(span);
+            match (span.run, parent) {
+                (Some(cr), Some(p)) if cr != p => {
+                    format!("continuation run {cr} opened · linked to parent run {p}")
+                }
+                (Some(cr), _) => format!("continuation run {cr} opened"),
+                _ => "continuation opened".to_string(),
+            }
+        }
+        crate::continuation::CONTINUATION_FINALIZED_KIND => {
+            let reason =
+                attr_str(&span.attrs, "reason").unwrap_or_else(|| "window_expired".to_string());
+            match crate::continuation::parent_run_of(span) {
+                Some(p) => format!("continuation finalized ({reason}) · parent run {p}"),
+                None => format!("continuation finalized ({reason})"),
+            }
+        }
+        crate::continuation::AGENT_SETTLED_KIND => {
+            let secs = span
+                .attrs
+                .get(crate::continuation::WINDOW_SECS_ATTR)
+                .and_then(Value::as_u64)
+                .unwrap_or(crate::continuation::DEFAULT_CONTINUATION_WINDOW_SECS);
+            format!("agent settled · continuation window {secs}s")
+        }
+        crate::continuation::AGENT_FINAL_KIND => match crate::continuation::parent_run_of(span) {
+            Some(p) => format!("agent explicit final completion · run {p}"),
+            None => "agent explicit final completion".to_string(),
+        },
+        crate::continuation::TEARDOWN_DEFERRED_KIND => {
+            "session teardown held · continuation open".to_string()
+        }
         "run_started" => match (span.run, attr_str(&span.attrs, "model")) {
             (Some(run), Some(model)) => format!("run {run} started with {model}"),
             (Some(run), None) => format!("run {run} started"),
@@ -2090,7 +2172,7 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
                 },
             ],
         },
-        Some(ItemState::Building) => HintSet {
+        Some(ItemState::Building | ItemState::Settling) => HintSet {
             hints: vec![
                 KeyHint {
                     key: "Enter",
@@ -6258,7 +6340,9 @@ fn step_selection(state: &mut AppState, direction: isize) {
 /// forces the test list to grow in the same commit.
 pub fn glyph(state: ItemState) -> &'static str {
     match state {
-        ItemState::Planning | ItemState::Building | ItemState::Verifying => "●",
+        ItemState::Planning | ItemState::Building | ItemState::Verifying | ItemState::Settling => {
+            "●"
+        }
         // A split (issue #217) waits for the rest of its work; a
         // checkpoint pause (issue #160) waits the review gate's wait -
         // on the human's answer.
@@ -6501,11 +6585,12 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 22] = [
+    const ALL_STATES: [ItemState; 23] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
         ItemState::Verifying,
+        ItemState::Settling,
         ItemState::ReviewPending,
         ItemState::Merged,
         ItemState::Released,
@@ -6707,7 +6792,10 @@ mod tests {
         for state in ALL_STATES {
             match glyph(state) {
                 "●" => assert!(
-                    matches!(state, ItemState::Building | ItemState::Verifying),
+                    matches!(
+                        state,
+                        ItemState::Building | ItemState::Verifying | ItemState::Settling
+                    ),
                     "● is only for running states, saw {state:?}"
                 ),
                 "○" => assert!(
@@ -7808,6 +7896,7 @@ mod tests {
         assert_eq!(group_header(&groups[0], &cards), format!("Run 11 · {word}"));
         // A run the scorecard does not know keeps its number alone …
         let unknown = TimelineGroup {
+            parent_run: None,
             run: Some(14),
             label: None,
             rows: Vec::new(),
@@ -7815,6 +7904,7 @@ mod tests {
         assert_eq!(group_header(&unknown, &cards), "Run 14");
         // … and the runless lead keeps its words.
         let before = TimelineGroup {
+            parent_run: None,
             run: None,
             label: None,
             rows: Vec::new(),
@@ -11115,6 +11205,8 @@ mod tests {
                 version: String::new(),
                 modes: Vec::new(),
                 budgets: Budgets {
+                    continuation_window_seconds: 30,
+                    max_chained_continuations: 3,
                     retries_per_item: 0,
                     run_minutes: 0,
                     runs_per_hour: 0,

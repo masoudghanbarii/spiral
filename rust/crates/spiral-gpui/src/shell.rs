@@ -1134,6 +1134,7 @@ pub(crate) fn state_parts(
     };
     let color = match state {
         ItemState::Planning | ItemState::Building => crate::theme::GOLD400,
+        ItemState::Settling => crate::theme::INFO,
         ItemState::Verifying => crate::theme::INFO,
         ItemState::Seen
         | ItemState::Queued

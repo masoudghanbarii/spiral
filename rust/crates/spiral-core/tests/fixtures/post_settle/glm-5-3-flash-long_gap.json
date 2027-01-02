@@ -1,0 +1,42 @@
+{
+  "frames": [
+    "{\"part\": {\"id\": \"part_msg_25cc1ac5b0015eTv6voCX0KNr0_0\", \"messageID\": \"msg_25cc1ac5b0015eTv6voCX0KNr0\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"text\": \"Watching PR #37's CI in the background \\u2014 will report back when the checks conclude.\", \"type\": \"text\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:42:06.174Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_25cc1ac5b0015eTv6voCX0KNr0\", \"reason\": \"stop\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"tokens\": {\"cache\": {\"read\": 42624, \"write\": 0}, \"input\": 600, \"output\": 20, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:42:07.144Z\", \"type\": \"step_finish\"}",
+    "{\"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:42:07.150Z\", \"type\": \"session.idle\"}",
+    "{\"part\": {\"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"synthetic\": true, \"text\": \"<background-result kind=\\\"shell\\\" id=\\\"sh_25cc1ac2c001ZZS0Tld45R0Jzy\\\" state=\\\"completed\\\" command=\\\"gh pr checks 37 --watch --fail-fast 2>&1 | tail -12\\\">\\nfull test suites / pytest broker suite (full)\\tpass\\t3m48s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690088346\\t\\nfull test suites / pytest root suite (full)\\tpass\\t1m39s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690088213\\t\\nfull test suites / vitest chart-engine suite (full)\\tpass\\t29s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690087915\\t\\nfull test suites / vitest web suite (full)\\tpass\\t3m12s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690087902\\t\\npython sources compile\\tpass\\t8s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690087906\\t\\ncompose config valid\\tpass\\t12s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690088623\\t\\ndashboard typecheck\\tpass\\t1m1s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690087345\\t\\nfull test suites / pytest broker suite (full)\\tpass\\t3m48s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690088346\\t\\nfull test suites / pytest root suite (full)\\tpass\\t1m39s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690088213\\t\\nfull test suites / vitest chart-engine suite (full)\\tpass\\t29s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690087915\\t\\nfull test suites / vitest web suite (full)\\tpass\\t3m12s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690087902\\t\\npython sources compile\\tpass\\t8s\\thttps://github.com/masoudghanbarii/NyxProtocol/actions/runs/48412065358/job/148690087906\\t\\n\\n</background-result>\", \"type\": \"text\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:14.687Z\", \"type\": \"text\"}",
+    "{\"part\": {\"id\": \"part_msg_25ccaf573001TvHRFko6PeaWPz_4\", \"messageID\": \"msg_25ccaf573001TvHRFko6PeaWPz\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"text\": \"All 7 checks green. Merging:\", \"type\": \"text\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:14.712Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_25ccaf573001TvHRFko6PeaWPz\", \"reason\": \"tool-calls\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"tokens\": {\"cache\": {\"read\": 43008, \"write\": 0}, \"input\": 862, \"output\": 253, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:21.108Z\", \"type\": \"step_finish\"}",
+    "{\"part\": {\"messageID\": \"msg_25ccb0e7c001Ysq2EnQB6C0wnX\", \"reason\": \"tool-calls\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"tokens\": {\"cache\": {\"read\": 43648, \"write\": 0}, \"input\": 571, \"output\": 71, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:23.309Z\", \"type\": \"step_finish\"}",
+    "{\"part\": {\"id\": \"part_msg_25ccb1716001GWMqT9Nc9Pu27M_7\", \"messageID\": \"msg_25ccb1716001GWMqT9Nc9Pu27M\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"text\": \"PR #37 merged; issue #35 auto-closed by the merge. Final report:\", \"type\": \"text\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:23.320Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_25ccb1716001GWMqT9Nc9Pu27M\", \"reason\": \"tool-calls\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"tokens\": {\"cache\": {\"read\": 44032, \"write\": 0}, \"input\": 282, \"output\": 507, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:27.318Z\", \"type\": \"step_finish\"}",
+    "{\"part\": {\"id\": \"part_msg_25ccb26be001cb7XuuuazK7F70_9\", \"messageID\": \"msg_25ccb26be001cb7XuuuazK7F70\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"text\": \"Done.\\n\\n- **PR #37** \\u2014 `test(#35): harden the two runner-load-flaked timing tests` \\u2014 squash-merged to `master` at 21:52 UTC, all 7 CI checks green (incl. `vitest web suite (full)`), issue #35 **CLOSED**.\\n- **Evidence-driven hardening**: pulled the failed-run logs before touching tests. Morning flake (run 48179210336) was `waitFor.timeout` at `emaWarmup.test.tsx:190` (`expected 500 to be 850`) **at its existing 5000ms** under load \\u2192 that test's waits \\u2192 10s, test window \\u2192 30s. Evening flake (`ValueInvestmentTab` `value-no-survivors`) was a default ~1s `waitFor` \\u2192 explicit 5s + 15s test window.\\n- **Part 1 not shipped by me**: the `test-suites.yml` concurrency block is a GitHub Actions workflow edit, which this run's hard limits explicitly forbid. The exact 3-line YAML and the live-collision evidence (3 gate-proof dispatches at 21:27:01\\u201306, two executing concurrently) are documented on PR #37 for a maintainer follow-up commit.\\n- Reporter used: 2 progress comments + 1 final summary (under the 4 limit).\", \"type\": \"text\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:27.328Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_25ccb26be001cb7XuuuazK7F70\", \"reason\": \"stop\", \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"tokens\": {\"cache\": {\"read\": 44160, \"write\": 0}, \"input\": 673, \"output\": 302, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_da3402a11ffeq26if7l6ejwSeR\", \"timestamp\": \"2026-12-09T21:52:29.177Z\", \"type\": \"step_finish\"}"
+  ],
+  "model": "ollama-cloud/glm-5.3-flash:cloud",
+  "program": "opencode",
+  "provenance": {
+    "kind": "real_provider_session",
+    "note": "Frames serialized verbatim from recorded assistant text parts, recorded finish/tokens step-finish fields, and recorded synthetic wake-up prompts; timestamps are recorded epoch ms rendered as RFC3339.",
+    "source_message_seq_range": [
+      356,
+      398
+    ],
+    "source_session_id": "ses_da3402a11ffeq26if7l6ejwSeR",
+    "store": "opencode.db (OpenCode session_message/session_part, read-only)",
+    "wire_format": "opencode --format json"
+  },
+  "recorded_gap_after_settle_s": 607.568,
+  "recorded_ground_truth": {
+    "post_settle_output_indices": [
+      4,
+      7,
+      9
+    ],
+    "settle_frame_indices": [
+      1,
+      10
+    ]
+  },
+  "schema": "spiral-post-settle-corpus/v1",
+  "session_id": "ses_da3402a11ffeq26if7l6ejwSeR"
+}
