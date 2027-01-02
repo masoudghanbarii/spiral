@@ -29,6 +29,7 @@ const NOW: f64 = 1_700_000_000.0;
 
 fn factory() -> Factory {
     let mut f = Factory {
+        attachment_policy: Default::default(),
         instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
@@ -120,6 +121,7 @@ fn factory() -> Factory {
         delivery_limits: Default::default(),
         governance_intake: None,
         target: vec![Target {
+            attachment_policy: None,
             plugins: Vec::new(),
             identity: None,
             agent: None,
@@ -258,6 +260,8 @@ fn runner_config() -> RunnerConfig {
         runner_default: String::new(),
     };
     let mut c: RunnerConfig = RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,

@@ -373,6 +373,8 @@ fn the_timeline_group_carries_the_whole_label_and_the_header_leads_with_it() {
 /// header assertions below read.
 fn answered(run: u64) -> Scorecard {
     Scorecard {
+        cross_run_attachment_attempts: 0,
+        attachment_shadow_attempts: 0,
         last_reply: None,
         failure_cause: None,
         reason_class: None,

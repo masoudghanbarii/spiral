@@ -195,6 +195,11 @@ fn score_prints_lines_records_spans_and_is_idempotent() {
             "verdicts_failed",
             "action_failures",
             "action_ambiguous",
+            // Per-run attachment isolation signal (issue #1720): both
+            // counts always serialize (`#[serde(default)]`), right after
+            // the action failure counts.
+            "cross_run_attachment_attempts",
+            "attachment_shadow_attempts",
             "duration_s",
             "time_to_green_s",
             "outcome",

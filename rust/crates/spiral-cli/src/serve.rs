@@ -2796,11 +2796,20 @@ fn running_agents_payload(options: &Options, now: f64) -> Value {
     // The work-item states: fold each item's spans (the same read
     // /api/workitems does) and keep only the running ones.
     let mut states: Vec<(String, String)> = Vec::new();
+    let mut attachment_views: Vec<Value> = Vec::new();
     if let Ok(store) = TraceStore::open(spiral_home()) {
         if let Ok(items) = store.list_items() {
             for item in items {
                 let trace = store.read_item(&item);
                 let view = spiral_core::state::fold(&trace.spans);
+                for run_att in &view.run_attachments {
+                    if let Ok(mut v) = serde_json::to_value(run_att) {
+                        if let Some(map) = v.as_object_mut() {
+                            map.insert("item".into(), serde_json::json!(item.to_string()));
+                        }
+                        attachment_views.push(v);
+                    }
+                }
                 let Some(state) = view.state else { continue };
                 let Some(phase) = spiral_core::running::phase_of_state(state) else {
                     continue;
@@ -2820,6 +2829,8 @@ fn running_agents_payload(options: &Options, now: f64) -> Value {
             "owners".into(),
             run_owners(&spiral_home(), &snapshot.agents),
         );
+        // Exactly which attachments each run's folded manifest allows (issue #1720).
+        o.insert("attachments".into(), Value::Array(attachment_views));
     }
     body
 }
@@ -6774,6 +6785,65 @@ fn api_item_graph(options: &Options, item_text: &str) -> Vec<u8> {
 /// certain, and `state` says why; a failing Git is a `502`, never an
 /// earlier answer. The branch the trace recorded at dispatch (the
 /// checkout's, not the worktree's) rides apart under `recorded`.
+/// GET /api/items/{item}/attachments (issue #1720) - the run-scoped
+/// attachment manifests the fold recorded (exactly what each run was
+/// allowed to read) plus per-run isolation counters. Read-only.
+fn api_item_attachments(options: &Options, item_text: &str) -> Vec<u8> {
+    let json = |code: u16, value: Value| {
+        send(
+            code,
+            value.to_string().as_bytes(),
+            "application/json; charset=utf-8",
+        )
+    };
+    let item = match ItemRef::parse(item_text) {
+        Ok(item) => item,
+        Err(e) => {
+            return json(
+                400,
+                serde_json::json!({"error": "bad_item", "message": format!("{item_text}: {e}")}),
+            )
+        }
+    };
+    let home = resolve_home(options);
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return json(
+                500,
+                serde_json::json!({"error": "store_unavailable", "message": e.to_string()}),
+            )
+        }
+    };
+    let trace = store.read_item(&item);
+    let manifests = spiral_core::attachment::fold_run_attachments(&trace.spans);
+    let cross_run_attempts =
+        spiral_core::attachment::cross_run_attachment_attempts(&trace.spans, None);
+    let shadow_attempts = spiral_core::attachment::shadow_attachment_attempts(&trace.spans, None);
+    let cards: Vec<Value> = spiral_core::scorecard::scorecards(&trace.spans)
+        .into_iter()
+        .map(|c| {
+            serde_json::json!({
+                "run": c.run,
+                "factory": c.factory,
+                "outcome": c.outcome,
+                "cross_run_attachment_attempts": c.cross_run_attachment_attempts,
+                "attachment_shadow_attempts": c.attachment_shadow_attempts,
+            })
+        })
+        .collect();
+    json(
+        200,
+        serde_json::json!({
+            "item": item.to_string(),
+            "manifests": manifests,
+            "cross_run_attachment_attempts": cross_run_attempts,
+            "attachment_shadow_attempts": shadow_attempts,
+            "scorecards": cards,
+        }),
+    )
+}
+
 fn api_item_branch(options: &Options, item_text: &str) -> Vec<u8> {
     let json = |code: u16, value: Value| {
         send(
@@ -14730,6 +14800,17 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
                     field_scope: false,
                 });
             }
+            // Per-run attachment manifests and isolation counts (issue
+            // #1720): rides the item's `workitems` read scope.
+            if let Some(item) = item_segment(path, "/api/items/", "/attachments") {
+                return Some(RoutePermission {
+                    action: "read",
+                    resource: "workitems",
+                    item: Some(item),
+                    stream: false,
+                    field_scope: false,
+                });
+            }
             // The live branch of one work item's worktree (issue #4687):
             // `read:branch`, item-scoped like the other reads.
             if let Some(item) = item_segment(path, "/api/items/", "/branch") {
@@ -16530,6 +16611,8 @@ fn handle_conn(
         api_item_graph(options, &item) // issue #1775
     } else if let Some(item) = item_segment(&path, "/api/items/", "/diff") {
         api_item_diff(options, &item) // issue #1567
+    } else if let Some(item) = item_segment(&path, "/api/items/", "/attachments") {
+        api_item_attachments(options, &item)
     } else if let Some(item) = item_segment(&path, "/api/items/", "/branch") {
         api_item_branch(options, &item) // issue #4687
     } else if let Some(item) = item_segment(&path, "/api/items/", "/eligibility") {

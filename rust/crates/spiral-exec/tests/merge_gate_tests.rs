@@ -82,6 +82,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// table at all - the gate inert).
 fn config_with_merge(table: Option<&str>) -> RunnerConfig {
     RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,

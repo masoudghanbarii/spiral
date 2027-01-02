@@ -916,6 +916,8 @@ fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
 fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -> RunnerConfig {
     let _ = revoked;
     RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,
@@ -971,6 +973,8 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
 
 fn no_proxy_config() -> RunnerConfig {
     RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,

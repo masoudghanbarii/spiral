@@ -68,6 +68,7 @@ fn done_keys(keys: &[&str]) -> std::collections::HashSet<String> {
 /// in V2; the signature keeps the factory in, per ADR-0001 D5).
 fn empty_factory() -> Factory {
     Factory {
+        attachment_policy: Default::default(),
         instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),
@@ -1328,6 +1329,7 @@ fn the_standing_merge_waits_for_the_gated_review_round() {
     // completes it.
     let mut factory = empty_factory();
     factory.target.push(spiral_core::factory::Target {
+        attachment_policy: None,
         plugins: Vec::new(),
         identity: None,
         agent: None,
