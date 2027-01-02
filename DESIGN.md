@@ -55,6 +55,7 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | Parked     | ⚡     | warning   |
 | Failed     | ⚡     | error     |
 | RolledBack | ⚡     | error     |
+| Cancelled  | ⚡     | warning   |
 | Interrupted | ⚡    | warning   |
 | Partial    | ○     | info      |
 | Stopped    | ⚡    | warning   |

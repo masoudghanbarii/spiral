@@ -524,6 +524,7 @@ impl Desk<'_> {
             session: None,
             key: key.as_deref(),
             mcp: mcp.as_ref(),
+            run_id: spiral_core::filled_values::ambient_run_id(),
             limit: LONGEST,
             log: &mut log,
             stop: self.work.stop,

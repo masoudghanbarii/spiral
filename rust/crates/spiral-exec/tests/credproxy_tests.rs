@@ -1513,7 +1513,7 @@ fn serve_pins_each_dispatch_and_skips_a_duplicate_delivery() {
     let mut now = clock(&curve);
 
     let served = serve(
-        &queue, &gh, &agent, &trace, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &trace, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 3, "every job ran, pinned or not");

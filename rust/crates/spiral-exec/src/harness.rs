@@ -38,6 +38,10 @@ pub struct Job<'a> {
     pub key: Option<&'a str>,
     /// The MCP servers it is given.
     pub mcp: Option<&'a Delivery>,
+    /// The run this agent execution belongs to, if any: injected secrets
+    /// meeting the minimum length are held in the in-memory filled-values
+    /// registry under this id and purged when `run` returns (issue #1641).
+    pub run_id: Option<u64>,
     pub limit: Duration,
     /// Each line it says, with secrets struck out.
     pub log: &'a mut dyn Write,
@@ -244,9 +248,41 @@ fn give(
 /// Tells one job's window record from the next.
 static WINDOWS: AtomicU64 = AtomicU64::new(0);
 
+/// Teardown guard for the in-memory filled-values registry (issue #1641):
+/// drops on every exit path of [`run`] (success, failure, `?`) so no entry
+/// outlives the run that injected it.
+struct RunSecretsGuard {
+    run_id: Option<u64>,
+}
+
+impl Drop for RunSecretsGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.run_id {
+            spiral_core::filled_values::purge_live_run(id);
+        }
+    }
+}
+
 /// Run the agent to its end, and end every command it left behind.
 pub fn run(job: Job) -> Result<Said, String> {
     let title = job.agent.program.title();
+    let run_id = job
+        .run_id
+        .or_else(spiral_core::filled_values::ambient_run_id);
+    let _secrets_guard = RunSecretsGuard { run_id };
+    if let Some(id) = run_id {
+        // Memory-only registration (never on disk). Values below the minimum
+        // length are refused registration and simply stay out of the global
+        // matcher; `unkeyed` below still strips the agent's own key locally.
+        if let Some(key) = job.key {
+            let _ = spiral_core::filled_values::inject_live(id, key);
+        }
+        if let Some(given) = job.mcp {
+            for (_, value) in &given.env {
+                let _ = spiral_core::filled_values::inject_live(id, value.as_str());
+            }
+        }
+    }
     let mut command = command(job.agent, job.may, job.session, job.dir, job.key, job.mcp)?;
     let none = Delivery::default();
     let mcp = job.mcp.unwrap_or(&none);
@@ -303,7 +339,17 @@ pub fn run(job: Job) -> Result<Said, String> {
         keys.iter()
             .fold(text.to_string(), |text, key| text.replace(key, "[key]"))
     };
-    let struck = |text: &str| redact(&unkeyed(text));
+    // Build the run's live-value matcher once for the whole stream (issue
+    // #1641): log lines, refused commands, failure reasons and returned
+    // text all pass through this run's matcher plus pattern `redact`.
+    let stream_scrubber = run_id.and_then(spiral_core::filled_values::live_run_scrubber_if_live);
+    let struck = |text: &str| {
+        let base = redact(&unkeyed(text));
+        match &stream_scrubber {
+            Some(scrubber) => scrubber.scrub(&base),
+            None => base,
+        }
+    };
     let end = Instant::now() + job.limit;
     let mut said = Said {
         mcp: mcp.names.clone(),
@@ -313,9 +359,12 @@ pub fn run(job: Job) -> Result<Said, String> {
         let _ = writeln!(job.log, "MCP servers given: {}", said.mcp.join(", "));
     }
     let mut hear = |line: String| {
+        // Feed the parser the unkeyed line as before; every boundary it
+        // leaves by is still scrubbed (`job.log` below, and `struck` on
+        // `said.text` / error returns at exit, both including live values).
         let line = unkeyed(&line);
         said.hear(job.agent.program, &line);
-        let _ = writeln!(job.log, "{}", redact(&line));
+        let _ = writeln!(job.log, "{}", struck(&line));
     };
     // The program's own end counts, not that of its output: it may close
     // that early, and a command it left behind may hold it open.
@@ -348,8 +397,8 @@ pub fn run(job: Job) -> Result<Said, String> {
         }
     }
     for tried in refused {
-        let line = unkeyed(&tried.command);
-        let _ = writeln!(job.log, "blocked window ({}): {line}", tried.reason);
+        let line = struck(&tried.command);
+        let _ = writeln!(job.log, "blocked window ({}): {line}", struck(tried.reason));
     }
     let status: std::process::ExitStatus = status?;
     if let Some(why) = &said.error {
@@ -433,6 +482,7 @@ mod tests {
             session: None,
             key: Some("sesame"),
             mcp: None,
+            run_id: None,
             limit: Duration::from_millis(limit),
             log,
             stop: &|| false,
@@ -635,6 +685,7 @@ mod tests {
             session: None,
             key: None,
             mcp: None,
+            run_id: None,
             limit: Duration::from_secs(5),
             log: &mut log,
             stop: &|| false,

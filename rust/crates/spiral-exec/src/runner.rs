@@ -6741,6 +6741,30 @@ pub fn reconcile_retries(
 /// does - the shipped thread waits on the queue's condvar (bounded,
 /// re-checking `stop`), the tests' park is a no-op while their `stop`
 /// closes in after the last job. Returns the runs served.
+/// Dispatch-boundary sender re-validation (issue #6191): when `revalidate`
+/// is `Some(check)`, every job leaving the queue — including queued
+/// follow-up items that carry a sender's answer or choice (`issue_comment`
+/// jobs with their own payload and sender) — is re-validated individually
+/// at its own dequeue, immediately before [`run_one`] could spawn an
+/// agent, create a worktree, branch or pull request, or touch
+/// labels/comments.
+///
+/// On a negative look (`check` returns `Some(reason)`):
+/// - the job has already left the queue (`try_pop` removed it) and is
+///   NEVER requeued — it leaves visibly rather than lingering pending;
+/// - a `job_cancelled` span carrying `attrs.reason` is appended to the
+///   trace store, so the state fold moves the item `Queued` -> `Cancelled`
+///   with `ItemView::cancel_reason` set;
+/// - `run_one` is never called: no lease is requested, `queue.current`
+///   (the single in-flight execution slot) is never set, no process is
+///   spawned, and the slot is free for the next job on the next pass;
+/// - the run id is never pushed into `view.runs` (the span's `run` field
+///   is `None`), so scorecards never absorb a run that never ran.
+///
+/// The dispatch-boundary hook runs holding NO queue mutex (lock-order
+/// audit in the loop body below).
+pub type DispatchRevalidation<'a> = &'a dyn Fn(&IntakeJob) -> Option<String>;
+
 #[allow(clippy::too_many_arguments)]
 pub fn serve(
     queue: &JobQueue,
@@ -6752,6 +6776,7 @@ pub fn serve(
     stop: &mut dyn FnMut() -> bool,
     now: &mut dyn FnMut() -> f64,
     park_idle: bool,
+    revalidate: Option<DispatchRevalidation<'_>>,
 ) -> u64 {
     let mut served = 0u64;
     // Run control (issue #4678): the store look, the held queue a
@@ -7152,6 +7177,38 @@ pub fn serve(
             }
             continue;
         };
+        // Dispatch-boundary lock-order audit (issue #6191):
+        // `queue.try_pop()` above already released `inner.jobs`'s mutex
+        // before returning (its guard drops inside `try_pop`), and
+        // `inner.current` is only locked inside `run_one` / `set_current`
+        // below. So `check(&job)` runs holding NO queue mutex, NO intake
+        // state lock (the runner never holds `IntakeState`), NO
+        // credential-lease lock and NO assignment-rotation lock. The only
+        // lock taken on the cancel path is the trace store's internal
+        // append lock — released before the next `try_pop` — matching the
+        // producer's order (intake releases `jobs` in `push` before
+        // appending spans, never holding `jobs` across `store.append`).
+        // A job queued behind a message whose handling holds a lock can
+        // therefore never deadlock this dispatcher, and the second look
+        // cannot block on anything the waiting job itself holds.
+        if let Some(check) = revalidate {
+            if let Some(reason) = check(&job) {
+                let ts = iso(Some(now())).unwrap_or_default();
+                let span = spiral_core::intake::job_cancelled_span(
+                    &job,
+                    run,
+                    &reason,
+                    &ts,
+                    &config.factory_version,
+                );
+                append(store, &span);
+                eprintln!(
+                    "spiral runner: cancelled queued job {} (run {run}) at dispatch: {reason}",
+                    job.item
+                );
+                continue;
+            }
+        }
         // The dequeue-time pin (issues #107, #210): the rotation hands
         // the dequeued run its agent, and the run's credential lease
         // rides that agent's credential for the run's whole duration.

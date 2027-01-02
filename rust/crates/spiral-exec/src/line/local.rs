@@ -145,6 +145,7 @@ impl Desk<'_> {
             session: None,
             key: None,
             mcp: None,
+            run_id: spiral_core::filled_values::ambient_run_id(),
             limit: self.long(Duration::from_secs(minutes * 60)),
             log: &mut log,
             stop: self.work.stop,

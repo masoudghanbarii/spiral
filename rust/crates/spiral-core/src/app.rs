@@ -197,7 +197,8 @@ pub fn group_of(state: ItemState) -> StateGroup {
         | ItemState::Parked
         | ItemState::RolledBack
         | ItemState::Interrupted
-        | ItemState::Stopped => StateGroup::Attention,
+        | ItemState::Stopped
+        | ItemState::Cancelled => StateGroup::Attention,
     }
 }
 
@@ -2244,7 +2245,7 @@ pub fn hints_for_state(state: Option<ItemState>) -> HintSet {
                 },
             ],
         },
-        Some(ItemState::RolledBack) => HintSet {
+        Some(ItemState::RolledBack | ItemState::Cancelled) => HintSet {
             hints: vec![
                 KeyHint {
                     key: "Enter",
@@ -6278,9 +6279,11 @@ pub fn glyph(state: ItemState) -> &'static str {
         // the operator an answer - but it is not a failure.
         ItemState::Parked => "🌙",
         // An interrupted run (issue #217) needs the operator.
-        ItemState::Failed | ItemState::RolledBack | ItemState::Interrupted | ItemState::Stopped => {
-            "⚡"
-        }
+        ItemState::Failed
+        | ItemState::RolledBack
+        | ItemState::Interrupted
+        | ItemState::Stopped
+        | ItemState::Cancelled => "⚡",
     }
 }
 
@@ -6493,7 +6496,7 @@ mod tests {
     /// Every `ItemState` variant, exactly once. Adding a variant without
     /// growing this array breaks the compile; the array then drives the
     /// glyph tests below, so the new variant cannot skip its glyph.
-    const ALL_STATES: [ItemState; 21] = [
+    const ALL_STATES: [ItemState; 22] = [
         ItemState::Seen,
         ItemState::Queued,
         ItemState::Building,
@@ -6507,6 +6510,7 @@ mod tests {
         ItemState::Failed,
         ItemState::Parked,
         ItemState::RolledBack,
+        ItemState::Cancelled,
         ItemState::Interrupted,
         ItemState::Partial,
         ItemState::AwaitingInput,
@@ -6743,6 +6747,7 @@ mod tests {
                             | ItemState::Failed
                             | ItemState::RolledBack
                             | ItemState::Interrupted
+                            | ItemState::Cancelled
                     ),
                     "⚡ is only for attention states, saw {state:?}"
                 ),

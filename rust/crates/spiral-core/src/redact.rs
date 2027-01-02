@@ -596,13 +596,8 @@ pub fn redact_span_in_place(span: &mut Span) {
             pem_count += c;
         }
     }
-    let mut attrs = Map::new();
-    for (key, value) in &span.attrs {
-        let (v, c) = redact_json_counted(value);
-        attrs.insert(key.clone(), v);
-        pem_count += c;
-    }
-    span.attrs = attrs;
+    span.attrs = redact_map_counted(&span.attrs, &mut pem_count);
+    span.extensions = redact_map_counted(&span.extensions, &mut pem_count);
     if pem_count > 0 {
         // Per-span redaction count (issue #2422): persisted inside `attrs`
         // so the state fold, run scorecards, trace JSON API and dashboard
@@ -616,6 +611,16 @@ pub fn redact_span_in_place(span: &mut Span) {
         span.attrs
             .insert("redactions".into(), Value::from(prior + pem_count as u64));
     }
+}
+
+fn redact_map_counted(attrs: &Map<String, Value>, pem_count: &mut usize) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (key, value) in attrs {
+        let (v, c) = redact_json_counted(value);
+        out.insert(key.clone(), v);
+        *pem_count += c;
+    }
+    out
 }
 
 #[cfg(test)]

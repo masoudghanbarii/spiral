@@ -280,6 +280,8 @@ fn factory() -> Factory {
         target: Vec::new(),
         outbox: None,
         quality_budget: None,
+        paused_senders: Vec::new(),
+        dispatch_revalidate: true,
         image_variants: vec![],
         backend: Default::default(),
         tracker: Default::default(),

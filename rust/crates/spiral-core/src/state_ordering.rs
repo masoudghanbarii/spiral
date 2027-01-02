@@ -84,6 +84,9 @@ pub fn state_rank(state: ItemState) -> u8 {
         ItemState::Resuming => 19,
         ItemState::Continued => 20,
         ItemState::Blocked => 21,
+
+        // Cancelled at dispatch before any run started (issue #6191)
+        ItemState::Cancelled => 22,
     }
 }
 
@@ -141,6 +144,7 @@ pub fn state_name(state: ItemState) -> &'static str {
         ItemState::Failed => "failed",
         ItemState::Parked => "parked",
         ItemState::RolledBack => "rolled_back",
+        ItemState::Cancelled => "cancelled",
         ItemState::Interrupted => "interrupted",
         ItemState::Partial => "partial",
         ItemState::Archived => "archived",
