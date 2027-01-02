@@ -23,6 +23,13 @@
 //! and never both miss the same span id.
 
 use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};
+use crate::trace_health::{
+    classify_store, delete_store_path, quarantine_store, reset_store_path, QUARANTINE_DIR,
+};
+pub use crate::trace_health::{
+    QuarantineError, QuarantineReport, ResetStoreReport, StoreHealth, StoreWriteRefusal,
+    TraceWriteError,
+};
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
 use std::env;
 use std::fs;
@@ -215,7 +222,7 @@ impl TraceStore {
     /// formatting, which all run before it - so two threads appending the
     /// same span or racing two `Appended` writes cannot interleave partial
     /// lines in the JSONL file.
-    pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+    pub fn append(&self, span: &Span) -> Result<AppendStatus, TraceWriteError> {
         // The ownership fence (issue #2030): a span whose producer
         // stamped its execution's ownership epoch (`attrs.ownership_epoch`)
         // is admitted only while that epoch is the work item's current
@@ -263,7 +270,8 @@ impl TraceStore {
                     return Err(io::Error::new(
                         e.kind(),
                         format!("could not create {}: {e}", parent.display()),
-                    ));
+                    )
+                    .into());
                 }
             }
             enforce_dir_mode(parent, 0o700)?;
@@ -278,6 +286,22 @@ impl TraceStore {
         // are one step, so a duplicated span is seen (dropped) by exactly
         // one caller and the file's lines stay whole.
         let _guard = self.append_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Issue #6073: classify store health before any open for write.
+        // Unreadable or corrupt stores (including zero-byte and oversized
+        // files) refuse the write with a typed error and keep their bytes
+        // untouched; only `absent` or `readable` stores may be written.
+        let health = classify_store(&path);
+        if health.is_blocked() {
+            let reason = health
+                .reason()
+                .unwrap_or("store failed validation")
+                .to_string();
+            return Err(TraceWriteError::Refused(StoreWriteRefusal {
+                path: path.clone(),
+                health,
+                reason,
+            }));
+        }
         if self.has_id(&path, &span.id)? {
             return Ok(AppendStatus::Duplicate);
         }
@@ -292,6 +316,33 @@ impl TraceStore {
             })?;
         file.write_all(&bytes)?;
         Ok(AppendStatus::Appended)
+    }
+
+    /// The health classification of one work item's store file on disk
+    /// (issue #6073), computed without creating or modifying anything.
+    pub fn item_health(&self, item: &ItemRef) -> StoreHealth {
+        classify_store(&self.item_path(item))
+    }
+
+    /// Copy a work item's store bytes into `<home>/quarantine/` and leave
+    /// the active store in place, byte-identical. Quarantine success or
+    /// failure is reported independently of any write refusal.
+    pub fn quarantine_item(&self, item: &ItemRef) -> Result<QuarantineReport, QuarantineError> {
+        quarantine_store(&self.item_path(item), &self.home.join(QUARANTINE_DIR))
+    }
+
+    /// Delete one work item's store file with an explicit result: `Ok(true)`
+    /// only when removed and confirmed gone, `Ok(false)` when already absent,
+    /// `Err` whenever the delete cannot proceed (never a silent success).
+    pub fn delete_item(&self, item: &ItemRef) -> io::Result<bool> {
+        delete_store_path(&self.item_path(item))
+    }
+
+    /// Reset one work item's store back to `Absent` after an explicit
+    /// operator decision. Verifies removal before returning `Ok`; a failed
+    /// reset always returns `Err`. Quarantine first to preserve evidence.
+    pub fn reset_item(&self, item: &ItemRef) -> io::Result<ResetStoreReport> {
+        reset_store_path(&self.item_path(item))
     }
 
     /// Issue #1641: capture gate at the trace-store boundary. Screenshots
@@ -574,6 +625,12 @@ impl TraceStoreReader {
             .join(TRACES)
             .join(format!("{}__{}", item.owner, item.repo))
             .join(format!("{}.jsonl", item.issue))
+    }
+
+    /// The health classification of one work item's store file (issue
+    /// #6073), computed without creating or modifying anything.
+    pub fn item_health(&self, item: &ItemRef) -> StoreHealth {
+        classify_store(&self.item_file_path(item))
     }
 
     /// Everything about one work item. An item never seen returns an empty

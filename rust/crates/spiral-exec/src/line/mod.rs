@@ -437,7 +437,8 @@ impl Runner {
         let at = format_rfc3339_utc_secs(at);
         let version = env!("CARGO_PKG_VERSION");
         let span = Span::new(id, at, item, None, stage, kind, "line", version, attrs);
-        let wrote = TraceStore::open(&self.home).and_then(|store| store.append(&span));
+        let wrote = TraceStore::open(&self.home)
+            .and_then(|store| store.append(&span).map_err(std::io::Error::from));
         if let Err(error) = wrote {
             eprintln!("spiral: the trace was not written: {error}");
         }
