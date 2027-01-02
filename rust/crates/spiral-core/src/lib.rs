@@ -150,6 +150,7 @@ pub mod recover;
 pub mod redact;
 pub mod redact_patterns;
 pub mod redaction;
+pub mod secret_guard;
 pub mod refresh;
 pub mod relay;
 pub mod release;
