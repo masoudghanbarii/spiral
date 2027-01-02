@@ -220,6 +220,12 @@ pub struct ContextEnvelope {
     /// The recent span history for the item (at most
     /// [`SPAN_HISTORY_MAX`]), oldest first.
     pub span_history: Vec<SpanNote>,
+    /// Redacted summary of tool invocations in that same recent window
+    /// (issue #3341): only allowlisted tool names or `"unknown"`,
+    /// argument-free titles and trace-store item IDs survive. Sanitized at
+    /// assembly time before the envelope reaches a provider agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trace_summary: Vec<crate::trace_redaction::RedactedSummaryEntry>,
     /// The relevant configuration.
     pub config: ContextConfig,
     /// The caller's context, when a valid override added or replaced
@@ -455,6 +461,11 @@ pub fn assemble(
             run: span.run,
         })
         .collect::<Vec<_>>();
+    // The provider-bound tool summary runs through redaction on assembly
+    // (issue #3341) over the same recent window, reading `ordered` immutably.
+    let trace_summary = crate::trace_redaction::redact_span_summary(
+        &ordered[ordered.len().saturating_sub(SPAN_HISTORY_MAX)..],
+    );
     let ci = ordered
         .iter()
         .filter(|span| span.kind == "ci_completed")
@@ -507,6 +518,7 @@ pub fn assemble(
         ci,
         recovery,
         span_history,
+        trace_summary,
         config,
         caller_context: None,
         override_mode: None,

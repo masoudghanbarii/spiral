@@ -213,6 +213,7 @@ pub mod terminal_blocks;
 pub mod throughput;
 pub mod time_travel;
 pub mod tool_errors;
+pub mod trace_redaction;
 pub mod tracker;
 pub mod transcript;
 pub mod trigger_engine;
