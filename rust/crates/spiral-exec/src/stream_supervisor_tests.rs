@@ -176,6 +176,27 @@ fn states(run: &Run) -> Vec<StreamState> {
 use StreamState::{Live, Parked, Replacing, Silent};
 
 #[test]
+fn retiring_a_relay_skips_a_bare_id_and_keeps_the_next_delivery() {
+    let opener = Opener::default();
+    let mut link = Supervisor::new(opener.source(vec![], "", 0), Timing::default(), true, 0.0);
+    let queued = ["id: 8", "", "id: 9", "data: next", ""]
+        .into_iter()
+        .map(|line| (0.0, Some(line.to_owned())))
+        .collect();
+    link.retire(Connection::new(opener.source(queued, "", 1), 1, 0.0), 0.0);
+
+    let frames: Vec<_> = link
+        .out
+        .iter()
+        .filter_map(|output| match output {
+            Output::Frame(lines) => Some(lines.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(frames, vec![vec!["id: 9", "data: next"]]);
+}
+
+#[test]
 fn the_boundary_is_silent_and_an_unarmed_relay_never_is() {
     let timing = Timing::default();
     assert!(!judged_silent(10.0, 99.999, true, &timing));
@@ -317,6 +338,20 @@ fn events_both_connections_deliver_count_once() {
     let seen = run(current, vec![Some((replacement, ""))], 160.0);
     // The second "two" of one connection is the relay's own redelivery.
     assert_eq!(seen.events, ["one", "two", "two"]);
+}
+
+#[test]
+fn an_id_alone_cannot_retire_the_connection_with_the_next_delivery() {
+    let current = [ping(0.0), frame(95.0, "issues", "next"), end(1e9)].concat();
+    let replacement = vec![
+        (0.0, Some("id: 8".into())),
+        (0.0, Some(String::new())),
+        (1e9, None),
+    ];
+    let seen = run(current, vec![Some((replacement, ""))], 120.0);
+    assert_eq!(seen.events, ["next"]);
+    assert_eq!(seen.dropped, [1]);
+    assert!(!seen.changes.iter().any(|change| change.2));
 }
 
 #[test]
@@ -508,6 +543,54 @@ mod real_curl {
         assert!(!alive(pids[0])?, "the replaced curl is reaped");
         drop(link);
         assert!(!alive(pids[1])?, "shutdown reaps the current curl");
+        Ok(())
+    }
+
+    #[test]
+    fn an_id_only_replacement_can_close_before_the_next_relay_takes_over() -> io::Result<()> {
+        // The first replacement ends after the id block. Curl sees EOF from
+        // Content-Length even though the fixture keeps the socket open.
+        let url = relay(vec![
+            "HTTP/1.1 200 OK\r\n\r\n: hb\n\nid: 7\ndata: first\n\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\nid: 8\n\n",
+            "HTTP/1.1 200 OK\r\n\r\nid: 1\r\ndata: next\r\n\r\n",
+        ])?;
+        let opener = CurlEventSourceFactory::new(&url);
+        let source = opener
+            .open()
+            .ok_or_else(|| io::Error::other("curl did not start"))?;
+        let timing = Timing {
+            silence_after_s: 0.5,
+            tick: Duration::from_millis(20),
+            ..Timing::default()
+        };
+        let clock = || opener.clock_s();
+        let mut link = Supervisor::new(source, timing, false, clock());
+        let deadline = clock() + 20.0;
+        let mut swaps = 0;
+        let mut deliveries = Vec::new();
+        while clock() < deadline {
+            match link.next(&opener, &clock) {
+                Output::State(change) if change.swapped => swaps += 1,
+                Output::Frame(lines) => {
+                    for event in spiral_core::intake::parse_sse(&lines) {
+                        deliveries.push((event.delivery, event.data));
+                    }
+                    if deliveries.len() >= 2 {
+                        break;
+                    }
+                }
+                Output::Closed(error) => {
+                    return Err(io::Error::other(format!("closed: {error:?}")))
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            deliveries,
+            [("7".into(), "first".into()), ("1".into(), "next".into())]
+        );
+        assert_eq!(swaps, 1);
         Ok(())
     }
 
