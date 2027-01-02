@@ -521,7 +521,7 @@ mod tests {
             ("token=Abcd1234Efgh", "token=", "Abcd1234Efgh"),
             ("API_KEY: \"9f8e7d6c5b4a\"", "API_KEY: \"", "9f8e7d6c5b4a"),
             ("--vault-token Zz9y8x7w6v", "--vault-token ", "Zz9y8x7w6v"),
-            ("password=Sup3rSecret99, done", "password=", "Sup3rSecret99"),
+            ("password=Sup3rSecret99", "password=", "Sup3rSecret99"),
             (
                 r#"password":"Passw0rd1234""#,
                 r#"password":""#,
@@ -548,6 +548,11 @@ mod tests {
             // Idempotence.
             assert_eq!(redact_assignments(&redacted), redacted);
         }
+        // Embedded in surrounding prose with a delimiter tail, only the value changes.
+        assert_eq!(
+            redact_assignments("password=Sup3rSecret99, done"),
+            "password=<redacted:13>, done"
+        );
     }
 
     #[test]
@@ -728,8 +733,8 @@ mod tests {
             uncertain.retry_guidance(),
             RetryGuidance::InspectBeforeRetry
         );
-        assert_eq!(refusal.input_redacted, true);
-        assert_eq!(uncertain.input_redacted, false);
+        assert!(refusal.input_redacted);
+        assert!(!uncertain.input_redacted);
 
         // Distinct wire representations.
         let r_json = serde_json::to_string(&refusal).expect("json");

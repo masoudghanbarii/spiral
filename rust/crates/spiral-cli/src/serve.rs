@@ -17006,7 +17006,10 @@ mod secret_guard_boundary_tests {
         let text_resp = send(200, log_line, "text/plain; charset=utf-8");
         let text_str = String::from_utf8(text_resp).expect("utf8 text");
         assert!(!text_str.contains("Zz9y8x7w6v"), "log leak: {text_str}");
-        assert!(text_str.contains("--vault-token <redacted:10>"), "{text_str}");
+        assert!(
+            text_str.contains("--vault-token <redacted:10>"),
+            "{text_str}"
+        );
         assert!(text_str.contains("retry hint: run deploy "), "{text_str}");
     }
 }
