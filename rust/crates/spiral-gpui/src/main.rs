@@ -3621,6 +3621,8 @@ impl Shell {
                 ("Privacy policy", Command::Settings(SettingsTab::Privacy)),
                 ("AI rules", Command::Settings(SettingsTab::Knowledge)),
                 ("MCP servers", Command::Settings(SettingsTab::McpServers)),
+                ("Spiral documentation", Command::Documentation),
+                ("Report an issue", Command::ReportIssue),
                 ("Show all apps", Command::ShowAll),
                 ("Zoom the window", Command::Zoom),
                 ("Enter full screen", Command::FullScreen),
