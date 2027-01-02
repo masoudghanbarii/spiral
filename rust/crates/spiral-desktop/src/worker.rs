@@ -2973,7 +2973,7 @@ mod tests {
         let held_view = held_views
             .iter()
             .find(|v| v.item.as_ref() == Some(&item))
-            .expect("held item present");
+            .ok_or("held item present")?;
         assert_eq!(held_view.state, Some(spiral_core::state::ItemState::Parked));
         assert_eq!(held_view.hold_kind, Some(HoldKind::Snoozed));
 
@@ -2991,7 +2991,7 @@ mod tests {
         let cleared_view = after_clear
             .iter()
             .find(|v| v.item.as_ref() == Some(&item))
-            .expect("item still listed");
+            .ok_or("item still listed")?;
         assert_eq!(cleared_view.hold_kind, None);
         assert_eq!(
             cleared_view.state,

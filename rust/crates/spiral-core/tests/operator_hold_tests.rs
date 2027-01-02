@@ -16,8 +16,8 @@ use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{fold, fold_traced, ItemState, ItemView, Transition};
 use spiral_core::supersession::Request;
 
-fn item(text: &str) -> ItemRef {
-    ItemRef::parse(text).expect("item ref")
+fn item(text: &str) -> Result<ItemRef, Box<dyn std::error::Error>> {
+    Ok(ItemRef::parse(text)?)
 }
 
 fn mk_span(item: &ItemRef, ts: &str, run: Option<u64>, kind: &str, attrs: Value) -> Span {
@@ -63,8 +63,9 @@ fn hold_span_with_run(
 }
 
 #[test]
-fn fold_and_timeline_surface_hold_set_and_snooze_expiry_transition() {
-    let it = item("o/r#1");
+fn fold_and_timeline_surface_hold_set_and_snooze_expiry_transition(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let it = item("o/r#1")?;
     let hold = hold_span_with_run(
         &it,
         "2026-12-10T21:00:01Z",
@@ -112,7 +113,7 @@ fn fold_and_timeline_surface_hold_set_and_snooze_expiry_transition() {
     let tr = trace
         .iter()
         .find(|t| t.span_id == expired.id)
-        .expect("fold_traced emits a transition for snooze expiry");
+        .ok_or("fold_traced emits transition")?;
     assert_eq!(tr.from, Some(ItemState::Parked));
     assert_eq!(tr.to, Some(ItemState::Queued));
 
@@ -134,11 +135,13 @@ fn fold_and_timeline_surface_hold_set_and_snooze_expiry_transition() {
         None
     ))
     .contains("parked by operator"));
+    Ok(())
 }
 
 #[test]
-fn hold_fields_leave_view_when_item_leaves_parked_state() {
-    let it = item("o/r#2");
+fn hold_fields_leave_view_when_item_leaves_parked_state() -> Result<(), Box<dyn std::error::Error>>
+{
+    let it = item("o/r#2")?;
     let spans = vec![
         hold_span_with_run(
             &it,
@@ -160,11 +163,12 @@ fn hold_fields_leave_view_when_item_leaves_parked_state() {
     assert_eq!(view.state, Some(ItemState::Building));
     assert_eq!(view.hold_kind, None);
     assert_eq!(view.hold_expires_at_ms, None);
+    Ok(())
 }
 
 #[test]
-fn hold_cleared_span_reopens_to_queue_and_clears_hold() {
-    let it = item("o/r#3");
+fn hold_cleared_span_reopens_to_queue_and_clears_hold() -> Result<(), Box<dyn std::error::Error>> {
+    let it = item("o/r#3")?;
     let spans = vec![
         mk_span(
             &it,
@@ -197,26 +201,26 @@ fn hold_cleared_span_reopens_to_queue_and_clears_hold() {
     assert!(trace
         .iter()
         .any(|t| t.from == Some(ItemState::Parked) && t.to == Some(ItemState::Queued)));
+    Ok(())
 }
 
 #[test]
-fn merge_puts_held_items_in_listing_and_drops_expired_snoozes() {
+fn merge_puts_held_items_in_listing_and_drops_expired_snoozes(
+) -> Result<(), Box<dyn std::error::Error>> {
     let now_ms = 2_000_000;
-    let held_parked = OperatorHold::new("o/r#10", HoldKind::Parked, now_ms - 500, None).unwrap();
+    let held_parked = OperatorHold::new("o/r#10", HoldKind::Parked, now_ms - 500, None)?;
     let held_snooze = OperatorHold::new(
         "o/r#11",
         HoldKind::Snoozed,
         now_ms - 500,
         Some(now_ms + 60_000),
-    )
-    .unwrap();
+    )?;
     let expired_snooze = OperatorHold::new(
         "o/r#12",
         HoldKind::Snoozed,
         now_ms - 60_000,
         Some(now_ms - 1),
-    )
-    .unwrap();
+    )?;
     let mut holds = BTreeMap::new();
     for h in [&held_parked, &held_snooze, &expired_snooze] {
         holds.insert(h.item.clone(), h.clone());
@@ -224,7 +228,7 @@ fn merge_puts_held_items_in_listing_and_drops_expired_snoozes() {
 
     // Only one item has a folded view (and its cached fold says Queued).
     let mut views = vec![ItemView {
-        item: Some(item("o/r#10")),
+        item: Some(item("o/r#10")?),
         state: Some(ItemState::Queued),
         ..ItemView::default()
     }];
@@ -236,8 +240,8 @@ fn merge_puts_held_items_in_listing_and_drops_expired_snoozes() {
     );
     let v10 = views
         .iter()
-        .find(|v| v.item.as_ref() == Some(&item("o/r#10")))
-        .unwrap();
+        .find(|v| v.item.as_ref().is_some_and(|i| i.to_string() == "o/r#10"))
+        .ok_or("held item listed")?;
     assert_eq!(v10.state, Some(ItemState::Parked));
     assert_eq!(v10.hold_kind, Some(HoldKind::Parked));
 
@@ -251,17 +255,19 @@ fn merge_puts_held_items_in_listing_and_drops_expired_snoozes() {
 
     // An expired hold never overlays a folded view either.
     let mut expired_view = ItemView {
-        item: Some(item("o/r#12")),
+        item: Some(item("o/r#12")?),
         state: Some(ItemState::Queued),
         ..ItemView::default()
     };
     apply_hold_to_view(&mut expired_view, &expired_snooze, now_ms);
     assert_eq!(expired_view.state, Some(ItemState::Queued));
     assert_eq!(expired_view.hold_kind, None);
+    Ok(())
 }
 
 #[test]
-fn count_cap_never_evicts_held_items_until_hold_clears_or_expires() {
+fn count_cap_never_evicts_held_items_until_hold_clears_or_expires(
+) -> Result<(), Box<dyn std::error::Error>> {
     let now_ms = 5_000_000;
     let mut holds = BTreeMap::new();
     for n in 0..5u32 {
@@ -271,7 +277,7 @@ fn count_cap_never_evicts_held_items_until_hold_clears_or_expires() {
             HoldKind::Snoozed
         };
         let exp = (kind == HoldKind::Snoozed).then_some(now_ms + 1_000);
-        let h = OperatorHold::new(&format!("o/r#{}", 100 + n), kind, now_ms, exp).unwrap();
+        let h = OperatorHold::new(&format!("o/r#{}", 100 + n), kind, now_ms, exp)?;
         holds.insert(h.item.clone(), h);
     }
 
@@ -306,11 +312,13 @@ fn count_cap_never_evicts_held_items_until_hold_clears_or_expires() {
     let after_ms = now_ms + 5_000;
     assert!(!is_held_exempt(&holds, "o/r#101", after_ms));
     assert!(is_held_exempt(&holds, "o/r#100", after_ms));
+    Ok(())
 }
 
 #[test]
-fn turn_end_refreshes_displayed_detail_instead_of_stale_saved_view() {
-    let it = item("o/r#20");
+fn turn_end_refreshes_displayed_detail_instead_of_stale_saved_view(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let it = item("o/r#20")?;
     let mut spans = vec![
         mk_span(&it, "2026-12-10T21:00:00Z", None, "queued", json!({})),
         mk_span(
@@ -364,11 +372,13 @@ fn turn_end_refreshes_displayed_detail_instead_of_stale_saved_view() {
             .any(|e| matches!(e, Effect::LoadDetail(_, target) if target == &it)),
         "turn/run end refreshes displayed detail: {fx:?}"
     );
+    Ok(())
 }
 
 #[test]
-fn reopen_message_reuses_existing_run_and_tab_and_never_starts_run() {
-    let it = item("o/r#30");
+fn reopen_message_reuses_existing_run_and_tab_and_never_starts_run(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let it = item("o/r#30")?;
     let mut live_panes = BTreeMap::new();
     live_panes.insert(it.clone(), "window-1".to_string());
     let mut run_view = spiral_core::app::RunView {
@@ -419,4 +429,5 @@ fn reopen_message_reuses_existing_run_and_tab_and_never_starts_run() {
         .iter()
         .any(|e| matches!(e, Effect::LoadDetail(_, target) if target == &it)));
     assert_eq!(state.toast.as_ref().map(|t| t.ok), Some(true));
+    Ok(())
 }
