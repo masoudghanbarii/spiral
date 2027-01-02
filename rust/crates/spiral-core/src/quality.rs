@@ -1,4 +1,4 @@
-//! spiral_core::quality — the code-quality budget (spiral #116): a
+//! spiral_core::quality - the code-quality budget (spiral #116): a
 //! ratcheting baseline of static quality metrics.
 //!
 //! A factory may carry an optional `[quality_budget]` table in
@@ -7,7 +7,7 @@
 //! check) and a `since` timestamp of when the limit was last set. The
 //! baseline is captured from the codebase once (`spiral verify quality
 //! capture`) and stored in the configuration, so it is versioned by the
-//! factory version (ADR-0001 D9) — any budget change changes the version
+//! factory version (ADR-0001 D9) - any budget change changes the version
 //! stamped on every span.
 //!
 //! The ratchet policy (spiral #116): a budget may be lowered or kept to
@@ -17,7 +17,7 @@
 //! value and the timestamp.
 //!
 //!   - [`QualityMetric`], [`QualityBudget`], the `[quality_budget]`
-//!     section as data (optional on `Factory` — absent means no gate);
+//!     section as data (optional on `Factory` - absent means no gate);
 //!   - [`Measurement`], [`check`], [`MetricCheck`] and [`QualityReport`],
 //!     the enforcement comparison: one pass/fail per metric with the
 //!     current value, the budget and the delta;
@@ -29,7 +29,7 @@
 //!   - [`quality_budget_errors`], the configuration problems
 //!     [`crate::factory::validate`] folds into its report;
 //!   - [`KNOWN_METRICS`], the measurable metric vocabulary (the counter
-//!     implementations live in spiral-cli's quality module — the same
+//!     implementations live in spiral-cli's quality module - the same
 //!     method serves capture and check).
 //!
 //! Pure: takes data and returns data. No file is read here; the file and
@@ -53,7 +53,7 @@ pub const KNOWN_METRICS: [&str; 4] = [
 ];
 
 /// One metric budget (spiral #116): a `[quality_budget.metrics]` entry of
-/// `factory.toml` — the metric's `name`, the largest value `limit` it may
+/// `factory.toml` - the metric's `name`, the largest value `limit` it may
 /// reach, and `since`, the timestamp the limit was last set (optional;
 /// the capture always writes it).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +98,7 @@ pub struct MetricCheck {
 }
 
 /// The enforcement report of [`check`] (spiral #116): every budget
-/// metric's result, and `ok` — `false` when any metric exceeds its
+/// metric's result, and `ok` - `false` when any metric exceeds its
 /// budget.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QualityReport {
@@ -137,7 +137,7 @@ pub enum RatchetAction {
     Removed,
 }
 
-/// One metric's ratchet step (spiral #116). Either bound may be absent —
+/// One metric's ratchet step (spiral #116). Either bound may be absent -
 /// `new_limit` `None` only on a [`RatchetAction::Removed`], `old_limit`
 /// `None` only on an [`RatchetAction::Added`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,7 +191,7 @@ impl QualityBudget {
 
     /// The budget as the TOML section text `factory.toml` embeds:
     /// `[quality_budget]` followed by one `[[quality_budget.metrics]]`
-    /// table per metric, in list order. The render is deterministic —
+    /// table per metric, in list order. The render is deterministic -
     /// the same budget always renders the same bytes.
     pub fn to_section(&self) -> String {
         let mut text = String::from("[quality_budget]\n");
@@ -211,8 +211,8 @@ impl QualityBudget {
 }
 
 /// The enforcement comparison (spiral #116): measure against budget.
-/// Every budget metric must have a measurement — a metric without one is
-/// a measurement inconsistency, an error, never a silent skip — and the
+/// Every budget metric must have a measurement - a metric without one is
+/// a measurement inconsistency, an error, never a silent skip - and the
 /// metric passes when its value is at or below its `limit`. Metrics
 /// measured but not budgeted are ignored. The report is ordered like the
 /// budget.
@@ -242,7 +242,7 @@ pub fn check(
 
 /// The ratchet policy (spiral #116): between an old and a new set of
 /// budget metrics, a limit may be lowered or kept, a metric may be added
-/// or dropped, and a limit may rise only when `allow_raise` is set — the
+/// or dropped, and a limit may rise only when `allow_raise` is set - the
 /// explicit override the capture command carries as `--allow-raise`. The
 /// decision lists one [`RatchetChange`] per step in `new`-then-removal
 /// order and one decline per disallowed raise; `accepted` is false
@@ -320,7 +320,7 @@ pub fn refresh_proposals(
 
 /// The configuration problems of one budget (spiral #116): the empty
 /// names, the duplicates, the unknown metric names, and an empty budget
-/// (a `[quality_budget]` table with no metrics is a mistake — the gate
+/// (a `[quality_budget]` table with no metrics is a mistake - the gate
 /// would pass vacuously). Each message names the key, prefixed the way
 /// the factory validator's messages are.
 pub fn quality_budget_errors(budget: &QualityBudget) -> Vec<String> {

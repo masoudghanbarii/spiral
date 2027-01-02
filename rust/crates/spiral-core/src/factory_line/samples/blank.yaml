@@ -1,0 +1,10 @@
+# One agent and nothing else: drag the rest onto the canvas.
+version: 1
+name: blank
+template: shared/blank
+trigger:
+  type: prompt
+steps:
+  - id: build
+    block: agent.coding
+    agent: claude

@@ -1,5 +1,5 @@
 //! Acceptance tests for stage-scoped run visibility (issue #103): the
-//! `stage_index` migration's both paths (the known pitfall — no orphaned
+//! `stage_index` migration's both paths (the known pitfall - no orphaned
 //! schema on rollback), the live scan answering the stage query, keyset
 //! pagination on identical timestamps (no skips, no duplicates), the
 //! status filter and the explicit chain-truncation flag.
@@ -12,7 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A temporary store home, unique per construction, removed on drop —
+/// A temporary store home, unique per construction, removed on drop -
 /// even when the test body panics (the trace_tests convention).
 struct TempHome {
     path: PathBuf,
@@ -80,7 +80,7 @@ fn status_attrs(status: &str) -> serde_json::Map<String, serde_json::Value> {
 }
 
 /// Two items, several runs, one identical timestamp for runs 1..=7 of
-/// item `a` — the pagination hazard the issue names — plus a finished
+/// item `a` - the pagination hazard the issue names - plus a finished
 /// success and a finished failure and one run still in flight.
 fn seeded(store: &TraceStore) {
     let a: ItemRef = "octocat/spiral#7".parse().expect("item");
@@ -99,7 +99,7 @@ fn seeded(store: &TraceStore) {
     }
     statuses(&mut spans, &a, ts);
     // A second item, earlier build spans and a run that never touched
-    // build at all (intake only) — the stage filter must drop it.
+    // build at all (intake only) - the stage filter must drop it.
     spans.push(span(
         &b,
         1,
@@ -121,7 +121,7 @@ fn seeded(store: &TraceStore) {
     }
 }
 
-/// Runs 8 (success), 9 (failed) and 10 (in flight) of the same item —
+/// Runs 8 (success), 9 (failed) and 10 (in flight) of the same item -
 /// appended in ascending run order; the status filter walks them.
 fn statuses(spans: &mut Vec<Span>, item: &ItemRef, ts: &str) {
     spans.push(span(
@@ -158,7 +158,7 @@ fn migration_up_creates_the_artifact_and_down_leaves_no_orphaned_schema() {
     let dir = home.path.join("stage_index");
 
     // Up: the schema declaration, one index file per pipeline stage, and
-    // the build index holding the store's build runs — owner-only, like
+    // the build index holding the store's build runs - owner-only, like
     // every store artifact (ADR-0001 D12).
     assert!(!present(&home.path), "fresh home carries no stage index");
     let report = migrate_up(&store).expect("first migration up");
@@ -193,14 +193,14 @@ fn migration_up_creates_the_artifact_and_down_leaves_no_orphaned_schema() {
     let again = migrate_up(&store).expect("second migration up");
     assert!(again.refreshed, "the artifact existed: refreshed");
 
-    // Down: the whole artifact — schema and every index file — is gone;
+    // Down: the whole artifact - schema and every index file - is gone;
     // nothing orphaned (the known pitfall, issue #103).
     let existed = migrate_down(&home.path).expect("migration down");
     assert!(existed, "first down removed the artifact");
     assert!(!dir.exists(), "no orphaned stage_index directory");
     assert!(!present(&home.path));
 
-    // Down again: idempotent — a plainly false report, never an error.
+    // Down again: idempotent - a plainly false report, never an error.
     let second = migrate_down(&home.path).expect("second migration down");
     assert!(!second, "nothing left to remove");
 }
@@ -291,7 +291,7 @@ fn status_filter_chain_and_truncation_flag() {
 
     // The predecessor chains: the newest build run of item #7 is run 10
     // (still in flight); its chain walks 9, 8, … down to the depth limit
-    // and says — with the explicit flag — that it was cut.
+    // and says - with the explicit flag - that it was cut.
     let page = stage_history(&store, Stage::Build, None, None, None, 20, 3).expect("chain page");
     let mut by_run = page
         .runs
@@ -334,7 +334,7 @@ fn a_corrupt_cursor_reads_as_page_one_and_unknown_items_scan_harmlessly() {
     )
     .expect("page one");
     // The corrupt cursor decoded to page one: with a page bound above the
-    // entry count the walk ends right here — no cursor is emitted, and
+    // entry count the walk ends right here - no cursor is emitted, and
     // every row is on the page.
     assert!(page.next_cursor.is_none());
     assert_eq!(page.runs.len(), 11);

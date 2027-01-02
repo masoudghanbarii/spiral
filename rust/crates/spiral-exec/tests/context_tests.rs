@@ -24,10 +24,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp path for one test's store.
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-context-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 fn store(label: &str) -> TraceStore {
@@ -65,6 +68,10 @@ fn job_with_payload(queued_epoch: f64) -> IntakeJob {
         })),
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: Option::None,
     }
 }
 
@@ -79,23 +86,59 @@ fn home() -> spiral_core::runner::RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
 /// A config with `chain` and the loop tests' template.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
+        paused_models: Vec::new(),
         chain: chain.iter().map(|m| m.to_string()).collect(),
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
+        hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -191,7 +234,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(envelope["schema"], 1);
     assert_eq!(envelope["item"], ITEM);
     assert_eq!(envelope["title"], "The origin issue");
-    // The fold's lifecycle state — `building` from the run start —
+    // The fold's lifecycle state - `building` from the run start -
     // never the payload's gh state (`open`).
     assert_eq!(envelope["state"], "building");
     assert_eq!(envelope["runs"], serde_json::json!([7]));
@@ -218,7 +261,7 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(envelope["caller_context"], serde_json::Value::Null);
 
     // The dispatch's span records the assembled envelope (the envelope
-    // itself never rides the span — only its field list and digest).
+    // itself never rides the span - only its field list and digest).
     let trail = store.read_item(&item()).spans;
     let assembled = trail
         .iter()
@@ -228,17 +271,38 @@ fn the_agent_receives_the_envelope_file_and_the_dispatch_is_recorded() {
     assert_eq!(attr(assembled, "schema"), &serde_json::json!(1));
     assert!(attr(assembled, "fields").as_str().unwrap().contains("item"));
     assert_eq!(assembled.run, Some(7));
-    // The kinds: the dispatch's record between the run start and exit.
+    // The kinds: the run start, its credential resolution (issue #357),
+    // the dispatch's record, and the skill router's decision beside it
+    // (issue #153). The registry is empty here, so the decision is
+    // `none` - recorded, still no skill rides the envelope.
     assert_eq!(
         item_kinds(&store),
-        ["run_started", "context_assembled", "agent_exit"]
+        [
+            "criteria_frozen",
+            "run_started",
+            "credential_resolved",
+            "context_assembled",
+            "skill_decision",
+            "agent_exit"
+        ]
+    );
+    let decided = trail
+        .iter()
+        .find(|span| span.kind == "skill_decision")
+        .expect("the decision was recorded");
+    assert_eq!(attr(decided, "outcome"), &serde_json::json!("none"));
+    assert_eq!(attr(decided, "skill"), &serde_json::json!("none"));
+    assert!(decided.attrs.get("version").is_none());
+    assert!(
+        envelope.get("skill").is_none(),
+        "an empty registry injects no skill: {envelope}"
     );
 }
 
 #[test]
 fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     // Assembly happens once per attempt: the second attempt's envelope
-    // carries the first attempt's dispatch, exit and retry as history —
+    // carries the first attempt's dispatch, exit and retry as history -
     // the retry evidence a fresh attempt needs, read off the trail.
     let gh = FakeGitHub::new();
     let agent = FakeAgentRunner::new()
@@ -278,7 +342,7 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
             status: "success".into()
         }
     );
-    // Two dispatches, the same file — each attempt's envelope overwrote
+    // Two dispatches, the same file - each attempt's envelope overwrote
     // it, the last one on disk.
     assert_eq!(agent.build_calls(), 2);
     let file_1 = agent.builder_calls()[0]
@@ -307,18 +371,27 @@ fn the_envelope_reflects_the_current_attempt_on_a_retry() {
     );
     assert!(history.contains(&"agent_exit"));
     assert!(history.contains(&"model_retry"));
-    // The trail: two dispatches, one per attempt.
+    // The trail: the run start and its credential resolution, then two
+    // dispatches, one per attempt, each with its skill decision beside
+    // it (issue #153).
     assert_eq!(
         item_kinds(&store),
         [
+            "criteria_frozen",
             "run_started",
+            "credential_resolved",
             "context_assembled",
+            "skill_decision",
             "agent_exit",
             "model_retry",
             "context_assembled",
+            "skill_decision",
             "agent_exit"
         ]
     );
+    // The second attempt's history carries the first attempt's
+    // decision, the routing evidence a fresh attempt reads.
+    assert!(history.contains(&"skill_decision"), "history: {history:?}");
 }
 
 #[test]
@@ -470,4 +543,42 @@ fn the_run_log_names_the_envelope_file() {
         .clone()
         .expect("the file rode");
     assert_eq!(rode, expected.to_string_lossy().into_owned());
+}
+
+/// Issue #4984: an item pinned to a later chain entry runs on it, and the
+/// run's trail names it as the requested model.
+#[test]
+fn a_pinned_item_runs_on_its_own_model_first() -> std::io::Result<()> {
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("beta", 0);
+    let store = store("pinned-model");
+    let pin = spiral_core::model_pin::switch_span(&item(), &[], "beta", "test-factory", &ts0());
+    store.append(&pin)?;
+    let cfg = config(&["alpha", "beta"]);
+    let mut now = clock(&[EPOCH, EPOCH + 5.0, EPOCH, 1100.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &store,
+        &cfg,
+        None,
+        None,
+        &job_with_payload(EPOCH),
+        1,
+        None,
+        &mut now,
+    );
+
+    assert!(
+        matches!(outcome, RunOutcome::Finished { .. }),
+        "{outcome:?}"
+    );
+    let spans = store.read_item(&item()).spans;
+    let started = spans.iter().find(|span| span.kind == "run_started");
+    assert_eq!(
+        started.map(|span| attr(span, "model")),
+        Some(&serde_json::json!("beta")),
+    );
+    Ok(())
 }

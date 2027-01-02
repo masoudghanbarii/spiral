@@ -1,4 +1,4 @@
-//! spiral_core::verify — the acceptance-criteria contract (ADR-0001 D6,
+//! spiral_core::verify - the acceptance-criteria contract (ADR-0001 D6,
 //! issue #25). The verifier checks a change against an implementation
 //! issue's `## Acceptance criteria` checklist. This module is the pure
 //! half of that loop:
@@ -14,7 +14,7 @@
 //!     rebuild a verdict and its criteria from such a span;
 //!   - [`feedback_comment`] / [`park_comment`], the D6/D8 report comments.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning;
+//! Pure: takes data and returns data - no I/O, no clock, no spawning;
 //! time is passed in (ADR-0001 D2). Running the agent and posting the
 //! comments is V3 work, outside this module.
 
@@ -136,14 +136,11 @@ fn heading_text(line: &str) -> String {
 }
 
 /// Is this line a task-list item, and what does it say? Returns
-/// `(checked, text)` for `- [x] item` / `* [ ] item` shapes (the `x` in
-/// either case), or `None` for anything else.
+/// `(checked, text)` for `[x]` / `[ ]` (the `x` in either case) after any
+/// Markdown list marker (`-`, `*`, `+`, `1.`, `1)`), or `None` for
+/// anything else.
 fn task_item(line: &str) -> Option<(bool, &str)> {
-    let trimmed = line.trim_start();
-    let body = trimmed
-        .strip_prefix("- ")
-        .or_else(|| trimmed.strip_prefix("* "))?;
-    let body = body.strip_prefix('[')?;
+    let body = after_list_marker(line.trim_start())?.strip_prefix('[')?;
     let (mark, rest) = body.split_once(']')?;
     let checked = match mark {
         " " => false,
@@ -151,6 +148,17 @@ fn task_item(line: &str) -> Option<(bool, &str)> {
         _ => return None,
     };
     Some((checked, rest.trim()))
+}
+
+/// What follows a list marker and its space.
+fn after_list_marker(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(['-', '*', '+']).or_else(|| {
+        let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        (number.len() < line.len())
+            .then(|| number.strip_prefix(['.', ')']))
+            .flatten()
+    })?;
+    rest.strip_prefix([' ', '\t']).map(str::trim_start)
 }
 
 /// Parse an issue body into its acceptance criteria (ADR-0001 D6.2): the
@@ -194,6 +202,52 @@ pub fn parse_criteria(body: &str) -> Vec<Criterion> {
     criteria
 }
 
+/// The span kind of an item's frozen criteria (issue #5071).
+pub const FROZEN_CRITERIA_KIND: &str = "criteria_frozen";
+
+/// The `criteria_frozen` span: the checklist as the issue body carried it
+/// before an agent ran. The id of an item's first freeze names the item
+/// alone, so the store keeps it whatever later runs read. A person's retry
+/// (`refresh`) writes a newer one under its own id.
+pub fn criteria_frozen_span(
+    item: &ItemRef,
+    run: u64,
+    refresh: bool,
+    criteria: &[Criterion],
+    ts: &str,
+    factory_version: &str,
+) -> Span {
+    let attrs = [("criteria".to_string(), serde_json::json!(criteria))]
+        .into_iter()
+        .collect();
+    let key = if refresh {
+        format!("{FROZEN_CRITERIA_KIND}:{item}:{run}:{ts}")
+    } else {
+        format!("{FROZEN_CRITERIA_KIND}:{item}")
+    };
+    Span::new(
+        span_id("spiral", &key),
+        ts.to_string(),
+        Some(item.clone()),
+        Some(run),
+        Stage::Build,
+        FROZEN_CRITERIA_KIND,
+        "spiral",
+        factory_version,
+        attrs,
+    )
+}
+
+/// The newest frozen criteria on an item's trail; `None` when no run froze
+/// any.
+pub fn frozen_criteria(spans: &[Span]) -> Option<Vec<Criterion>> {
+    spans
+        .iter()
+        .filter(|span| span.kind == FROZEN_CRITERIA_KIND)
+        .max_by_key(|span| (span.ts.as_str(), span.run))
+        .map(criteria_from_span)
+}
+
 // ----------------------------------------------------------------- verdict
 
 /// The default character budget of the rendered verifier prompt (issue
@@ -201,7 +255,7 @@ pub fn parse_criteria(body: &str) -> Vec<Criterion> {
 pub const VERIFIER_PROMPT_MAX_CHARS: usize = 60_000;
 
 /// The daemon's run marker (issue #29): report comments that end with it
-/// start no new builder run. The feedback comment carries no marker — the
+/// start no new builder run. The feedback comment carries no marker - the
 /// daemon treats that comment as a new event and re-runs the builder.
 pub const DAEMON_MARKER: &str = "<!-- issue-agent:autonomous-run -->";
 
@@ -274,67 +328,120 @@ pub fn render_verifier_prompt(
     filled(&slot)
 }
 
-/// Extract the first complete JSON object from `text`, tolerating prose
-/// and code fences around it: the candidate regions are scanned in text
-/// order, and the first one that is valid JSON wins (a brace inside a
-/// prose sentence must not eat the real verdict after it). When no
-/// candidate is valid JSON, the first complete candidate is returned so
-/// the caller can name "invalid JSON"; `None` only when the text holds
-/// no balanced object at all.
-fn first_json_object(text: &str) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut first_balanced: Option<&str> = None;
-    for (start, &byte) in bytes.iter().enumerate() {
-        if byte != b'{' {
+/// The byte offset of the brace closing the object opened at `start`,
+/// honouring strings and escapes inside.
+fn object_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (end, &byte) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
             continue;
         }
-        // Scan forward for the matching close brace, honouring strings
-        // and escapes inside.
-        let mut depth = 0usize;
-        let mut in_string = false;
-        let mut escaped = false;
-        for (offset, &byte) in bytes[start..].iter().enumerate() {
-            let end = start + offset;
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    in_string = false;
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(end);
                 }
-                continue;
             }
-            match byte {
-                b'"' => in_string = true,
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let slice = &text[start..=end];
-                        if serde_json::from_str::<Value>(slice).is_ok() {
-                            return Some(slice);
-                        }
-                        first_balanced.get_or_insert(slice);
-                        break;
-                    }
-                }
-                _ => {}
-            }
+            _ => {}
         }
     }
-    first_balanced
+    None
+}
+
+/// The verdict's keys alone: a derived reader refuses a repeated field,
+/// which [`Value`] would settle silently by taking the last one.
+#[derive(Deserialize)]
+struct VerdictKeys {
+    #[serde(rename = "results")]
+    _results: Option<Vec<ResultKeys>>,
+}
+
+#[derive(Deserialize)]
+struct ResultKeys {
+    #[serde(rename = "index")]
+    _index: Option<Value>,
+    #[serde(rename = "pass")]
+    _pass: Option<Value>,
+    #[serde(rename = "evidence")]
+    _evidence: Option<Value>,
+}
+
+/// The one verdict in `text`, tolerating prose and code fences around it: a
+/// brace inside a prose sentence must not eat the real verdict after it.
+/// With no object carrying `results`, the first valid object is returned so
+/// the caller can name what it lacks. `Err` says why there is no single
+/// answer: two verdicts that differ (an echoed example before the real
+/// one), a repeated key, a verdict that does not parse, or no object.
+fn verdict_object(text: &str) -> Result<Value, &'static str> {
+    const INVALID: &str = "invalid JSON in the output";
+    let mut verdict: Option<Value> = None;
+    let mut other: Option<Value> = None;
+    let (mut invalid, mut unreadable) = (false, false);
+    let mut next = 0;
+    for (start, _) in text.match_indices('{') {
+        if start < next {
+            continue;
+        }
+        let end = object_end(text.as_bytes(), start);
+        let slice = &text[start..=end.unwrap_or(text.len() - 1)];
+        let parsed = end.and_then(|end| {
+            let value = serde_json::from_str::<Value>(slice).ok()?;
+            Some((end, value))
+        });
+        let Some((end, value)) = parsed else {
+            invalid |= end.is_some();
+            // It opens as a verdict and judges something, so it cannot be
+            // passed over as prose.
+            unreadable |=
+                slice[1..].trim_start().starts_with("\"results\"") && slice.contains("\"pass\"");
+            continue;
+        };
+        next = end + 1;
+        if value.get("results").is_none() {
+            other.get_or_insert(value);
+            continue;
+        }
+        if serde_json::from_str::<VerdictKeys>(slice)
+            .is_err_and(|error| error.to_string().starts_with("duplicate field"))
+        {
+            return Err("duplicate key in the verdict");
+        }
+        if verdict.as_ref().is_some_and(|first| *first != value) {
+            return Err("more than one verdict in the output");
+        }
+        verdict = Some(value);
+    }
+    match verdict.or(other) {
+        _ if unreadable => Err(INVALID),
+        Some(value) => Ok(value),
+        None if invalid => Err(INVALID),
+        None => Err("no JSON object in the output"),
+    }
 }
 
 /// Parse an issue body into its acceptance-criteria verdict (ADR-0001
 /// D6.3). `agent_output` may carry the JSON verdict object (the shape
 /// `{"results": [{"index": 1, "pass": true, "evidence": "…"}]}`) inside
-/// prose or a fenced code block; [`first_json_object`] digs it out. With
-/// an empty `criteria` list there is nothing to check: `Skipped`. A
-/// unreadable output — no JSON object, invalid JSON, a missing or
-/// duplicated index, an index outside `criteria` — is `Error`, with the
-/// problem named in the note. Otherwise every passing result gives
-/// `Pass`, anything else `Fail`.
+/// prose or a fenced code block; [`verdict_object`] digs it out. With
+/// an empty `criteria` list there is nothing to check: `Skipped`. An
+/// unreadable output - no JSON object, invalid JSON, two differing
+/// verdicts, a repeated key, a missing or duplicated index, an index
+/// outside `criteria` - is `Error`, with the problem named in the note. A criterion left without a result is named in
+/// the note too: any answered failure still gives `Fail`, otherwise it is
+/// `Error`. With every criterion answered, all passing gives `Pass`,
+/// anything else `Fail`.
 pub fn parse_verdict(
     agent_output: &str,
     criteria: &[Criterion],
@@ -359,19 +466,9 @@ pub fn parse_verdict(
             "no acceptance criteria".into(),
         );
     }
-    let Some(json) = first_json_object(agent_output) else {
-        return common(
-            Overall::Error,
-            Vec::new(),
-            "no JSON object in the output".into(),
-        );
-    };
-    let Ok(value) = serde_json::from_str::<Value>(json) else {
-        return common(
-            Overall::Error,
-            Vec::new(),
-            "invalid JSON in the output".into(),
-        );
+    let value = match verdict_object(agent_output) {
+        Ok(value) => value,
+        Err(problem) => return common(Overall::Error, Vec::new(), problem.into()),
     };
     let Some(values) = value
         .get("results")
@@ -416,20 +513,33 @@ pub fn parse_verdict(
                 .into(),
         });
     }
-    let overall = if results.iter().all(|result| result.pass) {
-        Overall::Pass
+    // `all` over nothing is true, so an unanswered criterion must not reach it.
+    let missing: Vec<String> = criteria
+        .iter()
+        .filter(|criterion| !seen.contains(&criterion.index))
+        .map(|criterion| criterion.index.to_string())
+        .collect();
+    let note = if missing.is_empty() {
+        String::new()
     } else {
-        Overall::Fail
+        format!("no result for index {}", missing.join(", "))
     };
-    common(overall, results, String::new())
+    // An answered failure stands: an `Error` would let a retry drop it.
+    if results.iter().any(|result| !result.pass) {
+        return common(Overall::Fail, results, note);
+    }
+    if !missing.is_empty() {
+        return common(Overall::Error, Vec::new(), note);
+    }
+    common(Overall::Pass, results, note)
 }
 
 /// The verdict as a D4 span: kind `verdict`, stage `verify`, source
 /// `spiral`, the judgement and its context in `attrs`. The id
 /// distinguishes verdicts by item, SHA, overall and `attempt`
 /// (`verdict:<item>:<sha>:<overall>:<attempt>`), so re-ingesting the same
-/// verdict is idempotent while distinct attempts for one SHA — a retry
-/// after an `error`, say — stay separate spans. `attempt` counts the
+/// verdict is idempotent while distinct attempts for one SHA - a retry
+/// after an `error`, say - stay separate spans. `attempt` counts the
 /// verdicts that came before this one for the SHA (0-based); the caller
 /// does the counting, since it is the one reading the store. The criteria
 /// the verdict judged ride along in `attrs.criteria`, so the report
@@ -480,9 +590,63 @@ pub fn verdict_span(
     )
 }
 
+/// The check run's output summary (issue #4976): the status line, then how
+/// many criteria the latest verdict on `sha` found met, which it did not,
+/// and the run it followed. Numbers only: criterion and evidence text never
+/// reach the check. The line alone when there is no judged verdict.
+#[must_use]
+pub fn check_summary(line: &str, spans: &[Span], item: &ItemRef, sha: &str) -> String {
+    let found = spans.iter().enumerate().rfind(|(_, span)| {
+        span.kind == "verdict"
+            && span.item.as_ref() == Some(item)
+            && span.attrs.get("sha").and_then(Value::as_str) == Some(sha)
+    });
+    let Some((at, span)) = found else {
+        return line.to_string();
+    };
+    let criteria = criteria_from_span(span);
+    let Some(verdict) = verdict_from_span(span)
+        .filter(|verdict| matches!(verdict.overall, Overall::Pass | Overall::Fail))
+    else {
+        return line.to_string();
+    };
+    if criteria.is_empty() {
+        return line.to_string();
+    }
+    let unmet: Vec<String> = criteria
+        .iter()
+        .filter(|criterion| {
+            let mut answers = verdict
+                .results
+                .iter()
+                .filter(|result| result.index == criterion.index)
+                .peekable();
+            answers.peek().is_none() || answers.any(|result| !result.pass)
+        })
+        .map(|criterion| criterion.index.to_string())
+        .collect();
+    let mut summary = format!(
+        "{line}\n\n{} of {} acceptance criteria met.",
+        criteria.len() - unmet.len(),
+        criteria.len()
+    );
+    if !unmet.is_empty() {
+        summary.push_str(&format!(" Not met: {}.", unmet.join(", ")));
+    }
+    if let Some(run) = spans[..at]
+        .iter()
+        .rev()
+        .filter(|span| span.kind == "run_started")
+        .find_map(|span| span.run)
+    {
+        summary.push_str(&format!("\nVerdict on {item}, after Spiral run {run}."));
+    }
+    summary
+}
+
 /// The criteria a `verdict` span judged, read back from its
 /// `attrs.criteria` ([`verdict_span`] writes them). An empty list when
-/// the span carries none — a span without criteria has nothing for the
+/// the span carries none - a span without criteria has nothing for the
 /// report comments to quote.
 pub fn criteria_from_span(span: &Span) -> Vec<Criterion> {
     match span.attrs.get("criteria") {
@@ -505,15 +669,29 @@ pub fn verdict_from_span(span: &Span) -> Option<Verdict> {
         .get("overall")
         .and_then(Value::as_str)
         .and_then(Overall::from_name)?;
-    let results = attrs
+    let results: Vec<CriterionResult> = attrs
         .get("results")
         .and_then(|value| serde_json::from_value(value.clone()).ok())
         .unwrap_or_default();
-    let note = attrs
+    let mut note: String = attrs
         .get("note")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .into();
+    // A pass stored before every criterion had to be answered (issue
+    // #4949) is no pass.
+    let partial = overall == Overall::Pass
+        && criteria_from_span(span).iter().any(|criterion| {
+            !results
+                .iter()
+                .any(|result| result.index == criterion.index && result.pass)
+        });
+    let overall = if partial {
+        note = "the stored pass does not cover every criterion".into();
+        Overall::Error
+    } else {
+        overall
+    };
     Some(Verdict {
         item: span.item.clone()?,
         pr: attrs.get("pr").and_then(attr_u64),
@@ -580,6 +758,12 @@ pub fn feedback_comment(verdict: &Verdict, criteria: &[Criterion]) -> String {
             comment.push_str(&format!("  Evidence: {evidence}\n"));
         }
     }
+    // A non-empty note names what the evidence gates missed (issue
+    // #248): the criteria above may all pass while the visual or
+    // failure-mode evidence fails, so the note is the actionable part.
+    if !verdict.note.is_empty() {
+        comment.push_str(&format!("\nNote: {}\n", verdict.note));
+    }
     comment.push_str("Please fix the failing criteria and push to the same branch.");
     comment
 }
@@ -617,7 +801,7 @@ const VERIFIER_UNAVAILABLE_NOTE: &str = "verifier unavailable";
 
 /// The park comment (ADR-0001 D6.6): Markdown stating the item is parked
 /// after `retries` failed verdicts, listing the criteria still failing,
-/// and ending with `marker` on its own line — the marker keeps the park
+/// and ending with `marker` on its own line - the marker keeps the park
 /// comment from re-triggering the daemon.
 pub fn park_comment(
     verdict: &Verdict,
@@ -635,4 +819,49 @@ pub fn park_comment(
     comment.push('\n');
     comment.push_str(marker);
     comment
+}
+
+#[cfg(test)]
+mod check_summary_tests {
+    use super::*;
+
+    #[test]
+    fn the_check_tallies_the_latest_verdict_without_its_text() {
+        let item = ItemRef {
+            owner: "o".into(),
+            repo: "r".into(),
+            issue: 1,
+        };
+        let criteria: Vec<Criterion> = (1..=3)
+            .map(|index| Criterion {
+                index,
+                text: "secret criterion".into(),
+                checked: false,
+            })
+            .collect();
+        let answer = |index, pass| CriterionResult {
+            index,
+            pass,
+            evidence: "secret evidence".into(),
+        };
+        let mut verdict = Verdict {
+            item: item.clone(),
+            pr: Some(2),
+            sha: "abc".into(),
+            model: "m".into(),
+            overall: Overall::Fail,
+            results: vec![answer(1, true), answer(2, false)],
+            note: "secret note".into(),
+        };
+        let spans = [verdict_span(&verdict, &criteria, 1, "t", "v")];
+        let summary = check_summary("verification failed", &spans, &item, "abc");
+        assert_eq!(
+            summary,
+            "verification failed\n\n1 of 3 acceptance criteria met. Not met: 2, 3."
+        );
+        assert_eq!(check_summary("line", &spans, &item, "other"), "line");
+        verdict.overall = Overall::Error;
+        let spans = [verdict_span(&verdict, &criteria, 2, "t", "v")];
+        assert_eq!(check_summary("line", &spans, &item, "abc"), "line");
+    }
 }

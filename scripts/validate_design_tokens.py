@@ -32,10 +32,21 @@ EXPECTED = {
         "gold100": "#FFE08A", "gold300": "#FFD34D", "gold400": "#FFC21A",
         "gold500": "#F5A800", "gold600": "#CC8A00", "gold700": "#8F5F00",
         "gold900": "#3A2800", "onGold": "#1A1200",
-        "success": "#4ADE80", "warning": "#FB923C", "error": "#F87171",
-        "info": "#7DD3FC",
+        "success": "#86A98F", "warning": "#C9904F", "error": "#C96F63",
+        "info": "#8B95A7",
+        # Window-chrome dots, read from the Kite title-bar frame. These are
+        # macOS traffic lights, not semantic status: the palette keeps its
+        # muted success/warning/error values for glyphs and chips.
+        "chromeClose": "#F87171", "chromeMinimize": "#FFC21A",
+        "chromeZoom": "#4ADE80",
+        # The Settings toggle's knob, drawn plain white in every frame.
+        "knob": "#FFFFFF",
+        # The Spiral mark, as the Kite branding frame draws it.
+        "logoGround": "#050506", "logoSquare": "#6B7280",
+        "logoMark": "#FFFFFF",
     },
-    "alpha": {"goldSelection": 0.14, "goldFocusRing": 0.25, "goldWash": 0.08},
+    "alpha": {"goldSelection": 0.14, "goldFocusRing": 0.25, "goldWash": 0.08,
+              "disabled": 0.5},
     "font": {"display": "Space Grotesk", "ui": "Inter", "mono": "JetBrains Mono"},
     "type": {
         "display": {"size": 32, "line": 36, "weight": 700, "family": "display"},
@@ -45,9 +56,17 @@ EXPECTED = {
         "label": {"size": 12, "line": 16, "weight": 500, "family": "ui"},
         "code": {"size": 13, "line": 20, "weight": 400, "family": "mono"},
         "caption": {"size": 11, "line": 14, "weight": 500, "family": "ui"},
+        "micro": {"size": 10, "line": 14, "weight": 400, "family": "mono"},
+        "badge": {"size": 10, "line": 14, "weight": 700, "family": "ui"},
+        "sidebarTitle": {"size": 15, "line": 20, "weight": 700, "family": "display"},
+        # Read from the Settings and Menus frames, which have no variable for
+        # them: control text, and a page's and a section's title.
+        "control": {"size": 13, "line": 16, "weight": 400, "family": "ui"},
+        "pageTitle": {"size": 26, "line": 34, "weight": 700, "family": "display"},
+        "sectionTitle": {"size": 17, "line": 22, "weight": 700, "family": "display"},
     },
     "space": {"s1": 4, "s2": 8, "s3": 12, "s4": 16, "s5": 24, "s6": 32, "s7": 48},
-    "radius": {"sm": 4, "md": 8, "lg": 12, "xl": 16},
+    "radius": {"sm": 4, "control": 6, "md": 8, "lg": 12, "xl": 16},
     "elevation": {
         "raised": "one surface step up plus a 1px border",
         "floating": {"offsetY": 12, "blur": 32, "color": "#000000", "alpha": 0.6},

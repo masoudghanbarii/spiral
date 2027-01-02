@@ -3,7 +3,7 @@
 //! deterministic (the same spans in any order assemble the same
 //! envelope); the override language renders, augments and replaces; and
 //! the two spans the dispatch records carry the observability the
-//! pipeline promises. Pure fakes only — nothing reads a store.
+//! pipeline promises. Pure fakes only - nothing reads a store.
 
 use spiral_core::context::{
     apply_override, assemble, context_assembled_span, context_fallback_span, modes_map,
@@ -11,6 +11,7 @@ use spiral_core::context::{
     ContextPropagationConfig, CriterionNote, DiffNote, SpanNote,
 };
 use spiral_core::factory::Mode;
+use spiral_core::runner::agent_startup_failed_span;
 use spiral_core::runner::{agent_exit_span, run_started_span, RUNNER_PROMPT_MAX_CHARS};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{fold, ItemView};
@@ -38,6 +39,7 @@ fn job() -> spiral_core::runner::BuilderJob {
         event: "issues".into(),
         action: "opened".into(),
         comment: None,
+        follow_up: None,
     }
 }
 
@@ -52,6 +54,7 @@ fn config() -> ContextConfig {
         capability_modes: [("verify".to_string(), "shadow".to_string())]
             .into_iter()
             .collect(),
+        runbook_scheduled: None,
     }
 }
 
@@ -75,7 +78,7 @@ fn span(kind: &str, ts: &str, run: Option<u64>, attrs: &[(&str, serde_json::Valu
 }
 
 /// The fixture trail: a first run's agent exit, a CI completion on the
-/// diff, and the current run's start — in scattered order. The fold of
+/// diff, and the current run's start - in scattered order. The fold of
 /// the same spans is the view [`assemble`] reads the live state from.
 fn trail() -> Vec<Span> {
     let item = item();
@@ -87,6 +90,7 @@ fn trail() -> Vec<Span> {
             1,
             15.0,
             Some("ses_a"),
+            None,
             None,
             None,
             None,
@@ -119,6 +123,8 @@ fn trail() -> Vec<Span> {
             "20261210T205655Z-run7-spiral-i41.log",
             "2026-12-10T22:00:00Z",
             VERSION,
+            None,
+            None,
             None,
             None,
             None,
@@ -224,10 +230,74 @@ fn the_ci_notes_carry_the_completed_results_oldest_first() {
     assert_eq!(note.run, Some(1));
 }
 
+// ------------------------------------------------------------- recovery
+
+/// The retry context reads the recovery (issue #169, pitfall 3): after
+/// an attempt never started, the next dispatch's envelope carries the
+/// newest `agent_startup_failed` span's structured recovery
+/// instructions - and the `context_assembled` span names `recovery`
+/// among the fields the injection promised. An older failure's
+/// instructions never shadow the newest one's.
+#[test]
+fn the_envelope_carries_the_newest_startup_recovery() {
+    let item = item();
+    let mut spans = trail();
+    spans.push(agent_startup_failed_span(
+        &item,
+        1,
+        0,
+        "alpha",
+        "could not start the agent: binary missing",
+        "the agent never started (first). Recover:\n- required dirs: a",
+        "2026-12-10T20:58:00Z",
+        VERSION,
+    ));
+    spans.push(agent_startup_failed_span(
+        &item,
+        7,
+        1,
+        "beta",
+        "could not start the agent: temporary directory refused",
+        "the agent never started (second). Recover:\n- required dirs: b",
+        "2026-12-10T22:01:00Z",
+        VERSION,
+    ));
+    let envelope = assemble(&job(), Some(&fold(&spans)), &spans, config());
+    assert_eq!(
+        envelope.recovery.as_deref(),
+        Some("the agent never started (second). Recover:\n- required dirs: b")
+    );
+
+    // The assembled-record promise: the field list names `recovery`.
+    let record = context_assembled_span(&item, 7, 1, &envelope, "ts", VERSION);
+    let fields = record
+        .attrs
+        .get("fields")
+        .and_then(serde_json::Value::as_str)
+        .unwrap();
+    assert!(fields.split(',').any(|name| name == "recovery"));
+}
+
+/// A trail without a startup failure assembles exactly as before
+/// (issue #169): no `recovery` field rides the envelope, and the field
+/// list carries it not.
+#[test]
+fn the_envelope_without_a_startup_failure_carries_no_recovery() {
+    let envelope = assemble(&job(), Some(&view()), &trail(), config());
+    assert_eq!(envelope.recovery, None);
+    let record = context_assembled_span(&item(), 7, 1, &envelope, "ts", VERSION);
+    let fields = record
+        .attrs
+        .get("fields")
+        .and_then(serde_json::Value::as_str)
+        .unwrap();
+    assert!(!fields.split(',').any(|name| name == "recovery"));
+}
+
 #[test]
 fn the_history_carries_the_recent_trail_oldest_first() {
     let envelope = assemble(&job(), Some(&view()), &trail(), config());
-    // The fixture's three spans, in timestamp order — each entry the
+    // The fixture's three spans, in timestamp order - each entry the
     // kind, the lowercase stage and the run it names.
     let kinds: Vec<&str> = envelope
         .span_history
@@ -277,8 +347,8 @@ fn the_envelope_is_deterministic_whatever_order_the_spans_arrive_in() {
     let direct = assemble(&job(), Some(&view()), &trail(), config());
     let reversed = assemble(&job(), Some(&view()), &shuffled, config());
     assert_eq!(direct, reversed);
-    // The store's canonical order — the spans sorted by timestamp then
-    // id, the order retry reads them in — assembles the same envelope.
+    // The store's canonical order - the spans sorted by timestamp then
+    // id, the order retry reads them in - assembles the same envelope.
     let mut sorted = trail();
     sorted.sort_by(|left, right| (left.ts_key(), &left.id).cmp(&(right.ts_key(), &right.id)));
     assert_eq!(direct, assemble(&job(), Some(&view()), &sorted, config()));
@@ -291,7 +361,7 @@ fn a_trailless_item_assembles_with_no_state_runs_or_history() {
     assert!(envelope.runs.is_empty());
     assert!(envelope.span_history.is_empty());
     assert!(envelope.ci.is_empty());
-    // The identity still stands — the envelope is never empty.
+    // The identity still stands - the envelope is never empty.
     assert_eq!(envelope.item, "octo/spiral#41");
     assert_eq!(envelope.criteria.len(), 2);
 }
@@ -499,12 +569,34 @@ fn the_modes_map_names_every_capability_the_factory_declares() {
         intake: Mode::Off,
         delivery: Mode::Off,
         optimize: Mode::Off,
+        result_delivery: Mode::Off,
+        agent_archive: Mode::Off,
+        subagent: Mode::Off,
+        script: spiral_core::factory::Mode::Off,
+        stage: Mode::Off,
+        scan: Mode::Off,
+        outbox: Mode::Off,
+        desktop: Mode::Off,
     };
     let map = modes_map(&modes);
     assert_eq!(map.get("release").map(String::as_str), Some("shadow"));
     assert_eq!(map.get("improve").map(String::as_str), Some("on"));
     assert_eq!(map.get("verify").map(String::as_str), Some("off"));
-    assert_eq!(map.len(), 7);
+    assert_eq!(
+        map.get("result_delivery").map(String::as_str),
+        Some("off"),
+        "the result-delivery capability rides the map like any other"
+    );
+    assert_eq!(
+        map.get("subagent").map(String::as_str),
+        Some("off"),
+        "the subagent capability rides the map like any other (issue #4682)"
+    );
+    // The map names the dispatch modes only: `script`, the stage
+    // verbs and the runner-side scan (issue #287) ride their own
+    // gating, not the item context.
+    assert_eq!(map.len(), 9);
+    assert_eq!(map.get("scan"), None, "scan stays runner-side");
 }
 
 // ---------------------------------------------------------------- spans
@@ -585,7 +677,7 @@ fn the_fallback_span_carries_the_empty_override_reason() {
 #[test]
 fn the_unknown_kinds_change_no_fold_state() {
     // The dispatch's two new kinds ride the trail without moving the
-    // folded state — the fold ignores kinds it does not know.
+    // folded state - the fold ignores kinds it does not know.
     let baseline = view();
     let mut spans = trail();
     spans.push(context_assembled_span(
@@ -617,5 +709,76 @@ fn the_empty_override_reason_is_one_public_constant() {
     assert_eq!(
         spiral_core::context::EMPTY_OVERRIDE_REASON,
         "empty_override"
+    );
+}
+
+// ----------------------------------------------------- envelope (issue #153)
+
+#[test]
+fn the_envelope_serializes_without_the_new_keys_when_no_skill_rode() {
+    // Backward compatibility (issue #153): the default envelope - no
+    // skill selected, no principles - serializes to exactly the keys
+    // issue #136's shape has; the routing fields exist only when a
+    // selection rode.
+    use spiral_core::context::{assemble, ContextConfig};
+    use spiral_core::runner::BuilderJob;
+    let job = BuilderJob {
+        repo: "masoudghanbarii/spiral".into(),
+        number: 153,
+        issue_url: None,
+        title: "The skill registry".into(),
+        state: "open".into(),
+        author: "masoudghanbarii".into(),
+        labels: vec!["enhancement".into()],
+        assignees: vec![],
+        body: "## Acceptance criteria\n- [x] one".into(),
+        event: "issues".into(),
+        action: "opened".into(),
+        comment: None,
+        follow_up: None,
+    };
+    let envelope = assemble(
+        &job,
+        None,
+        &[],
+        ContextConfig {
+            prompt_budget_chars: 1,
+            run_timeout_seconds: 1,
+            model_chain: vec![],
+            factory_version: "factory-x".into(),
+            frozen_paths: vec![],
+            capability_modes: Default::default(),
+            runbook_scheduled: None,
+        },
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&envelope).expect("serializes"))
+            .expect("the envelope is JSON");
+    assert!(json.get("skill").is_none(), "{json}");
+    assert!(json.get("principles").is_none(), "no principles key either");
+
+    // The injection sets them once the router decided.
+    let mut envelope = envelope;
+    let decision = spiral_core::skills::SkillDecision::Selected {
+        name: "plan-feature".into(),
+        version: 1,
+        description: "the feature skill".into(),
+        condition: 1,
+        stop_rules: vec!["state(merged)".into()],
+    };
+    spiral_core::skills::inject(&mut envelope, &decision, &[]);
+    let json: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&envelope).expect("serializes"))
+            .expect("the envelope is JSON");
+    assert_eq!(json["skill"]["name"], "plan-feature");
+    assert_eq!(json["skill"]["condition"], 1);
+    assert!(json.get("principles").is_none(), "no principles, no key");
+    // And the JSON round-trips back into the envelope type.
+    let back: spiral_core::context::ContextEnvelope =
+        serde_json::from_value(json["skill"].as_object().map(|_| json.clone()).unwrap())
+            .expect("the extended envelope deserializes");
+    assert_eq!(
+        back.skill.as_ref().expect("the skill rode").name,
+        "plan-feature"
     );
 }

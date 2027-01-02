@@ -3,7 +3,6 @@
 //
 // This is the only module allowed to contain raw color values (ADR-0002 /
 // SPR-2586). screens and kit code use these constants.
-#![allow(dead_code)] // the palette is complete; a screen uses a subset
 
 // Color
 pub const GROUND: u32 = 0x09090B;
@@ -23,15 +22,23 @@ pub const GOLD600: u32 = 0xCC8A00;
 pub const GOLD700: u32 = 0x8F5F00;
 pub const GOLD900: u32 = 0x3A2800;
 pub const ON_GOLD: u32 = 0x1A1200;
-pub const SUCCESS: u32 = 0x4ADE80;
-pub const WARNING: u32 = 0xFB923C;
-pub const ERROR: u32 = 0xF87171;
-pub const INFO: u32 = 0x7DD3FC;
+pub const SUCCESS: u32 = 0x86A98F;
+pub const WARNING: u32 = 0xC9904F;
+pub const ERROR: u32 = 0xC96F63;
+pub const INFO: u32 = 0x8B95A7;
+pub const CHROME_CLOSE: u32 = 0xF87171;
+pub const CHROME_MINIMIZE: u32 = 0xFFC21A;
+pub const CHROME_ZOOM: u32 = 0x4ADE80;
+pub const KNOB: u32 = 0xFFFFFF;
+pub const LOGO_GROUND: u32 = 0x050506;
+pub const LOGO_SQUARE: u32 = 0x6B7280;
+pub const LOGO_MARK: u32 = 0xFFFFFF;
 
 // Alpha (for gold washes and focus rings)
 pub const ALPHA_GOLD_SELECTION: f32 = 0.14;
 pub const ALPHA_GOLD_FOCUS_RING: f32 = 0.25;
 pub const ALPHA_GOLD_WASH: f32 = 0.08;
+pub const ALPHA_DISABLED: f32 = 0.5;
 
 // Fonts
 pub const FONT_DISPLAY: &str = "Space Grotesk";
@@ -67,6 +74,30 @@ pub const CAPTION_SIZE: f32 = 11.0;
 pub const CAPTION_LINE: f32 = 14.0;
 pub const CAPTION_WEIGHT: u16 = 500;
 pub const CAPTION_FAMILY: &str = FONT_UI;
+pub const MICRO_SIZE: f32 = 10.0;
+pub const MICRO_LINE: f32 = 14.0;
+pub const MICRO_WEIGHT: u16 = 400;
+pub const MICRO_FAMILY: &str = FONT_MONO;
+pub const SIDEBAR_TITLE_SIZE: f32 = 15.0;
+pub const SIDEBAR_TITLE_LINE: f32 = 20.0;
+pub const SIDEBAR_TITLE_WEIGHT: u16 = 700;
+pub const SIDEBAR_TITLE_FAMILY: &str = FONT_DISPLAY;
+pub const BADGE_SIZE: f32 = 10.0;
+pub const BADGE_LINE: f32 = 14.0;
+pub const BADGE_WEIGHT: u16 = 700;
+pub const BADGE_FAMILY: &str = FONT_UI;
+pub const CONTROL_SIZE: f32 = 13.0;
+pub const CONTROL_LINE: f32 = 16.0;
+pub const CONTROL_WEIGHT: u16 = 400;
+pub const CONTROL_FAMILY: &str = FONT_UI;
+pub const PAGE_TITLE_SIZE: f32 = 26.0;
+pub const PAGE_TITLE_LINE: f32 = 34.0;
+pub const PAGE_TITLE_WEIGHT: u16 = 700;
+pub const PAGE_TITLE_FAMILY: &str = FONT_DISPLAY;
+pub const SECTION_TITLE_SIZE: f32 = 17.0;
+pub const SECTION_TITLE_LINE: f32 = 22.0;
+pub const SECTION_TITLE_WEIGHT: u16 = 700;
+pub const SECTION_TITLE_FAMILY: &str = FONT_DISPLAY;
 
 // Spacing (4px grid)
 pub const SPACE_S1: f32 = 4.0;
@@ -79,6 +110,7 @@ pub const SPACE_S7: f32 = 48.0;
 
 // Radius
 pub const RADIUS_SM: f32 = 4.0;
+pub const RADIUS_CONTROL: f32 = 6.0;
 pub const RADIUS_MD: f32 = 8.0;
 pub const RADIUS_LG: f32 = 12.0;
 pub const RADIUS_XL: f32 = 16.0;

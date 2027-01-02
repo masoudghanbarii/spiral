@@ -1,6 +1,6 @@
 //! Tests for `spiral_core::decide` (ADR-0001 D5/D10, issue #26): the
 //! action types and their keys, the pure `decide` over folded views, and
-//! the pure `effective_mode` promotion rule. All data in, all data out —
+//! the pure `effective_mode` promotion rule. All data in, all data out -
 //! no I/O, no clock, no spawning (ADR-0001 D2).
 
 use serde_json::{json, Map, Value};
@@ -68,33 +68,74 @@ fn done_keys(keys: &[&str]) -> std::collections::HashSet<String> {
 /// in V2; the signature keeps the factory in, per ADR-0001 D5).
 fn empty_factory() -> Factory {
     Factory {
+        instructions: Default::default(),
+        identity: None,
+        agent: spiral_core::factory::AgentSettings::default(),
+        providers: Vec::new(),
+        usage_windows: Vec::new(),
+        merge_policy: Default::default(),
+        pipeline: Default::default(),
+        switch: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        relay: Default::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
+        outbox: None,
+        alerting: None,
+        alert: Vec::new(),
         stuck: None,
+        holds: Default::default(),
+        merge_gate: Default::default(),
+        flags: None,
+        runbook: None,
+        confidence_gate: None,
+        ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: spiral_core::factory::Modes {
+            script: spiral_core::factory::Mode::Off,
             optimize: spiral_core::factory::Mode::Off,
+            stage: spiral_core::factory::Mode::Off,
+            scan: spiral_core::factory::Mode::Off,
+            outbox: Mode::Off,
             delivery: spiral_core::factory::Mode::Off,
             verify: Mode::Shadow,
             release: Mode::Shadow,
             rollback: Mode::Off,
             improve: Mode::Shadow,
             intake: Mode::Off,
+            result_delivery: Mode::Off,
+            agent_archive: Mode::Off,
+            subagent: Mode::Off,
+            desktop: Mode::Off,
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {
+            script_seconds: 30,
+            script_operations: 200,
+            command_deadline_seconds: 300,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
+            max_desktops: 2,
+            desktop_disk_bytes: 21_474_836_480,
+            desktop_boot_seconds: 120,
         },
         models: spiral_core::factory::Models {
+            paused: Vec::new(),
+            verify: Vec::new(),
             chain: vec!["test/model".into()],
             efforts: std::collections::BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: std::collections::BTreeMap::new(),
+            routes: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
         },
         release: spiral_core::factory::Release { quiet_minutes: 5 },
         watch: Watch {
@@ -114,8 +155,26 @@ fn empty_factory() -> Factory {
         frozen: spiral_core::factory::Frozen {
             paths: vec!["scripts/ci.sh".into()],
         },
+        runner_fleets: Vec::new(),
+        commit_attribution: None,
+        credential_scopes: Default::default(),
+        delivery_limits: Default::default(),
+        governance_intake: None,
         target: Vec::new(),
         quality_budget: None,
+        paused_senders: Vec::new(),
+        dispatch_revalidate: true,
+        image_variants: vec![],
+        // Issue #157: no manifest in the fixture - the permission
+        // layer is inert, the runs behave exactly as before.
+        permissions: Default::default(),
+        merge: None,
+        diff_guard: Default::default(),
+        scheduling: Default::default(),
+        max_simultaneous_runs: None,
+        review_thresholds: None,
+        backend: Default::default(),
+        tracker: Default::default(),
         watchdog: Default::default(),
     }
 }
@@ -237,7 +296,7 @@ fn an_item_in_any_other_state_decides_nothing() {
         let actions = decide(&[(item(1), view)], &done_keys(&[]), &[], &empty_factory());
         assert!(actions.is_empty(), "{state:?} decided an action");
     }
-    // A Building item with no evidence at all — no green CI, no verdict —
+    // A Building item with no evidence at all - no green CI, no verdict -
     // decides nothing either (issue #29: Building answers the same rules,
     // but the rules need a span to fire).
     let mut building = verifying(1, "0123456789abcdef").1;
@@ -302,17 +361,16 @@ fn criterion(text: &str) -> Criterion {
     }
 }
 
-/// A `verdict` span (issue #29) with one failed criterion result and
-/// `criteria` riding along.
+/// A `verdict` span (issue #29) with its one criterion answered (none for
+/// `Skipped` and `Error`) and `criteria` riding along.
 fn verdict_span_of(issue: u64, sha: &str, overall: Overall, ts: &str) -> Span {
-    let results = if overall == Overall::Fail {
-        vec![CriterionResult {
+    let results = match overall {
+        Overall::Pass | Overall::Fail => vec![CriterionResult {
             index: 1,
-            pass: false,
+            pass: overall == Overall::Pass,
             evidence: "the diff does not show it".into(),
-        }]
-    } else {
-        vec![]
+        }],
+        Overall::Skipped | Overall::Error => vec![],
     };
     let verdict = Verdict {
         item: item(issue),
@@ -463,6 +521,87 @@ fn a_pass_verdict_completes_the_status_with_success() {
         )
         .is_empty());
     }
+}
+
+#[test]
+fn a_pass_verdict_with_a_blocked_playbook_parks_with_the_gate_reason() {
+    // Pitfall 1 of issue #231, at the decision layer: the factory
+    // declares an independent-review step, no passing outcome for the
+    // head SHA is on file, and the passing verdict the gate refuses
+    // becomes the park instead of the merge-ready status. The item
+    // stays in verification until its review step is recorded.
+    let playbook = factory_with_delivery_playbook();
+    let view = verifying_pr(29, SHA, 5);
+    let spans = vec![verdict_span_of(
+        29,
+        SHA,
+        Overall::Pass,
+        "2026-12-11T00:00:01Z",
+    )];
+    let actions = decide(&[view], &done_keys(&[]), &spans, &playbook);
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(
+        actions[0],
+        Action::Park {
+            item: item(29),
+            sha: SHA.into(),
+            note: "step 0 (independent-review): no recorded outcome".into(),
+        }
+    );
+    // Once the review step's passing outcome is on file for the head
+    // SHA, the same pass releases the transition with the success
+    // status as before.
+    let outcomes = vec![verdict_span_of(
+        29,
+        SHA,
+        Overall::Pass,
+        "2026-12-11T00:00:01Z",
+    )];
+    let review = spiral_core::runbook::step_entry_span(
+        &factory_with_delivery_playbook()
+            .runbook
+            .expect("a runbook")
+            .delivery
+            .expect("a playbook"),
+        0,
+        true,
+        &item(29),
+        Some(1),
+        spiral_core::span::Stage::Verify,
+        SHA,
+        "2026-12-11T00:00:02Z",
+        "factory 1.0.0",
+    )
+    .expect("a span");
+    let mut spans = outcomes;
+    spans.push(review);
+    let actions = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &factory_with_delivery_playbook(),
+    );
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert!(actions[0].key().contains("success"));
+}
+
+/// The empty factory with a `[runbook.delivery]` playbook of one
+/// blocking independent-review step (issue #231).
+fn factory_with_delivery_playbook() -> Factory {
+    let mut factory = empty_factory();
+    factory.runbook = Some(spiral_core::runbook::Runbook {
+        delivery: Some(spiral_core::runbook::DeliveryPlaybook {
+            steps: vec![spiral_core::runbook::PlaybookStep {
+                step_type: spiral_core::runbook::StepType::IndependentReview,
+                context: spiral_core::runbook::StepContext::Fresh,
+                gate: spiral_core::runbook::GatePolicy::Block,
+                reviewer: None,
+            }],
+        }),
+        rsi: None,
+        scheduled: None,
+    });
+    factory
 }
 
 #[test]
@@ -622,6 +761,30 @@ fn an_error_verdict_repeats_the_verifier_until_the_budget() {
     assert_eq!(park, "verifier unavailable");
 }
 
+/// Issue #4949: a stored partial pass reads as an error, but its verifier
+/// key is settled, so it parks rather than waiting on a retry that is
+/// filtered out.
+#[test]
+fn a_stored_partial_pass_parks_when_its_verifier_key_is_settled() {
+    let mut span = verdict_span_of(29, SHA, Overall::Pass, "2026-12-11T00:00:01Z");
+    span.attrs.insert("results".into(), json!([]));
+    let key = format!("verify:{REPO}:{SHA}");
+    let actions = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[key.as_str()]),
+        &[span],
+        &empty_factory(),
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::Park { note, .. } if note == "verifier unavailable"
+        )),
+        "{actions:?}"
+    );
+    assert!(actions.iter().all(|action| action.key() != key));
+}
+
 #[test]
 fn an_abandoned_verifier_key_parks_with_the_unavailable_note() {
     let view = verifying_pr(29, SHA, 5);
@@ -657,7 +820,7 @@ fn an_abandoned_verifier_key_parks_with_the_unavailable_note() {
 #[test]
 fn a_building_item_answers_the_same_verdict_rules() {
     // Green CI without a verdict runs the verifier for the Building item
-    // too — the retry cycle's push goes through exactly this path.
+    // too - the retry cycle's push goes through exactly this path.
     let mut view = verifying_pr(29, SHA, 5).1;
     view.state = Some(ItemState::Building);
     let spans = vec![ci_success(29, SHA, "2026-12-11T00:00:01Z")];
@@ -717,7 +880,7 @@ fn a_new_head_sha_starts_a_new_cycle_and_old_verdicts_stay_behind() {
     assert!(actions
         .iter()
         .any(|a| a.key() == format!("verify:{REPO}:{SHA2}")));
-    // No failure or success status of the old verdict on the new SHA —
+    // No failure or success status of the old verdict on the new SHA -
     // only the pending one exists.
     assert!(actions
         .iter()
@@ -727,7 +890,7 @@ fn a_new_head_sha_starts_a_new_cycle_and_old_verdicts_stay_behind() {
 #[test]
 fn a_settled_verify_key_decides_no_verifier_run() {
     // In shadow mode the executor records the decision without running
-    // it; the settled key keeps the decide step quiet — no verdict came
+    // it; the settled key keeps the decide step quiet - no verdict came
     // out of a rehearsal, but nothing runs either.
     let view = verifying_pr(29, SHA, 5);
     let spans = vec![ci_success(29, SHA, "2026-12-11T00:00:01Z")];
@@ -809,7 +972,7 @@ fn shadow_is_promoted_after_promote_after_shadows() {
 
 #[test]
 fn a_contradiction_demotes_and_resets_the_count() {
-    // Five shadows promote; a contradiction after them demotes again —
+    // Five shadows promote; a contradiction after them demotes again -
     // and nothing after it means the count is zero.
     let spans = vec![
         evidence("action_shadow", "verify", "2026-12-11T00:00:01Z"),
@@ -921,5 +1084,471 @@ fn evidence_reads_attrs_capability_from_a_json_object() {
         effective_mode(Mode::Shadow, Capability::Verify, &[span], 5),
         Mode::Shadow,
         "a non-string capability attribution is not evidence"
+    );
+}
+
+// ------------------------------------------- the standing merge (issue #229)
+
+/// The `[merge_policy]` of a test factory: armed or not, the modes it
+/// names. The rest of the fixture is `empty_factory()` - no targets, so
+/// every stand-in target is ungated and the gate's pin check alone runs.
+fn policy_factory(policy: spiral_core::factory::MergePolicy) -> Factory {
+    let mut factory = empty_factory();
+    factory.merge_policy = policy;
+    factory
+}
+
+fn armed_policy(modes: &[&str]) -> Factory {
+    policy_factory(spiral_core::factory::MergePolicy {
+        enabled: true,
+        require_pinned_commit: true,
+        allowed_capability_modes: modes.iter().map(|mode| (*mode).into()).collect(),
+        ..Default::default()
+    })
+}
+
+/// A `ci_completed` span with an explicit conclusion (the GitHub
+/// ingest's shape; `ci_success` above is the green convenience).
+fn ci_span(issue: u64, sha: &str, conclusion: &str, ts: &str) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("sha".into(), json!(sha));
+    attrs.insert("conclusion".into(), json!(conclusion));
+    Span::new(
+        span_id(
+            "spiral",
+            &format!("ci_completed:{issue}:{sha}:{conclusion}:{ts}"),
+        ),
+        ts.into(),
+        Some(item(issue)),
+        None,
+        Stage::Verify,
+        "ci_completed",
+        "spiral",
+        FACTORY_VERSION,
+        attrs,
+    )
+}
+
+/// The happy path's spans: green CI on the head, then the verifier's
+/// pass verdict about that exact commit.
+fn pinned_green_spans(issue: u64, sha: &str) -> Vec<Span> {
+    vec![
+        ci_span(issue, sha, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(issue, sha, Overall::Pass, "2026-12-14T10:05:00Z"),
+    ]
+}
+
+#[test]
+fn the_armed_standing_policy_proposes_the_pinned_merge_after_ci_green() {
+    let factory = armed_policy(&["verify"]);
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(
+        &[(it, view)],
+        &done_keys(&[]),
+        &pinned_green_spans(29, SHA),
+        &factory,
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::MergePR { repo, pr: 5, sha, .. }
+                if repo == REPO && sha == SHA
+        )),
+        "the armed policy merges the reviewed head: {actions:?}"
+    );
+    // The merge rides the verify capability and carries the pinned key.
+    let merge = actions
+        .iter()
+        .find(|action| matches!(action, Action::MergePR { .. }))
+        .expect("the merge was asserted above");
+    assert_eq!(merge.capability(), Capability::Verify);
+    assert_eq!(merge.key(), format!("merge:{REPO}:5:{SHA}"));
+    // The status still completes: the merge is in addition, not instead.
+    assert!(actions.iter().any(|action| matches!(
+        action,
+        Action::SetStatus {
+            state: StatusState::Success,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn the_merge_action_is_decided_once_per_pinned_commit() {
+    let factory = armed_policy(&["verify"]);
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let settled = done_keys(&[&format!("merge:{REPO}:5:{SHA}")]);
+    let actions = decide(
+        &[(it, view)],
+        &settled,
+        &pinned_green_spans(29, SHA),
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a settled merge key never proposes again: {actions:?}"
+    );
+}
+
+#[test]
+fn the_disarmed_policy_and_a_wider_mode_list_never_merge() {
+    let spans = pinned_green_spans(29, SHA);
+    // The absent table (the default) merges nothing: every merge lands
+    // through its human reviewer, the pre-#229 behaviour.
+    let factory = empty_factory();
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(
+        &[(it.clone(), view.clone())],
+        &done_keys(&[]),
+        &spans,
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "the offline policy merges nothing: {actions:?}"
+    );
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Success,
+                ..
+            }
+        )),
+        "the offline policy still completes the status"
+    );
+
+    // Armed, but the verify capability is not in the list: the standing
+    // authorization rides no loop it does not name.
+    let factory = armed_policy(&["release"]);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a policy that names no verify mode merges nothing: {actions:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_waits_for_green_ci_on_the_pinned_head() {
+    let factory = armed_policy(&["verify"]);
+    // A red run on the pinned head: not green, no merge.
+    let spans = vec![
+        ci_span(29, SHA, "failure", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(
+        &[(it.clone(), view.clone())],
+        &done_keys(&[]),
+        &spans,
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a red run on the head never merges: {actions:?}"
+    );
+
+    // No CI record at all: nothing green to ride, no merge.
+    let spans = vec![verdict_span_of(
+        29,
+        SHA,
+        Overall::Pass,
+        "2026-12-14T10:05:00Z",
+    )];
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "no green CI record, no standing merge: {actions:?}"
+    );
+}
+
+#[test]
+fn a_head_that_moved_after_ci_never_rides_the_standing_merge() {
+    // The regression the policy exists to guarantee (issue #146, now
+    // standing): the verifier passed SHA, CI went green on the *newer*
+    // head - the verdict is stale, the newest CI covers a commit no
+    // verdict reviewed, so nothing merges; the verifier is asked again.
+    let factory = armed_policy(&["verify"]);
+    let spans = vec![
+        ci_span(29, SHA, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        ci_span(29, SHA2, "success", "2026-12-14T11:00:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA2, 5);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a pushed-ahead head is merged by no stale verdict: {actions:?}"
+    );
+    assert!(
+        actions.iter().any(|action| matches!(action,
+            Action::RunVerifier { pr: 5, sha, .. } if sha == SHA2)),
+        "the moved head is verified anew: {actions:?}"
+    );
+}
+
+#[test]
+fn the_merge_gate_blocks_a_diverged_head_in_the_standing_policy() {
+    // The race: a pass verdict exists for the view head, but the item's
+    // *newest* `verdict` span is about a later commit - the pinned-commit
+    // gate refuses the older head, so the standing policy proposes
+    // nothing (issue #229 consults review::merge_gate; #146 made
+    // standing).
+    let factory = armed_policy(&["verify"]);
+    let spans = vec![
+        ci_span(29, SHA, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        verdict_span_of(29, SHA2, Overall::Fail, "2026-12-14T10:30:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "the gate's pin, not the policy's arms, has the last word: {actions:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_waits_for_the_gated_review_round() {
+    // A gated target: the standing policy rides the same review gate -
+    // no round request yet blocks the merge; a live human approval
+    // completes it.
+    let mut factory = empty_factory();
+    factory.target.push(spiral_core::factory::Target {
+        plugins: Vec::new(),
+        identity: None,
+        agent: None,
+        repo: REPO.into(),
+        default_branch: "main".into(),
+        release: "tag".into(),
+        cd: false,
+        soak_paths: Vec::new(),
+        deploy_workflow: None,
+        rollback_input: None,
+        owner: None,
+        human_review: true,
+        // The pool names a valid reviewer: a trusted author with write
+        // access (issue #129's rule the gate enforces).
+        reviewers: vec!["masoudghanbarii".into()],
+        confidence_gate: None,
+        max_diff_lines: None,
+        runner: None,
+        line_automation_id: None,
+    });
+    factory.merge_policy = spiral_core::factory::MergePolicy {
+        enabled: true,
+        require_pinned_commit: true,
+        allowed_capability_modes: vec!["verify".into()],
+        ..Default::default()
+    };
+    let (it, view) = verifying_pr(29, SHA, 5);
+
+    // No round requested: the gate holds, no merge.
+    let spans = pinned_green_spans(29, SHA);
+    let actions = decide(
+        &[(it.clone(), view.clone())],
+        &done_keys(&[]),
+        &spans,
+        &factory,
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a gated target holds the standing merge for its review: {actions:?}"
+    );
+
+    // The round's request and a human approval on the pinned head: the
+    // gate allows, the standing merge steps through.
+    let token = format!("r1-{SHA}");
+    let mut spans = spans;
+    spans.push(spiral_core::review::span_review_requested(
+        "2026-12-14T10:06:00Z",
+        &it,
+        FACTORY_VERSION,
+        SHA,
+        "masoudghanbarii",
+        &token,
+    ));
+    spans.push(spiral_core::review::span_review_decision(
+        "2026-12-14T10:10:00Z",
+        &it,
+        FACTORY_VERSION,
+        spiral_core::review::Decision::Approve,
+        "masoudghanbarii",
+        &token,
+    ));
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::MergePR { repo, pr: 5, sha, .. } if repo == REPO && sha == SHA
+        )),
+        "the live approval completes the standing merge: {actions:?}"
+    );
+}
+
+#[test]
+fn the_standing_merge_skips_a_failed_verdict() {
+    // A fail verdict never reaches rule 7, policy armed or not.
+    let factory = armed_policy(&["verify"]);
+    let spans = vec![
+        ci_span(29, SHA, "success", "2026-12-14T10:00:00Z"),
+        verdict_span_of(29, SHA, Overall::Fail, "2026-12-14T10:05:00Z"),
+    ];
+    let (it, view) = verifying_pr(29, SHA, 5);
+    let actions = decide(&[(it, view)], &done_keys(&[]), &spans, &factory);
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "a failed verification is no standing-merge evidence: {actions:?}"
+    );
+}
+
+// -------------------------------------- the scored-turn gate (issue #4688)
+
+/// One scored turn stamped for `sha`: the span the scored-turn gate's
+/// sha-scope rule reads (issue #4688).
+fn scored_band(issue: u64, sha: &str, scorer: &str, turn: u64, bound: f64, score: f64) -> Span {
+    let mut span = spiral_core::verdict_aggregation::score_span(
+        &item(issue),
+        scorer,
+        turn,
+        bound,
+        score,
+        "2026-12-14T10:03:00Z",
+        FACTORY_VERSION,
+    );
+    span.attrs.insert("sha".into(), json!(sha));
+    span
+}
+
+/// A passing verifier verdict cannot stamp over a failing score band:
+/// with a failing band in the item's scored set, the aggregate wins -
+/// the status fails and the failing bands' thresholds and observed
+/// averages are the comment's reason.
+#[test]
+fn a_failing_score_band_masks_a_passing_verdict() {
+    let spans = vec![
+        scored_band(29, SHA, "rigor", 1, 0.9, 0.1),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        scored_band(29, SHA, "rigor", 2, 0.9, 0.2),
+    ];
+    let actions = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &empty_factory(),
+    );
+    let failing = actions.iter().any(|action| {
+        matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Failure,
+                description,
+                ..
+            } if description == "scored thresholds failed"
+        )
+    });
+    assert!(
+        failing,
+        "the aggregate wins over the naive pass: {actions:?}"
+    );
+    let reason = actions.iter().any(|action| {
+        matches!(action, Action::PostComment { body, purpose: CommentPurpose::Feedback, .. }
+            if body.contains("Scored thresholds failed") && body.contains("0.900000") && body.contains("0.150000"))
+    });
+    assert!(
+        reason,
+        "the failing band's threshold and average are the reason: {actions:?}"
+    );
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Success,
+                ..
+            }
+        )),
+        "no success status rides behind a losing band"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::MergePR { .. })),
+        "rule 7 never fires behind a losing band: {actions:?}"
+    );
+}
+
+/// The aggregation does not flip with arrival order at the decide seam:
+/// the same facts in a different order decide identically.
+#[test]
+fn the_scored_gate_decides_identically_in_any_order() {
+    let mut spans = vec![
+        scored_band(29, SHA, "rigor", 1, 0.9, 0.1),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+        scored_band(29, SHA, "rigor", 2, 0.9, 0.2),
+    ];
+    let forward = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &empty_factory(),
+    );
+    spans.reverse();
+    let reversed = decide(
+        &[verifying_pr(29, SHA, 5)],
+        &done_keys(&[]),
+        &spans,
+        &empty_factory(),
+    );
+    assert_eq!(forward, reversed, "the decision is order-independent");
+}
+
+/// A scored set stamped for a foreign sha never gates this push: the
+/// passing verdict decides exactly as it did before the scored layer
+/// existed.
+#[test]
+fn a_foreign_sha_scored_set_never_gates_the_verdict() {
+    let view = verifying_pr(29, SHA, 5);
+    let spans = vec![
+        scored_band(29, SHA2, "rigor", 1, 0.9, 0.1),
+        verdict_span_of(29, SHA, Overall::Pass, "2026-12-14T10:05:00Z"),
+    ];
+    let actions = decide(&[view], &done_keys(&[]), &spans, &empty_factory());
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Success,
+                ..
+            }
+        )),
+        "the pass stands behind a foreign sha's scored set: {actions:?}"
+    );
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            Action::SetStatus {
+                state: StatusState::Failure,
+                ..
+            }
+        )),
+        "no failure rides a foreign sha's scored set"
     );
 }

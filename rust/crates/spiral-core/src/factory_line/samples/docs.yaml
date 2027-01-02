@@ -1,0 +1,33 @@
+# Keeps the documentation right: an agent writes, another one checks.
+version: 1
+name: docs
+template: shared/docs
+trigger:
+  type: prompt
+limits:
+  rounds: 3
+  minutes: 60
+steps:
+  - id: write
+    block: agent.coding
+    agent: claude
+    instructions: Change documentation only. Check every statement against the code.
+    output: draft-pr
+  - id: check
+    block: agent.review
+    agent: review-agent
+    instructions: Every statement must be true of the code, and every link must lead somewhere.
+    on: draft-pr
+  - id: approved
+    block: flow.condition
+    when: check.verdict == approved
+    yes: mark-ready
+    no: write
+  - id: mark-ready
+    block: gate.mark-ready
+    requires: [check]
+  - id: merge
+    block: integration.merge
+    requires: [ci-green]
+done:
+  criteria: [tests-green, review-approved]

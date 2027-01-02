@@ -17,10 +17,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// conventions (no cross-test shared state; each test has its own).
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-factory-cli-{label}-{}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// The committed checkout: three levels above this crate.
@@ -162,7 +165,7 @@ fn a_missing_factory_directory_fails_with_exit_two() {
 #[test]
 fn the_root_flag_has_a_default_and_rejects_unknown_flags() {
     // No --root: the current directory. The test crate runs two levels
-    // below the checkout, where `factory/` does not exist — the command
+    // below the checkout, where `factory/` does not exist - the command
     // must fail cleanly rather than crash.
     let (code, report) = report_of(&run_check(&[]));
     assert_eq!(code, 2);
@@ -216,7 +219,7 @@ fn ingest_stamps_the_real_factory_version_on_its_spans() {
     );
 
     // Every span in the trace store carries the factory version of that
-    // checkout — the same the loader computes for it.
+    // checkout - the same the loader computes for it.
     let (factory, _, version) = load_factory(&checkout).expect("the fake checkout loads");
     assert_eq!(factory.trusted_authors, vec!["masoudghanbarii"]);
     let trace = home
@@ -281,7 +284,7 @@ fn ingest_stamps_the_real_factory_version_on_its_spans() {
 // ------------------------------------------------------- the owner (issue #126)
 
 /// Run `spiral <verb> <args>` with `SPIRAL_HOME`/`HOME` pinned to
-/// `home` — the verbs that read the account directory.
+/// `home` - the verbs that read the account directory.
 fn spiral_with(home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_spiral"))
         .args(args)
@@ -309,7 +312,7 @@ fn owner_fixture_root(label: &str, owner: Option<&str>) -> PathBuf {
 #[test]
 fn the_committed_factory_never_touches_the_account_directory() {
     // The committed definition names no owner: the check passes with
-    // the home's directory absent — CI-safe on a runner with no
+    // the home's directory absent - CI-safe on a runner with no
     // accounts (issue #126). `run_check` inherits the test's
     // environment; the empty default home is exactly the case.
     let root = repo_root();
@@ -353,7 +356,7 @@ fn a_factory_whose_owner_resolves_passes_the_check() {
 
 #[test]
 fn an_unresolved_owner_fails_the_check_by_target_name() {
-    // No directory at all: known-but-absent — one error per target,
+    // No directory at all: known-but-absent - one error per target,
     // named `owner directory: target "repo" owner: …` and pointing at
     // the fix (issue #126).
     let home = temp_dir("owner-missing-home");
@@ -458,4 +461,221 @@ fn the_export_of_a_missing_definition_is_one_json_error_line() {
         "{report}"
     );
     fs::remove_dir_all(&root).ok();
+}
+
+// ---------------------------------------------------- issue #185: the
+// simplified definition - agent defaults, duration timeouts, explicit
+// run contexts, the legacy renames and the credentials refusal.
+
+/// The committed definition (no legacy keys, no agent block) checks with
+/// exactly the two JSON keys it always had - the `hints` key is a
+/// pure addition that appears only when the loader has something to
+/// migrate.
+#[test]
+fn the_committed_definition_check_names_exactly_the_two_keys() {
+    let root = repo_root();
+    let Some(root_str) = root.to_str() else {
+        panic!("utf-8 root")
+    };
+    let (code, report) = report_of(&run_check(&["--root", root_str]));
+    assert_eq!(code, 0);
+    let Some(object) = report.as_object() else {
+        panic!("a JSON object: {report}")
+    };
+    let keys: Vec<String> = object.keys().cloned().collect();
+    assert_eq!(keys, vec!["ok", "version"], "{report}");
+}
+
+/// A fixture root built on the inline minimal definition (no
+/// quality budget - the committed one measures the real checkout,
+/// which a temp root cannot satisfy) with `extra` at the root level
+/// (before the first table header) and `trailing` appended after the
+/// last table, where an `[agent]` block belongs.
+fn legacy_fixture_root(label: &str, extra: &str, trailing: &str) -> PathBuf {
+    let root = temp_dir(label);
+    let factory_dir = root.join("factory");
+    let Ok(()) = fs::create_dir_all(&factory_dir) else {
+        panic!("factory dir")
+    };
+    let mut factory = FACTORY_TOML.to_string();
+    if !extra.is_empty() {
+        factory = factory.replacen("schema = 1", &format!("schema = 1\n{extra}"), 1);
+    }
+    if !trailing.is_empty() {
+        factory = format!("{factory}{trailing}");
+    }
+    let Ok(()) = fs::write(factory_dir.join("factory.toml"), &factory) else {
+        panic!("factory.toml")
+    };
+    let Ok(()) = fs::write(factory_dir.join("invariants.toml"), INVARIANTS_TOML) else {
+        panic!("invariants.toml")
+    };
+    root
+}
+
+#[test]
+fn a_legacy_definition_imports_with_hints_on_the_check() {
+    let root = legacy_fixture_root(
+        "legacy-hints",
+        "timeout_seconds = 5400\ntask_target = \"worktree\"",
+        "",
+    );
+    let Some(root_str) = root.to_str() else {
+        panic!("utf-8 root")
+    };
+    let (code, report) = report_of(&run_check(&["--root", root_str]));
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report.get("ok").and_then(Value::as_bool), Some(true));
+    let hints: Vec<String> = report
+        .get("hints")
+        .and_then(Value::as_array)
+        .map(|hints| {
+            hints
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(hints.len(), 2, "{report}");
+    assert!(hints[0].contains("[agent] timeout"), "{hints:?}");
+    assert!(hints[1].contains("[agent] run_context"), "{hints:?}");
+    // The renamed values compiled into the modern spelling: the export
+    // carries the duration, never the legacy key.
+    let output = run_check_exit(&["factory", "export", "--root", root_str]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let body = String::from_utf8_lossy(&output.stdout);
+    assert!(body.contains("timeout = \"90m\""), "{body}");
+    assert!(body.contains("run_context = \"worktree\""), "{body}");
+    assert!(!body.contains("timeout_seconds"), "{body}");
+    assert!(!body.contains("task_target"), "{body}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The removed parallelism cap refuses the check with the named
+/// replacement, never the generic unknown-field error.
+#[test]
+fn the_removed_parallelism_field_refuses_the_check_naming_its_replacement() {
+    let root = legacy_fixture_root("removed-field", "max_parallelism = 4", "");
+    let Some(root_str) = root.to_str() else {
+        panic!("utf-8 root")
+    };
+    let (code, report) = report_of(&run_check(&["--root", root_str]));
+    assert_eq!(code, 2, "{report}");
+    let all = report
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    assert!(all.contains("`max_parallelism`"), "{all}");
+    assert!(all.contains("max_simultaneous_runs"), "{all}");
+    assert!(!all.contains("unknown field"), "{all}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The definition-level timeout next to the agent's own is a load
+/// error: the loader refuses to guess which one feeds the budget.
+#[test]
+fn the_conflicting_timeouts_refuse_the_load() {
+    let root = legacy_fixture_root(
+        "conflicting-timeouts",
+        "timeout_seconds = 5400",
+        "\n[agent]\ntimeout = \"30m\"\n",
+    );
+    let Some(root_str) = root.to_str() else {
+        panic!("utf-8 root")
+    };
+    let (code, report) = report_of(&run_check(&["--root", root_str]));
+    assert_eq!(code, 2, "{report}");
+    let all = report
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    assert!(all.contains("refuses to guess"), "{all}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The credentials in a definition are omitted on import - the check
+/// stays green, the export carries none of the material, and the
+/// stderr names the omission (the stdout stays pure TOML).
+#[test]
+fn the_credential_keys_in_a_definition_are_omitted_and_never_exported() {
+    let root = legacy_fixture_root(
+        "credentials",
+        "",
+        "\n[agent]\napi_key = \"sk-super-secret\"\n",
+    );
+    let Some(root_str) = root.to_str() else {
+        panic!("utf-8 root")
+    };
+    let (code, report) = report_of(&run_check(&["--root", root_str]));
+    assert_eq!(code, 0, "{report}");
+    let hints: Vec<String> = report
+        .get("hints")
+        .and_then(Value::as_array)
+        .map(|hints| {
+            hints
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        hints.iter().any(|hint| hint.contains("`api_key`")),
+        "{hints:?}"
+    );
+    let output = run_check_exit(&["factory", "export", "--root", root_str]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let body = String::from_utf8_lossy(&output.stdout);
+    assert!(!body.contains("sk-super-secret"), "{body}");
+    assert!(!body.contains("api_key"), "{body}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("`api_key`"), "{stderr}");
+    fs::remove_dir_all(&root).ok();
+}
+
+/// The duration grammar's distinct refusals, at the definition level:
+/// a fractional, a negative and an overflow timeout each reject the
+/// load with their own message.
+#[test]
+fn the_duration_timeouts_refuse_their_own_failures() {
+    for (text, message) in [
+        ("timeout_seconds = \"1.5s\"", "is fractional"),
+        ("timeout_seconds = \"-5s\"", "is negative"),
+        ("timeout_seconds = \"999999999999999999h\"", "overflows"),
+    ] {
+        let root = legacy_fixture_root("duration-errors", text, "");
+        let Some(root_str) = root.to_str() else {
+            panic!("utf-8 root")
+        };
+        let (code, report) = report_of(&run_check(&["--root", root_str]));
+        assert_eq!(code, 2, "{text}: {report}");
+        let all = report
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|errors| {
+                errors
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        assert!(all.contains(message), "{text}: {all}");
+        fs::remove_dir_all(&root).ok();
+    }
 }

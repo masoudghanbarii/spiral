@@ -1,0 +1,26 @@
+# Every connector that can be connected, by group: `name | what it is for`.
+# A third part holds other names a person may search for.
+# A name stands here only when `manifests/` holds its connector.
+# The first names of a group stand in the page's rows before it is opened.
+[TICKETING & ISSUES]
+Jira | Issues, sprints, status transitions | Atlassian
+Linear | Issues, cycles, projects
+GitHub Issues | Issues linked to repos
+GitLab Issues | Issues and boards
+[SOURCE CONTROL]
+GitHub | Repos, PRs, reviews
+GitLab | Repos, MRs, pipelines
+Local Git | Branches and commits, no remote
+[CHAT & NOTIFICATIONS]
+Slack | Notify, approve, trigger
+Webhook out | JSON to any address
+[CI/CD]
+GitHub Actions | Checks, workflows, releases
+GitLab CI | Pipelines and jobs
+Local tests | Tests an agent cannot skip
+[MORE]
+Docker | Images and sandboxes
+MCP servers | Any MCP server's tools
+REST | Any API as a step
+Folders | Files you allow
+Shell | Commands and long sessions | terminal, tmux

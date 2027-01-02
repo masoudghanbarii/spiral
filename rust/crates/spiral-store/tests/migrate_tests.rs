@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A temporary store home, unique per construction, removed on drop —
+/// A temporary store home, unique per construction, removed on drop -
 /// even when the test body panics (the house shape of `trace_tests`).
 struct TempHome {
     path: PathBuf,
@@ -183,7 +183,7 @@ fn forward_twice_reports_no_change_the_second_time() {
 }
 
 /// The data-repair regression of issue #106: forward first, then new
-/// attributed spans arrive, then reverse runs — it completes without
+/// attributed spans arrive, then reverse runs - it completes without
 /// error, strips every #106 field from every line (the backfilled
 /// `unknown` included), leaves no orphan keys, every line still parses,
 /// and the span count is exactly what went in.
@@ -191,7 +191,7 @@ fn forward_twice_reports_no_change_the_second_time() {
 fn forward_then_new_spans_then_reverse_completes_without_orphans() {
     let home = TempHome::new("round-trip");
     let store = home.store();
-    // Pre-#106 spans only — written by the legacy code path.
+    // Pre-#106 spans only - written by the legacy code path.
     store.append(&bare_span("2026-12-10T09:00:00Z")).unwrap();
     // The forward migration backfills them.
     assert_eq!(forward(&home.path).unwrap().changed, 1);
@@ -244,7 +244,7 @@ fn forward_then_new_spans_then_reverse_completes_without_orphans() {
 }
 
 /// The data-repair pitfall (issue #106): lines that fail the schema
-/// parse are counted and preserved byte-for-byte — a migration must
+/// parse are counted and preserved byte-for-byte - a migration must
 /// never delete data, only rewrite what it can prove.
 #[test]
 fn unparseable_lines_are_preserved_and_counted() {
@@ -277,7 +277,7 @@ fn unparseable_lines_are_preserved_and_counted() {
 }
 
 /// Reverse over a store that never saw #106 fields: nothing to strip,
-/// every line untouched — the roll-back of a clean store is a no-op.
+/// every line untouched - the roll-back of a clean store is a no-op.
 #[test]
 fn reverse_over_a_bare_store_is_a_no_op() {
     let home = TempHome::new("reverse-noop");

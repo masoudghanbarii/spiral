@@ -1,4 +1,4 @@
-//! spiral-exec::workspace — the workspace setup runtime (issue #128):
+//! spiral-exec::workspace - the workspace setup runtime (issue #128):
 //! the edge where a registered template becomes a workspace.
 //!
 //! The orchestration [`initialize_workspace`] runs one setup end to
@@ -6,11 +6,11 @@
 //!
 //!   - **Name allocation under an advisory lock** ([`allocate_name`]):
 //!     a `create_new`-taken lease file in `setups/locks/`, released on
-//!     drop, reclaimed only after its mtime says the lease expired —
+//!     drop, reclaimed only after its mtime says the lease expired -
 //!     colliding allocations serialise, and the loser is refused, never
 //!     merged.
 //!   - **Idempotency** (the store's recorded step state): a re-run with
-//!     the same idempotency key resumes — completed steps are skipped
+//!     the same idempotency key resumes - completed steps are skipped
 //!     (their side effects are not repeated), an interrupted one
 //!     continues at the first incomplete step, and a completed setup
 //!     answers nothing but its record.
@@ -24,12 +24,12 @@
 //!     refused until a model admission path backs it
 //!     ([`WorkspaceFail::ModelRequired`]).
 //!   - **Script bytes are sacred** ([`ScriptRunner::run`]): the setup
-//!     hands each script to the runner exactly as stored — no trim, no
+//!     hands each script to the runner exactly as stored - no trim, no
 //!     normalisation, on storage or execution.
 //!
 //! Process spawning here follows the crate's contract: production runs
 //! scripts with [`ShScriptRunner`] (a real `sh -c`) and tests bring
-//! their own recording fake — no test in this crate spawns a process
+//! their own recording fake - no test in this crate spawns a process
 //! (ADR-0001 D2). GitHub always works through the [`GitHub`] trait.
 
 use crate::github::{GhError, GitHub, PullRequest};
@@ -44,7 +44,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// The lease a name allocation holds, in seconds — long enough for the
+/// The lease a name allocation holds, in seconds - long enough for the
 /// slowest legal init to finish inside it, short enough that a crashed
 /// holder never blocks the name for long. The lock is advisory: every
 /// allocator takes it, so every allocator serialises.
@@ -67,7 +67,7 @@ pub enum WorkspaceFail {
         holder: String,
     },
     /// The setup carries a model-dependent step and no model admission
-    /// backs the run — the step is refused, the setup interrupted.
+    /// backs the run - the step is refused, the setup interrupted.
     ModelRequired {
         /// The step that needed a model.
         step: String,
@@ -82,7 +82,7 @@ pub enum WorkspaceFail {
         /// The runner's failure message.
         message: String,
     },
-    /// The call was misshapen — a bad workspace name, or a template
+    /// The call was misshapen - a bad workspace name, or a template
     /// that changed between attempts.
     Invalid(String),
     /// The store's I/O failed.
@@ -118,7 +118,7 @@ impl std::error::Error for WorkspaceFail {}
 /// test spawns a process, ADR-0001 D2).
 pub trait ScriptRunner {
     /// Run one script step inside `cwd`. `contents` is passed exactly
-    /// as stored — the runner contract's no-trim clause.
+    /// as stored - the runner contract's no-trim clause.
     fn run(&self, step: &SetupStep, cwd: &Path) -> io::Result<()>;
 }
 
@@ -148,7 +148,7 @@ impl ScriptRunner for ShScriptRunner {
 }
 
 /// The name-allocation lease: taken with `create_new`, released on
-/// drop (a crash leaves the file behind — its stamp reclaims it after
+/// drop (a crash leaves the file behind - its stamp reclaims it after
 /// the lease window).
 #[derive(Debug)]
 pub struct NameLease {
@@ -171,7 +171,7 @@ impl Drop for NameLease {
 
 /// Allocate a workspace name under the advisory lock: `create_new`
 /// takes the lease file; an existing fresh lease (or a lost reclaim
-/// race) refuses. `now`/`lease_secs` are injected — the reclaim path
+/// race) refuses. `now`/`lease_secs` are injected - the reclaim path
 /// compares the lease's mtime with this `now`, so the arithmetic is
 /// testable without a clock.
 pub fn allocate_name(
@@ -204,7 +204,7 @@ pub fn allocate_name(
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if lease_expired(&path, now, lease_secs) {
-                // A crashed holder: reclaim once — a lost reclaim
+                // A crashed holder: reclaim once - a lost reclaim
                 // race reports taken, never spins.
                 let _ = fs::remove_file(&path);
                 match fs::OpenOptions::new()
@@ -251,7 +251,7 @@ fn lease_name(workspace: &str) -> String {
 /// Whether the lease is past its window. The file's mtime is the authority: the
 /// kernel stamps it with the lease's exclusive `create_new`, so it is
 /// never a partially-written state. Parsing the stamp's content for
-/// the expiry had the double-winner race — a loser that read a file
+/// the expiry had the double-winner race - a loser that read a file
 /// still mid-write saw any prefix of `{holder}\n{now}`, and a
 /// truncated number parsed younger than the truth, expired the check
 /// and stole the winner's fresh claim. The stamp's content is display
@@ -317,7 +317,7 @@ pub struct InitOutcome {
     pub retries: usize,
 }
 
-/// The workspace pull request's URL, derived from the number — the
+/// The workspace pull request's URL, derived from the number - the
 /// record carries the URL gh's answer implies.
 fn pr_url(repo: &str, number: u64) -> String {
     format!("https://github.com/{repo}/pull/{number}")
@@ -328,12 +328,12 @@ fn pr_url(repo: &str, number: u64) -> String {
 /// byte-exact, run the setup steps under the admission gate, and open
 /// the pull request with conflict retry. The request carries where
 /// (`store_home`, `dest`), what (`manifest`, `workspace`,
-/// `idempotency_key`, `pr`) and when (`now_epoch` leases the name —
-/// injected, see [`allocate_name`] — `now_at` stamps the record, RFC
+/// `idempotency_key`, `pr`) and when (`now_epoch` leases the name -
+/// injected, see [`allocate_name`] - `now_at` stamps the record, RFC
 /// 3339, informational); `sleep` is the injected backoff wait.
 #[derive(Debug, Clone, Copy)]
 pub struct InitRequest<'a> {
-    /// The store home: the `setups/` artifact's parent — the lease, the
+    /// The store home: the `setups/` artifact's parent - the lease, the
     /// setup records and the workspaces tree all live under it.
     pub store_home: &'a Path,
     /// The template the setup applies; a resume refuses a changed
@@ -384,7 +384,7 @@ pub fn initialize_workspace(
 
     // Idempotency: a spent key answers with its completed record; an
     // interrupted one resumes at its first incomplete step; a fresh
-    // call creates — under its lease, so a colliding claim is the
+    // call creates - under its lease, so a colliding claim is the
     // lease's refusal, never a silently merged setup.
     let existing = idempotency_key
         .and_then(|key| store.by_idempotency_key(key))
@@ -429,7 +429,7 @@ pub fn initialize_workspace(
         let target = dest.join(&file.path);
         if record.paths.contains(&file.path) {
             // Already applied: the side effect stands. A drifted file
-            // is rewritten — what remains must match the template.
+            // is rewritten - what remains must match the template.
             let current = fs::read_to_string(&target).ok().unwrap_or_default();
             if current == file.contents {
                 continue;
@@ -490,7 +490,7 @@ pub fn initialize_workspace(
     }
 
     // The pull request: conflict responses retry with capped
-    // exponential backoff; anything else fails on the first attempt —
+    // exponential backoff; anything else fails on the first attempt -
     // and the setup stays interrupted, ready to resume.
     let (pull, retries) =
         match create_pull_request_with_retry(github, pr, PR_RETRY_MAX_ATTEMPTS, sleep) {
@@ -522,7 +522,7 @@ pub fn initialize_workspace(
 
 /// Mark a setup interrupted in place: the record keeps its completed
 /// steps (the resume's business), the failure names itself in the
-/// caller's error. A store write failure here stays quiet — the
+/// caller's error. A store write failure here stays quiet - the
 /// caller's error is the true one.
 fn mark_interrupted(store: &SetupStore, record: SetupRecord, now_at: &str) {
     let mut interrupted = record;
@@ -562,7 +562,7 @@ pub fn create_pull_request_with_retry(
     unreachable!("the loop returns inside")
 }
 
-/// Write one file owner-only, atomically (temporary file, rename — a
+/// Write one file owner-only, atomically (temporary file, rename - a
 /// reader sees the old bytes or the new ones, never a torn write).
 fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write;
@@ -614,7 +614,7 @@ mod tests {
     use std::cell::RefCell;
 
     /// A temporary store home, unique per construction, removed on
-    /// drop — even when the test body panics.
+    /// drop - even when the test body panics.
     struct TempHome(PathBuf);
 
     impl TempHome {
@@ -643,7 +643,7 @@ mod tests {
 
     /// The scripted runner: each step's queued outcome answers in
     /// order; it records every (step, contents) pair it was asked to
-    /// run — the fake that keeps the tests from spawning a process
+    /// run - the fake that keeps the tests from spawning a process
     /// (ADR-0001 D2).
     struct Scripted {
         runs: RefCell<Vec<(String, String)>>,
@@ -783,7 +783,7 @@ mod tests {
         assert_eq!(outcome.files_written, 2);
         assert_eq!(outcome.scripts_run, 3);
         assert!(!outcome.resumed);
-        // Every script ran with the stored bytes — no trim anywhere.
+        // Every script ran with the stored bytes - no trim anywhere.
         for (name, contents) in runner.all() {
             let stored = manifest
                 .scripts
@@ -813,7 +813,7 @@ mod tests {
     #[test]
     fn script_only_setups_never_touch_a_model_or_billing_check() {
         // The admission regression (issue #128): a script-only setup
-        // completes with zero agent runs — no model chain, no catalog,
+        // completes with zero agent runs - no model chain, no catalog,
         // no billing lease consulted anywhere in the path.
         let home = TempHome::new("admit");
         let manifest = template();
@@ -845,8 +845,8 @@ mod tests {
     fn a_conflicting_pr_creation_retries_with_backoff_and_wins() {
         // The concurrency regression (issue #128): two in-flight
         // creations collide on the same head branch; the conflict
-        // responses retry — the recorded sleeps are the capped
-        // exponential sequence — and the third attempt opens the PR.
+        // responses retry - the recorded sleeps are the capped
+        // exponential sequence - and the third attempt opens the PR.
         let home = TempHome::new("conflict");
         let manifest = template();
         let conflict = GhError::Failed {
@@ -930,8 +930,8 @@ mod tests {
     fn an_interrupted_setup_resumes_without_repeating_a_side_effect() {
         // The idempotency regression (issue #128): the first attempt
         // fails partway (step1 exits 7); the re-run with the same
-        // idempotency key skips the completed step — the runner is
-        // never asked for it again — and finishes the rest.
+        // idempotency key skips the completed step - the runner is
+        // never asked for it again - and finishes the rest.
         let home = TempHome::new("resume");
         let manifest = template();
 
@@ -1012,7 +1012,7 @@ mod tests {
         // The advisory-lock regression (issue #128): eight threads
         // line up on a start barrier and race for the same name. The
         // winner holds its lease until every racer has attempted, so
-        // every loser met a fresh lease and was refused — no
+        // every loser met a fresh lease and was refused - no
         // allocation double-holds, nothing deadlocks, and a winner
         // that released early could never hand the name to a
         // late-spawning thread outside the race.
