@@ -349,12 +349,14 @@ fn extra_jwt_ranges(text: &str) -> Vec<(usize, usize)> {
         let run_end = bounded_run_end(bytes, at, is_jwt_run_byte, 8192);
         let mut bounds = Vec::new();
         let mut seg_start = at;
-        for i in at..=run_end {
-            if i == run_end || bytes[i] == b'.' {
-                bounds.push((seg_start, i));
-                seg_start = i + 1;
+        for (offset, &byte) in bytes[at..run_end].iter().enumerate() {
+            if byte == b'.' {
+                let pos = at + offset;
+                bounds.push((seg_start, pos));
+                seg_start = pos + 1;
             }
         }
+        bounds.push((seg_start, run_end));
         if bounds.len() < 3 {
             at = bounds.first().map_or(run_end, |b| b.1.saturating_add(1));
             continue;

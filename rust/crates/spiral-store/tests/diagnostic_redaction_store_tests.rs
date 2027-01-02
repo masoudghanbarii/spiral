@@ -90,9 +90,11 @@ fn prompt_span_and_dashboard_json_are_all_clean_for_a_four_secret_failure() {
     assert_clean("rendered verifier prompt", &verifier_prompt);
 
     // 2. The same failure text written to a span in the trace store.
-    let dir = tempfile::tempdir().expect("temp trace home");
-    let store = TraceStore::open(dir.path()).expect("open trace store");
-    let item: spiral_core::span::ItemRef = "octo/spiral#5633".parse().expect("item ref");
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("temp trace home: {e:?}"));
+    let store = TraceStore::open(dir.path()).unwrap_or_else(|e| panic!("open trace store: {e:?}"));
+    let item: spiral_core::span::ItemRef = "octo/spiral#5633"
+        .parse()
+        .unwrap_or_else(|e| panic!("item ref: {e:?}"));
 
     let mut attrs = Map::new();
     attrs.insert("error".into(), Value::String(failure.clone()));
@@ -109,10 +111,13 @@ fn prompt_span_and_dashboard_json_are_all_clean_for_a_four_secret_failure() {
         "0123456789ab",
         attrs,
     );
-    store.append(&span).expect("append span");
+    store
+        .append(&span)
+        .unwrap_or_else(|e| panic!("append span: {e:?}"));
 
     // Raw JSONL on disk (trace store file itself is clean).
-    let raw_file = std::fs::read_to_string(store.item_file_path(&item)).expect("read trace file");
+    let raw_file = std::fs::read_to_string(store.item_file_path(&item))
+        .unwrap_or_else(|e| panic!("read trace file: {e:?}"));
     assert_clean("raw stored trace JSONL", &raw_file);
 
     // Read-back span fields.
@@ -131,7 +136,8 @@ fn prompt_span_and_dashboard_json_are_all_clean_for_a_four_secret_failure() {
     );
 
     // 3. Dashboard / JSON API view: spans serialized to JSON and to plain text.
-    let api_json = serde_json::to_string(&trace.spans).expect("serialize spans to JSON");
+    let api_json = serde_json::to_string(&trace.spans)
+        .unwrap_or_else(|e| panic!("serialize spans to JSON: {e:?}"));
     assert_clean("JSON API span serialization", &api_json);
     let dashboard_json = json!({
         "item": "octo/spiral#5633",
@@ -139,7 +145,8 @@ fn prompt_span_and_dashboard_json_are_all_clean_for_a_four_secret_failure() {
     })
     .to_string();
     assert_clean("dashboard run-detail JSON", &dashboard_json);
-    let pretty = serde_json::to_string_pretty(&json!(stored)).expect("pretty json");
+    let pretty = serde_json::to_string_pretty(&json!(stored))
+        .unwrap_or_else(|e| panic!("pretty json: {e:?}"));
     assert_clean("pretty dashboard detail", &pretty);
     assert!(api_json.contains(REDACTED));
 }

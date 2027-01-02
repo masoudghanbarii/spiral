@@ -16665,8 +16665,8 @@ mod redaction_tests {
         let body = serde_json::json!({ "spans": [{ "attrs": { "stderr": log } }] }).to_string();
         let out = redact_body(body.as_bytes(), "application/json");
         let text = String::from_utf8(out).unwrap_or_default();
-        let parsed: Value =
-            serde_json::from_str(&text).expect("redacted response stays valid JSON");
+        let parsed: Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("redacted response stays valid JSON: {e:?}"));
         let stderr = parsed["spans"][0]["attrs"]["stderr"]
             .as_str()
             .unwrap_or_default();
