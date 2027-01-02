@@ -873,6 +873,34 @@ pub fn summary(span: &Span) -> String {
                 _ => "permission denied".to_string(),
             }
         }
+        "prompt_held" => {
+            let attempt = span.attrs.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let shadow = if crate::prompt_delivery::is_shadow_span(span) {
+                " · shadow"
+            } else {
+                ""
+            };
+            format!("prompt held (attempt {attempt}){shadow}")
+        }
+        "prompt_delivered" => {
+            let attempt = span.attrs.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let shadow = if crate::prompt_delivery::is_shadow_span(span) {
+                " · shadow"
+            } else {
+                ""
+            };
+            format!("prompt delivered, agent alive (attempt {attempt}){shadow}")
+        }
+        "prompt_restored" => {
+            let attempt = span.attrs.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let reason = attr_str(&span.attrs, "reason").unwrap_or_else(|| "unknown".into());
+            let shadow = if crate::prompt_delivery::is_shadow_span(span) {
+                " · shadow"
+            } else {
+                ""
+            };
+            format!("prompt restored: {reason} (attempt {attempt}){shadow}")
+        }
         "permission_granted" => {
             let capabilities = attr_arr(&span.attrs, "capabilities");
             let scopes = attr_arr(&span.attrs, "scopes");
@@ -953,6 +981,9 @@ pub fn failure(span: &Span) -> bool {
         // The permission gate's verdict (issue #157): a denial is the
         // failure class of this run; a grant is never one.
         "permission_denied" => true,
+        // A live prompt restored after early exit is a failed launch;
+        // a shadow rehearsal never flags a run as failed.
+        "prompt_restored" => !crate::prompt_delivery::is_shadow_span(span),
         // The eligibility verdict (issue #1699): an ineligible
         // environment is a failure class of the assignment map; the
         // fallback record is its consequence, not a failure itself.

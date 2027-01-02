@@ -95,6 +95,7 @@ fn empty_factory() -> Factory {
         schema: 1,
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: spiral_core::factory::Modes {
+            prompt_delivery: spiral_core::factory::Mode::Off,
             script: spiral_core::factory::Mode::Off,
             optimize: spiral_core::factory::Mode::Off,
             stage: spiral_core::factory::Mode::Off,

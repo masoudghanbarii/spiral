@@ -778,6 +778,16 @@ pub struct ItemView {
     /// held, delivered or released. Empty never serialises.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_children: Vec<crate::quota_hold::HeldResult>,
+    /// The item's latest live prompt delivery-confirmation state
+    /// (issue #6119): held (`pending`), `delivered` after confirmed
+    /// process liveness, or `restored` with its reason. Shadow-mode
+    /// rehearsals fold into `prompt_delivery_shadow` instead so a
+    /// rehearsal never overwrites the live run's prompt state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_delivery: Option<crate::prompt_delivery::PromptDeliveryView>,
+    /// The latest shadow-mode prompt gate rehearsal (issue #6119).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_delivery_shadow: Option<crate::prompt_delivery::PromptDeliveryView>,
 }
 
 /// The turn's open background work, as the newest finalization (issue
@@ -1932,6 +1942,18 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     // (the next ingest pass), a dismissal waits for the
                     // fresh round the next pass opens.
                     _ => {}
+                }
+            }
+            // Prompt delivery-confirmation gate (issue #6119): held,
+            // delivered and restored are distinct per-item facts and do
+            // not clobber the pipeline's own `ItemState`.
+            "prompt_held" | "prompt_delivered" | "prompt_restored" => {
+                if let Some(prompt_view) = crate::prompt_delivery::view_from_span(span) {
+                    if crate::prompt_delivery::is_shadow_span(span) {
+                        view.prompt_delivery_shadow = Some(prompt_view);
+                    } else {
+                        view.prompt_delivery = Some(prompt_view);
+                    }
                 }
             }
             // Kinds not listed (the GitHub-derived kinds arrive with F6,
