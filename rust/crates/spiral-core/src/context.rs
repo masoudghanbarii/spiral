@@ -248,10 +248,17 @@ pub struct ContextEnvelope {
 
 impl ContextEnvelope {
     /// The envelope's JSON, as the runner writes it for the agent's
-    /// `SPIRAL_AGENT_CONTEXT_FILE`. A serialization failure yields the
-    /// empty string (the caller must not then deliver a file).
+    /// `SPIRAL_AGENT_CONTEXT_FILE`. Free-form strings (issue body, title,
+    /// startup-failure `recovery` text) pass through the shared diagnostic
+    /// redactor so failure logs never carry secrets to the model (issue
+    /// #5633). A serialization failure yields the empty string (the caller
+    /// must not then deliver a file).
     pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
+        serde_json::to_value(self)
+            .map(|value| crate::redact::redact_json(&value))
+            .ok()
+            .and_then(|value| serde_json::to_string(&value).ok())
+            .unwrap_or_default()
     }
 }
 

@@ -39,7 +39,7 @@ pub const REDACTED: &str = "[REDACTED]";
 
 /// Credential-shaped labels matched case-insensitively in text, alongside
 /// the bare `Bearer <token>` form.
-pub const SENSITIVE_KEYS: [&str; 11] = [
+pub const SENSITIVE_KEYS: [&str; 30] = [
     "token",
     "secret",
     "password",
@@ -51,6 +51,27 @@ pub const SENSITIVE_KEYS: [&str; 11] = [
     "access_key",
     "private_key",
     "registration_token",
+    // Hyphenated HTTP header forms and token/secret variants (issue #5633):
+    // `X-Api-Key`, `Proxy-Authorization`, `Access-Token`, and siblings.
+    "x-api-key",
+    "proxy-authorization",
+    "access-token",
+    "access_token",
+    "auth-token",
+    "auth_token",
+    "refresh-token",
+    "refresh_token",
+    "id-token",
+    "id_token",
+    "private-token",
+    "private_token",
+    "client-secret",
+    "client_secret",
+    "api-secret",
+    "api_secret",
+    "session-token",
+    "x-auth-token",
+    "x-gitlab-token",
 ];
 
 const MARKER: &[u8] = b"[REDACTED]";
@@ -60,14 +81,21 @@ const BEARER: &[u8] = b"bearer ";
 /// then `key=value`, `key: value` and `"key": "value"` assignments under
 /// the line-bounded grammar above. Idempotent and line-bounded.
 pub fn redact_secrets(body: &str) -> String {
-    let without_bearer = redact_bearer(body);
-    redact_assignments(&without_bearer)
+    redact_secrets_parts(body).0
+}
+
+/// `redact_secrets` plus match counts `(bearer values, assignments)` so a
+/// caller can count redactions without touching or logging the secret.
+pub(crate) fn redact_secrets_parts(body: &str) -> (String, usize, usize) {
+    let (without_bearer, bearer_count) = redact_bearer(body);
+    let (out, assignment_count) = redact_assignments(&without_bearer);
+    (out, bearer_count, assignment_count)
 }
 
 /// `Bearer <token>` → `Bearer [REDACTED]`, case-insensitively, stopping at
 /// the first space or line break on the same line. An existing marker is
 /// left alone so repeated passes are unchanged.
-fn redact_bearer(body: &str) -> String {
+fn redact_bearer(body: &str) -> (String, usize) {
     let lower = body.to_ascii_lowercase();
     let hay = lower.as_bytes();
     let mut edits: Vec<(usize, usize)> = Vec::new();
@@ -77,17 +105,23 @@ fn redact_bearer(body: &str) -> String {
         let end = value_at
             + hay[value_at..]
                 .iter()
-                .take_while(|b| !matches!(**b, b' ' | b'\n' | b'\r' | b'\t'))
+                .take_while(|b| {
+                    !matches!(
+                        **b,
+                        b' ' | b'\n' | b'\r' | b'\t' | b'"' | b'\'' | b',' | b';'
+                    )
+                })
                 .count();
         if end > value_at && &body.as_bytes()[value_at..end] != MARKER {
             edits.push((value_at, end));
         }
         at = end.max(rel + 1);
     }
-    apply_ranges(body, edits)
+    let count = edits.len();
+    (apply_ranges(body, edits), count)
 }
 
-fn redact_assignments(body: &str) -> String {
+fn redact_assignments(body: &str) -> (String, usize) {
     let hay = body.as_bytes();
     let mut edits: Vec<(usize, usize)> = Vec::new();
     let mut pos = 0usize;
@@ -114,7 +148,23 @@ fn redact_assignments(body: &str) -> String {
         }
 
         let line_end = line_end(hay, cursor + 1);
-        let value_at = skip_hspace(hay, cursor + 1);
+        let mut value_at = skip_hspace(hay, cursor + 1);
+
+        // An authorization scheme word (`Bearer`, `Basic`) describes how the
+        // credential is carried: keep the scheme word and redact the value
+        // after it (issue #5633 — `Authorization: Bearer <value>`).
+        for scheme in [b"bearer".as_slice(), b"basic".as_slice()] {
+            if value_at < line_end
+                && line_end - value_at > scheme.len()
+                && hay[value_at..value_at + scheme.len()].eq_ignore_ascii_case(scheme)
+                && matches!(hay[value_at + scheme.len()], b' ' | b'\t')
+            {
+                let after_scheme = skip_hspace(hay, value_at + scheme.len());
+                if after_scheme < line_end {
+                    value_at = after_scheme;
+                }
+            }
+        }
 
         // Already-redacted value: leave it byte for byte.
         if hay[value_at..].starts_with(MARKER) {
@@ -167,7 +217,8 @@ fn redact_assignments(body: &str) -> String {
         edits.push((value_at, end));
         pos = end.max(value_at + 1);
     }
-    apply_ranges(body, edits)
+    let count = edits.len();
+    (apply_ranges(body, edits), count)
 }
 
 /// Longest sensitive key matching `hay[pos..]` case-insensitively.
@@ -272,7 +323,12 @@ fn apply_ranges(body: &str, mut edits: Vec<(usize, usize)>) -> String {
     let mut out = String::with_capacity(body.len() + edits.len() * REDACTED.len());
     let mut copied = 0usize;
     for (start, end) in edits {
-        if start < copied || end < start || end > body.len() {
+        if start < copied
+            || end < start
+            || end > body.len()
+            || !body.is_char_boundary(start)
+            || !body.is_char_boundary(end)
+        {
             continue;
         }
         out.push_str(&body[copied..start]);
