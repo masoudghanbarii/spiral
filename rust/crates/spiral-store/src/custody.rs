@@ -471,8 +471,7 @@ impl CredentialVault {
     /// Whether non-empty ciphertext remains for `member_id`.
     pub fn has_ciphertext(&self, member_id: &str) -> bool {
         self.ciphertext_for(member_id)
-            .map(|ct| !ct.is_empty())
-            .unwrap_or(false)
+            .is_some_and(|ct| !ct.is_empty())
     }
 
     /// The raw persisted document (for audits proving no plaintext or

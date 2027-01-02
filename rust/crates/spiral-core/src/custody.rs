@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn allowlist_strips_secrets_and_socket_paths() {
         let out = agent_env(
-            vec![
+            [
                 ("PATH".into(), "/usr/bin".into()),
                 ("ANTHROPIC_API_KEY".into(), "sk-ant".into()),
                 ("SPIRAL_CREDENTIAL_SOCKET".into(), "/tmp/s.sock".into()),
@@ -400,7 +400,7 @@ mod tests {
                 ("AWS_SECRET_ACCESS_KEY".into(), "aws".into()),
                 ("HOME".into(), "/home/u".into()),
             ],
-            vec![
+            [
                 ("SPIRAL_RUN_ID".into(), "7".into()),
                 ("SPIRAL_HOME".into(), "/tmp/spiral".into()),
             ],
