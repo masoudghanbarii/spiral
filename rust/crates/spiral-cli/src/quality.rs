@@ -29,7 +29,7 @@ use spiral_core::quality::{
     check, quality_budget_errors, quality_budget_raised_span, ratchet, refresh_proposals,
     Measurement, QualityMetric,
 };
-use spiral_store::factory_files::load_factory;
+use spiral_store::factory_files::{load_factory, save_factory_file, FactoryStoreFile};
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::collections::BTreeMap;
 use std::fs;
@@ -295,7 +295,8 @@ pub fn capture_with(flags: &[String], injected_now: Option<&str>) -> Result<i32,
         metrics: new_metrics,
     };
     let text = splice_section(&text, &budget.to_section());
-    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    save_factory_file(root.as_path(), FactoryStoreFile::FactoryToml, &text)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     println!(
         "{}",
         json!({
