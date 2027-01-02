@@ -219,18 +219,229 @@ pub fn redact(input: &str) -> String {
     current.unwrap_or_else(|| input.to_string())
 }
 
-/// `redact` plus the count of PEM blocks scrubbed, so spans can report
-/// their redaction count to observability without re-scanning raw input.
-fn redact_with_pem_count(input: &str) -> (String, usize) {
-    let (pem_clean, pem_count) = redact_pem(input);
-    let mut current: Option<String> = None;
+// ------------------------------------------------- diagnostic redaction
+
+/// Per-category match counts for one diagnostic redaction pass (issue
+/// #5633). Carries counts only - never any secret text - so a caller can
+/// report how many credentials were scrubbed without logging one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RedactionCounts {
+    /// Multi-line PEM private-key (and other PEM) blocks removed.
+    pub pem_blocks: usize,
+    /// Provider API keys with recognizable prefixes (plus high-entropy runs).
+    pub provider_keys: usize,
+    /// Three-segment JSON Web Tokens removed.
+    pub tokens: usize,
+    /// Bearer values (after `Bearer` or an authorization label) removed.
+    pub bearer_values: usize,
+    /// Credential-labelled assignments (`key=value`, `key: value`, …) removed.
+    pub assignments: usize,
+}
+
+impl RedactionCounts {
+    /// Total secrets scrubbed across every category.
+    pub fn total(&self) -> usize {
+        self.pem_blocks + self.provider_keys + self.tokens + self.bearer_values + self.assignments
+    }
+}
+
+/// The single shared routine for diagnostic text before it is embedded in
+/// an agent prompt, stored on a span, or rendered on a dashboard (issue
+/// #5633). Layers, broadest matchers first:
+///
+/// 1. PEM blocks (`redact_pem`, header, body and footer, truncated tails too);
+/// 2. the registered provider/JWT/bearer/entropy token shapes ([`patterns`]);
+/// 3. wider three-segment JWT and hyphenated vendor key shapes the strict
+///    registry bounds pass over;
+/// 4. the pre-existing label and bare-`bearer` pass
+///    ([`crate::redaction::redact_secrets`]), preserved whole.
+///
+/// Pure and total: never panics on malformed, truncated or multi-line
+/// input, never splits a UTF-8 character, and is idempotent.
+pub fn redact_diagnostic(input: &str) -> String {
+    redact_diagnostic_counted(input).0
+}
+
+/// [`redact_diagnostic`] plus the per-category [`RedactionCounts`] of what
+/// was matched, without logging or returning any secret value.
+pub fn redact_diagnostic_with_counts(input: &str) -> (String, RedactionCounts) {
+    redact_diagnostic_counted(input)
+}
+
+fn redact_diagnostic_counted(input: &str) -> (String, RedactionCounts) {
+    let (mut current, pem_blocks) = redact_pem(input);
+    let mut counts = RedactionCounts {
+        pem_blocks,
+        ..RedactionCounts::default()
+    };
+
+    // Broad provider / token / bearer / entropy shapes, registry order.
     for pattern in patterns() {
-        let text = current.as_deref().unwrap_or(&pem_clean);
-        if let Some(next) = redact_one(text, pattern) {
-            current = Some(next);
+        let ranges = matches_of(&current, pattern);
+        if ranges.is_empty() {
+            continue;
+        }
+        let n = ranges.len();
+        match pattern.kind {
+            Kind::Prefixed { .. } | Kind::Entropic { .. } => counts.provider_keys += n,
+            Kind::Jwt => counts.tokens += n,
+            Kind::BearerScheme => counts.bearer_values += n,
+        }
+        current = replace_ranges(&current, &ranges);
+    }
+
+    // Three-segment tokens the strict `eyJ` + header-length rule missed.
+    let jwt_ranges = extra_jwt_ranges(&current);
+    if !jwt_ranges.is_empty() {
+        counts.tokens += jwt_ranges.len();
+        current = replace_ranges(&current, &jwt_ranges);
+    }
+
+    // Hyphenated / non-canonical vendor key bodies the strict registry
+    // length or class floors refused.
+    let vendor_ranges = extra_vendor_ranges(&current);
+    if !vendor_ranges.is_empty() {
+        counts.provider_keys += vendor_ranges.len();
+        current = replace_ranges(&current, &vendor_ranges);
+    }
+
+    // Pre-existing label-assignment and bare-`bearer` rules, kept whole.
+    let (clean, bare_bearers, assignments) = crate::redaction::redact_secrets_parts(&current);
+    counts.bearer_values += bare_bearers;
+    counts.assignments += assignments;
+    (clean, counts)
+}
+
+/// Replace non-overlapping `(start, end)` byte ranges (ascending order)
+/// with [`REDACTED`], skipping any range that is not UTF-8-aligned.
+fn replace_ranges(text: &str, ranges: &[(usize, usize)]) -> String {
+    let mut out = String::from(text);
+    for &(start, end) in ranges.iter().rev() {
+        if start < end
+            && end <= text.len()
+            && text.is_char_boundary(start)
+            && text.is_char_boundary(end)
+        {
+            out.replace_range(start..end, REDACTED);
         }
     }
-    (current.unwrap_or(pem_clean), pem_count)
+    out
+}
+
+fn is_jwt_run_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+}
+
+/// Three dot-joined base64url segments beyond the registry JWT shape:
+/// `ey` headers down to 6 chars, or longer headers (≥16 chars) carrying
+/// mixed character classes even without the `ey` lead-in. Segment floors
+/// (payload ≥2, signature ≥4) and a left word boundary keep ordinary
+/// dotted hostnames and prose untouched.
+fn extra_jwt_ranges(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if !is_jwt_run_byte(bytes[at]) || bytes[at] == b'.' || !word_boundary_left(bytes, at) {
+            at += 1;
+            continue;
+        }
+        let run_end = bounded_run_end(bytes, at, is_jwt_run_byte, 8192);
+        let mut bounds = Vec::new();
+        let mut seg_start = at;
+        for (offset, &byte) in bytes[at..run_end].iter().enumerate() {
+            if byte == b'.' {
+                let pos = at + offset;
+                bounds.push((seg_start, pos));
+                seg_start = pos + 1;
+            }
+        }
+        bounds.push((seg_start, run_end));
+        if bounds.len() < 3 {
+            at = bounds.first().map_or(run_end, |b| b.1.saturating_add(1));
+            continue;
+        }
+        let s0_len = bounds[0].1 - bounds[0].0;
+        let s1_len = bounds[1].1 - bounds[1].0;
+        let s2_len = bounds[2].1 - bounds[2].0;
+        let s0 = &bytes[bounds[0].0..bounds[0].1];
+        let end = bounds[2].1;
+        let header_ok = (s0.starts_with(b"ey") && s0_len >= 6)
+            || (s0_len >= 16 && class_count(&bytes[at..end]) >= 2);
+        if header_ok && s1_len >= 2 && s2_len >= 4 {
+            ranges.push((at, end));
+            at = end.max(at + 1);
+        } else {
+            at = bounds[0].1.saturating_add(1);
+        }
+    }
+    ranges
+}
+
+/// Vendor prefixes whose non-canonical or hyphenated bodies get a second
+/// chance beyond the strict registry floors.
+const EXTRA_VENDOR_PREFIXES: &[&str] = &[
+    "sk-proj-",
+    "sk-ant-",
+    "sk-or-v1-",
+    "github_pat_",
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "rk_test_",
+    "dckr_pat_",
+    "dckr_oat_",
+    "glpat-",
+    "glrt-",
+    "gloas-",
+    "xapp-",
+    "sk-",
+    "sk_",
+];
+
+fn extra_vendor_ranges(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if !word_boundary_left(bytes, at) {
+            at += 1;
+            continue;
+        }
+        let best = EXTRA_VENDOR_PREFIXES
+            .iter()
+            .filter(|prefix| prefix_at(bytes, at, prefix))
+            .max_by_key(|prefix| prefix.len());
+        let Some(prefix) = best else {
+            at += 1;
+            continue;
+        };
+        let body_start = at + prefix.len();
+        let mut body_end = bounded_body_run_end(bytes, body_start, CharSet::Slug, 401);
+        while body_end > body_start && matches!(bytes[body_end - 1], b'-' | b'_') {
+            body_end -= 1;
+        }
+        let body_len = body_end.saturating_sub(body_start);
+        if (8..=400).contains(&body_len) {
+            let body = &bytes[body_start..body_end];
+            let has_digit = body.iter().any(u8::is_ascii_digit);
+            if (class_count(body) >= 2 || has_digit) && (has_digit || body_len >= 16) {
+                ranges.push((at, body_end));
+                at = body_end.max(at + 1);
+                continue;
+            }
+        }
+        at = (at + prefix.len()).max(at + 1);
+    }
+    ranges
+}
+
+fn bounded_run_end(bytes: &[u8], start: usize, pred: fn(u8) -> bool, cap: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && end - start < cap && pred(bytes[end]) {
+        end += 1;
+    }
+    end
 }
 
 /// Every secret-shaped token of `text` as `(pattern name, token)`, for a
@@ -529,11 +740,13 @@ pub fn redact_json(value: &Value) -> Value {
 }
 
 /// `redact_json` plus the count of PEM blocks redacted in string leaves.
+/// Every string leaf goes through the shared [`redact_diagnostic`] routine
+/// so stored spans and agent prompts scrub with one function (issue #5633).
 fn redact_json_counted(value: &Value) -> (Value, usize) {
     match value {
         Value::String(text) => {
-            let (clean, count) = redact_with_pem_count(text);
-            (Value::String(clean), count)
+            let (clean, counts) = redact_diagnostic_counted(text);
+            (Value::String(clean), counts.pem_blocks)
         }
         Value::Array(items) => {
             let mut count = 0;
@@ -579,9 +792,9 @@ pub fn redact_span(span: &Span) -> Span {
 /// must stay stable); running twice is a no-op.
 pub fn redact_span_in_place(span: &mut Span) {
     let mut pem_count = 0usize;
-    let (kind, n) = redact_with_pem_count(&span.kind);
+    let (kind, stats) = redact_diagnostic_counted(&span.kind);
     span.kind = kind;
-    pem_count += n;
+    pem_count += stats.pem_blocks;
     for field in [
         &mut span.source_identity,
         &mut span.source_label,
@@ -591,9 +804,9 @@ pub fn redact_span_in_place(span: &mut Span) {
         &mut span.created_by_automation,
     ] {
         if let Some(text) = field.as_deref() {
-            let (clean, c) = redact_with_pem_count(text);
+            let (clean, stats) = redact_diagnostic_counted(text);
             *field = Some(clean);
-            pem_count += c;
+            pem_count += stats.pem_blocks;
         }
     }
     span.attrs = redact_map_counted(&span.attrs, &mut pem_count);

@@ -276,16 +276,28 @@ pub fn render_verifier_prompt(
     ci_summary: &str,
     max_chars: usize,
 ) -> String {
+    // CI output, diffs, titles and criteria text are diagnostic material
+    // that can echo rejected credentials: scrub each through the shared
+    // redactor before it enters the prompt (issue #5633).
+    let issue_title = crate::redact::redact_diagnostic(issue_title);
+    let ci_summary = crate::redact::redact_diagnostic(ci_summary);
+    let diff = crate::redact::redact_diagnostic(diff);
     let criteria_block = criteria
         .iter()
-        .map(|criterion| format!("{}. {}", criterion.index, criterion.text))
+        .map(|criterion| {
+            format!(
+                "{}. {}",
+                criterion.index,
+                crate::redact::redact_diagnostic(&criterion.text)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let filled = |diff_slot: &str| {
         template
-            .replace("{{issue_title}}", issue_title)
+            .replace("{{issue_title}}", &issue_title)
             .replace("{{criteria}}", &criteria_block)
-            .replace("{{ci}}", ci_summary)
+            .replace("{{ci}}", &ci_summary)
             .replace("{{diff}}", diff_slot)
     };
 
@@ -305,7 +317,7 @@ pub fn render_verifier_prompt(
     let diff_chars = diff.chars().count();
     if diff_chars <= budget {
         // The whole diff fits; nothing was omitted, nothing to state.
-        return filled(diff);
+        return filled(&diff);
     }
 
     // The note always renders; the diff gets what is left after it.
