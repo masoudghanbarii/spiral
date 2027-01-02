@@ -420,6 +420,7 @@ fn answered(run: u64) -> Scorecard {
         principal: None,
         environment: None,
         throughput: None,
+        secrets_hardening: None,
     }
 }
 

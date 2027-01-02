@@ -1201,8 +1201,13 @@ pub fn scorecard_line(card: &Scorecard) -> String {
             count => format!(" · {count} compactions"),
         });
     }
+    let secrets = card
+        .secrets_hardening
+        .as_ref()
+        .map(|h| format!(" · secrets {}", h.label()))
+        .unwrap_or_default();
     format!(
-        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}{reason}{cause}{reply}",
+        "{} · {} · {} · {} red{verdicts}{duration}{speed}{context}{reason}{cause}{reply}{secrets}",
         outcome_word(card.outcome),
         card.model.as_deref().unwrap_or("model unknown"),
         plural::count_phrase(card.ci_runs, "CI run", "CI runs"),
@@ -9724,6 +9729,7 @@ mod tests {
             desktop_disk_bytes: 0,
             desktop_boot_seconds: 0.0,
             throughput: None,
+            secrets_hardening: None,
             principal: None,
             environment: None,
         }

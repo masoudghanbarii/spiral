@@ -383,9 +383,10 @@ st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th
 '</td><td>'+reconnectCell(s.reconnect)+'</td><td>'+supervisorCell(s.supervisor)+'</td></tr></table>';
 const dd=d.daemon;const dm=document.getElementById('daemon');
 if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing daemon log)</span>';
-else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+
+else{const sh=dd.secrets_hardening;const shTxt=sh?((sh.state==='protected'?'✓ protected':(sh.state==='warning_no_acl'?'⚠ warning: no ACL support (writes refused)':(sh.state==='failed'?'✗ hardening failed':'not checked')))+(sh.detail?' — '+sh.detail:'')):'not recorded';
+dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th><th>secrets hardening</th></tr>'+
 '<tr><td>'+esc(dd.pid)+'</td><td>'+esc(dd.version)+'</td><td><code>'+esc((dd.model_chain||[]).join(' → '))+'</code></td>'+
-'<td>'+fmtS(dd.uptime_s)+'</td><td>'+relTime(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td></tr></table>';}
+'<td>'+fmtS(dd.uptime_s)+'</td><td>'+relTime(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td><td>'+esc(shTxt)+'</td></tr></table>';}
 // The trace store's maintenance health (issue #4680): the last bounded
 // pass and the scheduler's next cadence - what maintenance is doing to
 // the store, plainly. No pass yet reads as the dim never-ran line.

@@ -67,6 +67,7 @@ pub mod runtime_record;
 /// `(session id, factory version)`, per-session generation counters,
 /// narrow invalidation, a settled-session reaper, and per-session
 /// hit/miss counters for the JSON metrics surface.
+pub mod secrets;
 pub mod session_cache;
 pub mod settings_file;
 pub mod setup_store;

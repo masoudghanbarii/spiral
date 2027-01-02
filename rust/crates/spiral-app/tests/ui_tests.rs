@@ -1732,6 +1732,7 @@ fn card(item_ref: &str, factory_version: &str, finished_ts: &str) -> Scorecard {
         principal: None,
         environment: None,
         throughput: None,
+        secrets_hardening: None,
     }
 }
 
