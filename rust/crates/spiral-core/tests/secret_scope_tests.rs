@@ -1,6 +1,31 @@
 //! Per-profile secret scoping in the factory definition and span format
 //! (issue #470). Pure tests — no store, no daemon, no process spawns.
 
+trait TestMust {
+    type Out;
+    fn tmust(self) -> Self::Out;
+}
+
+impl<T, E: std::fmt::Debug> TestMust for Result<T, E> {
+    type Out = T;
+    fn tmust(self) -> Self::Out {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("expected Ok, got Err: {err:?}"),
+        }
+    }
+}
+
+impl<T> TestMust for Option<T> {
+    type Out = T;
+    fn tmust(self) -> Self::Out {
+        match self {
+            Some(value) => value,
+            None => panic!("expected Some, got None"),
+        }
+    }
+}
+
 use spiral_core::factory::{agent_block_errors, validate, Factory, Invariants};
 use spiral_core::secret_scope::{
     self, is_valid_secret_identifier, parse_with_known_secrets, secret_env_var, SECRET_ENV_PREFIX,
@@ -13,12 +38,11 @@ fn base_toml() -> &'static str {
 }
 
 fn invariants() -> Invariants {
-    Invariants::parse(include_str!("../../../../factory/invariants.toml"))
-        .expect("committed invariants parse")
+    Invariants::parse(include_str!("../../../../factory/invariants.toml")).tmust()
 }
 
 fn parse_ok(extra: &str) -> Factory {
-    Factory::parse(&format!("{}\n{extra}\n", base_toml())).expect("factory parses")
+    Factory::parse(&format!("{}\n{extra}\n", base_toml())).tmust()
 }
 
 fn known_five() -> BTreeSet<String> {
@@ -81,16 +105,16 @@ fn import_and_export_preserve_secret_identifiers_without_material() {
         "{}\n[agent]\nsecrets = [\"ci.token\", \"deploy.key\"]\npassword = \"hunter2\"\n",
         base_toml()
     );
-    let imported = spiral_core::definition::import(&text).expect("import succeeds");
+    let imported = spiral_core::definition::import(&text).tmust();
     assert_eq!(
         imported.factory.agent.secrets,
         Some(vec!["ci.token".to_string(), "deploy.key".to_string()])
     );
     assert!(imported.hints.iter().any(|h| h.contains("`password`")));
-    let exported = imported.factory.to_toml().expect("to_toml serializes");
+    let exported = imported.factory.to_toml().tmust();
     assert!(exported.contains("secrets = [\"ci.token\", \"deploy.key\"]"));
     assert!(!exported.contains("hunter2"));
-    let reparsed = Factory::parse(&exported).expect("reparse");
+    let reparsed = Factory::parse(&exported).tmust();
     assert_eq!(reparsed.agent.secrets, imported.factory.agent.secrets);
 }
 
@@ -122,7 +146,7 @@ fn syntax_validation_rejects_bad_secret_lists_and_known_store_rejects_unknown() 
         &format!("{}\n[agent]\nsecrets = [\"alpha\"]\n", base_toml()),
         &known,
     )
-    .expect("known secret accepted");
+    .tmust();
     assert_eq!(ok.secret_scope("octo/docs"), vec!["alpha"]);
 
     let err = parse_with_known_secrets(
@@ -144,7 +168,7 @@ fn report_reflects_exact_two_of_five_scope_and_scoped_down_indicator() {
         .profiles
         .iter()
         .find(|p| p.profile == "octo/docs")
-        .expect("target profile present");
+        .tmust();
     assert_eq!(target.scoped_in, vec!["alpha", "bravo"]);
     assert_eq!(target.secrets, vec!["alpha", "bravo"]);
     assert_eq!(target.excluded, vec!["charlie", "delta", "echo"]);
@@ -164,7 +188,7 @@ fn report_reflects_exact_two_of_five_scope_and_scoped_down_indicator() {
 
 #[test]
 fn span_secret_scope_round_trips_identifiers_only() {
-    let item: ItemRef = "octo/docs#7".parse().expect("item ref");
+    let item: ItemRef = "octo/docs#7".parse().tmust();
     let ids = vec!["alpha".to_string(), "bravo".to_string()];
     let mut span = Span::new(
         "0123456789abcdef".to_string(),
@@ -180,14 +204,14 @@ fn span_secret_scope_round_trips_identifiers_only() {
     span.set_secret_scope(&ids);
     assert_eq!(span.secret_scope(), Some(ids.clone()));
     let line = to_line(&span);
-    let value: serde_json::Value = serde_json::from_str(&line).expect("json line");
+    let value: serde_json::Value = serde_json::from_str(&line).tmust();
     assert_eq!(value["secret_scope"], serde_json::json!(["alpha", "bravo"]));
     assert_eq!(
         value["attrs"]["secret_scope"],
         serde_json::json!(["alpha", "bravo"])
     );
     assert!(!line.contains("secret-value"));
-    let reparsed = spiral_core::span::parse_line(&line).expect("span parses");
+    let reparsed = spiral_core::span::parse_line(&line).tmust();
     assert_eq!(reparsed, span);
     assert_eq!(reparsed.secret_scope(), Some(ids));
 }

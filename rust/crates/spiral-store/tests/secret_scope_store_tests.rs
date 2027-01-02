@@ -1,6 +1,31 @@
 //! Secret-store listing, daemon-load validation and trace-store
 //! `secret_scope` ingestion/indexing for issue #470.
 
+trait TestMust {
+    type Out;
+    fn tmust(self) -> Self::Out;
+}
+
+impl<T, E: std::fmt::Debug> TestMust for Result<T, E> {
+    type Out = T;
+    fn tmust(self) -> Self::Out {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("expected Ok, got Err: {err:?}"),
+        }
+    }
+}
+
+impl<T> TestMust for Option<T> {
+    type Out = T;
+    fn tmust(self) -> Self::Out {
+        match self {
+            Some(value) => value,
+            None => panic!("expected Some, got None"),
+        }
+    }
+}
+
 use spiral_core::span::{ItemRef, Span, Stage};
 use spiral_store::factory_files::{load_factory, load_factory_for_daemon, LoadErrorKind};
 use spiral_store::secrets::{list_secret_names, AclBackend, SecretsDir, SimulatedAclBackend};
@@ -12,7 +37,7 @@ use std::sync::Arc;
 
 fn write_factory(root: &Path, factory_body: &str) {
     let factory_dir = root.join("factory");
-    fs::create_dir_all(&factory_dir).expect("create factory dir");
+    fs::create_dir_all(&factory_dir).tmust();
     fs::write(
         factory_dir.join("factory.toml"),
         format!(
@@ -20,27 +45,26 @@ fn write_factory(root: &Path, factory_body: &str) {
             include_str!("../../../../factory/factory.toml")
         ),
     )
-    .expect("write factory.toml");
+    .tmust();
     fs::write(
         factory_dir.join("invariants.toml"),
         include_str!("../../../../factory/invariants.toml"),
     )
-    .expect("write invariants.toml");
+    .tmust();
 }
 
 #[test]
 fn daemon_loader_validates_secret_ids_against_secret_store() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::tempdir().tmust();
     let checkout = root.path().join("checkout");
     let data_root = root.path().join("data");
-    fs::create_dir_all(&data_root).expect("data root");
+    fs::create_dir_all(&data_root).tmust();
 
     let backend: Arc<dyn AclBackend> = Arc::new(SimulatedAclBackend::new());
-    let dir = SecretsDir::open_with(&data_root, backend.clone()).expect("secrets dir opens");
-    dir.write_secret("ci.token", b"ci-value-secret")
-        .expect("write ci.token");
+    let dir = SecretsDir::open_with(&data_root, backend.clone()).tmust();
+    dir.write_secret("ci.token", b"ci-value-secret").tmust();
     dir.write_secret("deploy.key", b"deploy-value-secret")
-        .expect("write deploy.key");
+        .tmust();
 
     // Unknown identifier is rejected at load time with LoadErrorKind::Invalid.
     write_factory(&checkout, "[agent]\nsecrets = [\"missing.secret\"]");
@@ -67,8 +91,7 @@ fn daemon_loader_validates_secret_ids_against_secret_store() {
          [[target]]\nrepo = \"octo/docs\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n\
          agent = { secrets = [\"ci.token\"] }",
     );
-    let (loaded, _) = load_factory_for_daemon(&checkout, &data_root, backend)
-        .expect("known secret identifiers accepted");
+    let (loaded, _) = load_factory_for_daemon(&checkout, &data_root, backend).tmust();
     assert_eq!(loaded.factory.secret_scope("octo/docs"), vec!["ci.token"]);
     assert_eq!(
         loaded.factory.secret_scope("octo/unlisted"),
@@ -78,20 +101,19 @@ fn daemon_loader_validates_secret_ids_against_secret_store() {
     // Non-array `secrets` is still treated as credential material and
     // stripped on import (never treated as a scope).
     write_factory(&checkout, "[agent]\nsecrets = \"raw-secret-value\"");
-    let loaded = load_factory(&checkout).expect("non-array secrets omitted");
+    let loaded = load_factory(&checkout).tmust();
     assert_eq!(loaded.0.agent.secrets, None);
 }
 
 #[test]
 fn secret_store_lists_identifiers_only_and_trace_indexes_secret_scope() {
-    let root = tempfile::tempdir().expect("tempdir");
+    let root = tempfile::tempdir().tmust();
     let data_root = root.path().join("data");
-    fs::create_dir_all(&data_root).expect("data root");
-    let dir = SecretsDir::open_with(&data_root, Arc::new(SimulatedAclBackend::new()))
-        .expect("secrets dir opens");
+    fs::create_dir_all(&data_root).tmust();
+    let dir = SecretsDir::open_with(&data_root, Arc::new(SimulatedAclBackend::new())).tmust();
     for name in ["alpha", "bravo", "charlie"] {
         dir.write_secret(name, format!("value-of-{name}").as_bytes())
-            .expect("write secret");
+            .tmust();
     }
     let expected: BTreeSet<String> = ["alpha", "bravo", "charlie"]
         .into_iter()
@@ -101,8 +123,8 @@ fn secret_store_lists_identifiers_only_and_trace_indexes_secret_scope() {
     assert_eq!(list_secret_names(&data_root), expected);
 
     let trace_home = root.path().join("traces-home");
-    let store = TraceStore::open(&trace_home).expect("trace store opens");
-    let item: ItemRef = "octo/app#1".parse().expect("item");
+    let store = TraceStore::open(&trace_home).tmust();
+    let item: ItemRef = "octo/app#1".parse().tmust();
     let mut s1 = Span::new(
         "1111111111111111".to_string(),
         "2027-01-02T00:00:01Z".to_string(),
@@ -127,11 +149,11 @@ fn secret_store_lists_identifiers_only_and_trace_indexes_secret_scope() {
         serde_json::Map::new(),
     );
     s2.set_secret_scope(&["alpha".to_string()]);
-    store.append(&s1).expect("append s1");
-    store.append(&s2).expect("append s2");
+    store.append(&s1).tmust();
+    store.append(&s2).tmust();
 
     // Persisted JSONL carries top-level `secret_scope`, never the values.
-    let raw = fs::read_to_string(store.item_file_path(&item)).expect("read jsonl");
+    let raw = fs::read_to_string(store.item_file_path(&item)).tmust();
     assert!(
         raw.contains("\"secret_scope\":[\"alpha\",\"bravo\"]"),
         "{raw}"
@@ -141,12 +163,6 @@ fn secret_store_lists_identifiers_only_and_trace_indexes_secret_scope() {
     let mut expected_index = BTreeMap::new();
     expected_index.insert("alpha".to_string(), vec![11, 12]);
     expected_index.insert("bravo".to_string(), vec![11]);
-    assert_eq!(
-        store.secret_scope_index().expect("index builds"),
-        expected_index
-    );
-    assert_eq!(
-        store.reader().secret_scope_index().expect("reader index"),
-        expected_index
-    );
+    assert_eq!(store.secret_scope_index().tmust(), expected_index);
+    assert_eq!(store.reader().secret_scope_index().tmust(), expected_index);
 }

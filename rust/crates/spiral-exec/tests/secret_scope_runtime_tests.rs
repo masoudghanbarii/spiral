@@ -3,6 +3,31 @@
 //! and inspects both the environment handed to the agent runner and the
 //! emitted `run_started` span + trace-store `secret_scope` index.
 
+trait TestMust {
+    type Out;
+    fn tmust(self) -> Self::Out;
+}
+
+impl<T, E: std::fmt::Debug> TestMust for Result<T, E> {
+    type Out = T;
+    fn tmust(self) -> Self::Out {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("expected Ok, got Err: {err:?}"),
+        }
+    }
+}
+
+impl<T> TestMust for Option<T> {
+    type Out = T;
+    fn tmust(self) -> Self::Out {
+        match self {
+            Some(value) => value,
+            None => panic!("expected Some, got None"),
+        }
+    }
+}
+
 use spiral_core::intake::IntakeJob;
 use spiral_core::span::ItemRef;
 use spiral_exec::agent::FakeAgentRunner;
@@ -31,7 +56,7 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 fn item() -> ItemRef {
-    "masoudghanbarii/spiral#41".parse().expect("item")
+    "masoudghanbarii/spiral#41".parse().tmust()
 }
 
 fn job() -> IntakeJob {
@@ -141,11 +166,10 @@ fn clock() -> impl FnMut() -> f64 {
 }
 
 fn seed_store_secrets(store: &TraceStore, names: &[&str]) -> SecretsDir {
-    let dir = SecretsDir::open(store.home()).expect("secrets dir opens");
+    let dir = SecretsDir::open(store.home()).tmust();
     for name in names {
         let value = format!("super-secret-value-for-{name}\n");
-        dir.write_secret(name, value.as_bytes())
-            .expect("seed secret");
+        dir.write_secret(name, value.as_bytes()).tmust();
     }
     dir
 }
@@ -161,13 +185,13 @@ fn declared_factory_scope_matches_run_environment_and_span_exactly() {
          agent = {{ secrets = [\"deploy.key\", \"ci.token\"] }}\n",
         include_str!("../../../../factory/factory.toml")
     ))
-    .expect("factory parses");
+    .tmust();
     let mut scopes = BTreeMap::new();
     scopes.insert(REPO.to_string(), factory.secret_scope(REPO));
 
     let gh = FakeGitHub::new();
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
-    let store = TraceStore::open(temp_dir("match")).expect("store opens");
+    let store = TraceStore::open(temp_dir("match")).tmust();
     seed_store_secrets(
         &store,
         &[
@@ -220,10 +244,7 @@ fn declared_factory_scope_matches_run_environment_and_span_exactly() {
 
     // Span carries `secret_scope` identifiers and never secret values.
     let spans = store.read_item(&item()).spans;
-    let started = spans
-        .iter()
-        .find(|s| s.kind == "run_started")
-        .expect("run_started emitted");
+    let started = spans.iter().find(|s| s.kind == "run_started").tmust();
     assert_eq!(
         started.secret_scope(),
         Some(vec!["ci.token".to_string(), "deploy.key".to_string()])
@@ -240,7 +261,7 @@ fn declared_factory_scope_matches_run_environment_and_span_exactly() {
         assert!(!line.contains(&format!("super-secret-value-for-{n}")));
     }
 
-    let index = store.secret_scope_index().expect("scope index");
+    let index = store.secret_scope_index().tmust();
     assert_eq!(index.get("ci.token"), Some(&vec![7]));
     assert_eq!(index.get("deploy.key"), Some(&vec![7]));
     assert!(!index.contains_key("extra.one"));
@@ -251,7 +272,7 @@ fn omitted_scope_injects_no_secrets_and_missing_store_secret_fails_closed() {
     // Default policy (omitted scope on target) -> no secrets injected.
     let gh = FakeGitHub::new();
     let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
-    let store = TraceStore::open(temp_dir("default-none")).expect("store opens");
+    let store = TraceStore::open(temp_dir("default-none")).tmust();
     seed_store_secrets(&store, &["ci.token"]);
     let cfg = config(BTreeMap::new());
     let mut now = clock();
@@ -274,14 +295,14 @@ fn omitted_scope_injects_no_secrets_and_missing_store_secret_fails_closed() {
         .spans
         .into_iter()
         .find(|s| s.kind == "run_started")
-        .expect("run_started");
+        .tmust();
     assert_eq!(started.secret_scope(), Some(Vec::new()));
 
     // Declared secret missing from the store -> refuse to start rather
     // than run with an environment that disagrees with the definition.
     let gh2 = FakeGitHub::new();
     let agent2 = FakeAgentRunner::new().with_build_exit("alpha", 0);
-    let store2 = TraceStore::open(temp_dir("fail-closed")).expect("store opens");
+    let store2 = TraceStore::open(temp_dir("fail-closed")).tmust();
     let mut scopes = BTreeMap::new();
     scopes.insert(REPO.to_string(), vec!["absent.secret".to_string()]);
     let cfg2 = config(scopes);
