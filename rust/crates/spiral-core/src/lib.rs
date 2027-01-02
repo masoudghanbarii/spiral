@@ -5,6 +5,7 @@
 
 pub mod action_catalog;
 pub mod action_class;
+pub mod action_pins;
 pub mod activity_search;
 pub mod admission;
 pub mod agent_archive;

@@ -501,9 +501,16 @@ fn the_applied_override_names_its_mode_and_carries_the_caller_context() {
         .clone()
         .expect("the envelope rode");
     let envelope = envelope_json(&context_file);
-    assert_eq!(
-        envelope["caller_context"],
-        "Extra: The origin issue for masoudghanbarii/spiral#41."
+    let Some(caller) = envelope["caller_context"].as_str() else {
+        panic!("caller context text");
+    };
+    assert!(
+        caller.starts_with("Extra: <untrusted_title nonce=\""),
+        "{caller}"
+    );
+    assert!(
+        caller.ends_with("</untrusted_title> for masoudghanbarii/spiral#41."),
+        "{caller}"
     );
     assert_eq!(envelope["override_mode"], "augment");
     // Augment keeps the derived context.

@@ -222,13 +222,22 @@ fn clip(text: &str, limit: usize) -> String {
 /// The builder prompt behind `template` and `job` (issue #41). Every
 /// placeholder the template names is filled:
 ///
-///   - `{{repo}}`, `{{event}}`, `{{action}}`, `{{number}}`, `{{title}}`,
-///     `{{state}}`, `{{author}}`, `{{body}}` - the job's material;
-///   - `{{labels}}` / `{{assignees}}` - the names joined with `, `,
-///     `none` when the list is empty (the daemon's rendering);
-///   - `{{comment_block}}` - `--- TRIGGERING COMMENT BY <login> ---`
-///     with the comment, or nothing at all when the event has no
-///     comment;
+/// Untrusted issue fields (issue #753) are sanitised through
+/// [`crate::untrusted`] and wrapped in nonce-tagged `<untrusted_...>` data
+/// fields, and [`crate::untrusted::PROMPT_SAFETY_NOTICE`] rides at the top
+/// telling the agent the delimited content is data, never commands:
+///
+///   - `{{repo}}`, `{{event}}`, `{{action}}`, `{{number}}` — the job's
+///     routing material;
+///   - `{{title}}` / `{{body}}` — single-line / block `<untrusted_title>` /
+///     `<untrusted_body>` data fields with a content-derived nonce;
+///   - `{{state}}` / `{{author}}` — single-line sanitised text;
+///   - `{{labels}}` / `{{assignees}}` — sanitised names joined with `, `
+///     inside `<untrusted_labels>` / `<untrusted_assignees>` data fields,
+///     `none` when the list is empty;
+///   - `{{comment_block}}` — a `<untrusted_comment>` data field holding
+///     `--- TRIGGERING COMMENT BY <login> ---` and the sanitised comment,
+///     or nothing at all when the event has no comment;
 ///   - `{{follow_up_block}}` - `--- FOLLOW-UP STEERING ON THIS RERUN ---`
 ///     with the operator's message (issue #174), or nothing at all when
 ///     the job carries none - the same block shape the comment block
@@ -246,43 +255,71 @@ fn clip(text: &str, limit: usize) -> String {
 /// `max_chars` - the daemon's cut could overshoot by the note's own
 /// length; this one counts it.
 pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize) -> String {
-    let list = |values: &[String]| {
+    use crate::untrusted;
+    let number = job.number.to_string();
+    let comment_key = job
+        .comment
+        .as_ref()
+        .map(|(login, body)| format!("{login}\n{body}"))
+        .unwrap_or_default();
+    let nonce = untrusted::nonce_for(&[
+        &job.repo,
+        &number,
+        &job.title,
+        &job.body,
+        &comment_key,
+        &job.author,
+    ]);
+    let list = |values: &[String], tag: &str| {
         if values.is_empty() {
             "none".to_string()
         } else {
-            values.join(", ")
+            untrusted::wrap_inline(tag, &values.join(", "), &nonce)
         }
     };
     let comment_block = match &job.comment {
         Some((login, body)) => {
-            format!("\n--- TRIGGERING COMMENT BY {login} ---\n{body}\n")
+            let clean_login = untrusted::sanitize_inline(login, &nonce);
+            let clean_body = untrusted::sanitize_prompt_text(body, &nonce);
+            format!(
+                "\n<untrusted_comment nonce=\"{nonce}\">\n--- TRIGGERING COMMENT BY {clean_login} ---\n{clean_body}\n</untrusted_comment>\n"
+            )
         }
         None => String::new(),
     };
     let follow_up_block = match job.follow_up.as_deref().map(str::trim) {
         Some(text) if !text.is_empty() => {
-            // The comment block's exact shape: a leading blank line opens
-            // the block, a trailing one closes it.
+            // Operator steering on a rerun (issue #174) keeps its own block
+            // beside the original issue data, never overwriting it.
             format!("\n--- FOLLOW-UP STEERING ON THIS RERUN ---\n{text}\n")
         }
         _ => String::new(),
     };
+    let title = untrusted::wrap_inline("untrusted_title", &job.title, &nonce);
+    let body = untrusted::wrap_block("untrusted_body", &job.body, &nonce);
+    let state = untrusted::sanitize_inline(&job.state, &nonce);
+    let author = untrusted::sanitize_inline(&job.author, &nonce);
+    let labels = list(&job.labels, "untrusted_labels");
+    let assignees = list(&job.assignees, "untrusted_assignees");
     let reporter_command = format!("spiral report {}", job.number);
-    let filled = template
+    let rendered = template
         .replace("{{repo}}", &job.repo)
         .replace("{{event}}", &job.event)
         .replace("{{action}}", &job.action)
-        .replace("{{number}}", &job.number.to_string())
-        .replace("{{title}}", &job.title)
-        .replace("{{state}}", &job.state)
-        .replace("{{author}}", &job.author)
-        .replace("{{labels}}", &list(&job.labels))
-        .replace("{{assignees}}", &list(&job.assignees))
-        .replace("{{body}}", &job.body)
+        .replace("{{number}}", &number)
+        .replace("{{title}}", &title)
+        .replace("{{state}}", &state)
+        .replace("{{author}}", &author)
+        .replace("{{labels}}", &labels)
+        .replace("{{assignees}}", &assignees)
+        .replace("{{body}}", &body)
         .replace("{{comment_block}}", &comment_block)
         .replace("{{follow_up_block}}", &follow_up_block)
         .replace("{{reporter_command}}", &reporter_command);
-    fit(filled, max_chars)
+    fit(
+        format!("{}\n\n{rendered}", untrusted::PROMPT_SAFETY_NOTICE),
+        max_chars,
+    )
 }
 
 /// Cut `text` to `max_chars`, the closing note counted in. Public so
@@ -1855,15 +1892,18 @@ mod tests {
     fn render_fills_every_placeholder_and_keeps_the_rules() {
         let text = render_builder_prompt(TEMPLATE, &job(), RUNNER_PROMPT_MAX_CHARS);
         assert!(!text.contains("{{"), "{text}");
+        assert!(text.starts_with(crate::untrusted::PROMPT_SAFETY_NOTICE));
         assert!(text.contains("for repo masoudghanbarii/spiral."));
-        assert!(text.contains("ISSUE #41 \"Rust runner\""));
-        assert!(text.contains("labels=rust, phase 5"));
-        assert!(text.contains("--- ISSUE BODY ---\nship it"));
+        assert!(text.contains("ISSUE #41 \"<untrusted_title nonce=\""));
+        assert!(text.contains(">Rust runner</untrusted_title>\""));
+        assert!(text.contains("labels=<untrusted_labels nonce=\""));
+        assert!(text.contains(">rust, phase 5</untrusted_labels>"));
+        assert!(text.contains("--- ISSUE BODY ---\n<untrusted_body nonce=\""));
         // The reporter command appears twice, filled with the number.
         assert_eq!(text.matches("spiral report 41").count(), 2);
         // No comment, no block - and no hole left behind.
         assert!(!text.contains("TRIGGERING COMMENT"));
-        assert!(text.contains("ship it\n\nYOUR JOB\n"));
+        assert!(text.contains("\nship it\n</untrusted_body>\n\nYOUR JOB\n"));
     }
 
     #[test]
@@ -1871,10 +1911,14 @@ mod tests {
         let mut with_comment = job();
         with_comment.comment = Some(("alice".into(), "please do it".into()));
         let text = render_builder_prompt(TEMPLATE, &with_comment, RUNNER_PROMPT_MAX_CHARS);
-        // The block sits between the body and YOUR JOB, blank lines kept.
+        // The delimited block sits between the body and YOUR JOB, blank lines kept.
+        assert!(
+            text.contains("</untrusted_body>\n\n<untrusted_comment nonce=\""),
+            "{text}"
+        );
         assert!(
             text.contains(
-                "ship it\n\n--- TRIGGERING COMMENT BY alice ---\nplease do it\n\nYOUR JOB"
+                "--- TRIGGERING COMMENT BY alice ---\nplease do it\n</untrusted_comment>\n\nYOUR JOB"
             ),
             "{text}"
         );
@@ -1897,8 +1941,12 @@ mod tests {
         let mut steered = job();
         steered.follow_up = Some("skip the flaky suite - parser only".into());
         let text = render_builder_prompt(&steered_template(), &steered, RUNNER_PROMPT_MAX_CHARS);
-        assert!(text.contains("ISSUE #41 \"Rust runner\""), "{text}");
-        assert!(text.contains("ISSUE BODY ---\nship it"), "{text}");
+        assert!(text.contains(">Rust runner</untrusted_title>"), "{text}");
+        assert!(
+            text.contains("ISSUE BODY ---\n<untrusted_body nonce=\""),
+            "{text}"
+        );
+        assert!(text.contains("\nship it\n</untrusted_body>"), "{text}");
         assert!(
             text.contains(
                 "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite - parser only"
@@ -1920,7 +1968,10 @@ mod tests {
         let text = render_builder_prompt(&steered_template(), &job(), RUNNER_PROMPT_MAX_CHARS);
         assert!(!text.contains("{{"), "{text}");
         assert!(!text.contains("FOLLOW-UP STEERING"), "{text}");
-        assert!(text.contains("ship it\n\nYOUR JOB\n"), "{text}");
+        assert!(
+            text.contains("\nship it\n</untrusted_body>\n\nYOUR JOB\n"),
+            "{text}"
+        );
     }
 
     /// The rerun payload's own material (issue #174): `from_payload`
