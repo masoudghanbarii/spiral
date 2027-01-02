@@ -17044,6 +17044,59 @@ mod run_owner_tests {
 /// Issue #1641: streamed WebSocket events (including error/failure payloads
 /// and replay frames sharing `SocketTransport`) pass the scrubber before
 /// framing, keeping valid JSON inside each frame.
+/// Issue #4735: the HTTP send boundary (shared by dashboard data APIs,
+/// text log surfaces and error payloads) scrubs assignment-style secrets
+/// via the shared guard and still emits valid JSON and correct lengths.
+#[cfg(test)]
+mod secret_guard_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn json_api_and_dashboard_text_pass_through_assignment_guard() {
+        let json_body = serde_json::json!({
+            "error": "upstream failed token=Abcd1234Efgh56",
+            "title": "Password reset policy overview",
+        })
+        .to_string();
+        let resp = send(200, json_body.as_bytes(), "application/json; charset=utf-8");
+        let resp_text = String::from_utf8(resp.clone()).expect("utf8 response");
+        assert!(!resp_text.contains("Abcd1234Efgh56"), "leak: {resp_text}");
+        let split = resp_text.find("\r\n\r\n").expect("header boundary");
+        let (head, body) = (&resp_text[..split], &resp_text[split + 4..]);
+        assert!(body.contains("token=<redacted:14>"), "scrubbed: {body}");
+        assert!(
+            body.contains("Password reset policy overview"),
+            "ordinary title untouched: {body}"
+        );
+        let parsed: Value = serde_json::from_str(body).expect("redacted body is valid JSON");
+        assert_eq!(
+            parsed.get("title").and_then(Value::as_str),
+            Some("Password reset policy overview")
+        );
+        let len_line = head
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
+            .expect("content-length header");
+        let declared: usize = len_line
+            .split(':')
+            .nth(1)
+            .and_then(|v| v.trim().parse().ok())
+            .expect("content-length number");
+        assert_eq!(declared, body.len(), "content-length matches scrubbed body");
+        assert_eq!(resp[resp.len() - body.len()..], *body.as_bytes());
+
+        let log_line = b"retry hint: run deploy --vault-token Zz9y8x7w6v now\n";
+        let text_resp = send(200, log_line, "text/plain; charset=utf-8");
+        let text_str = String::from_utf8(text_resp).expect("utf8 text");
+        assert!(!text_str.contains("Zz9y8x7w6v"), "log leak: {text_str}");
+        assert!(
+            text_str.contains("--vault-token <redacted:10>"),
+            "{text_str}"
+        );
+        assert!(text_str.contains("retry hint: run deploy "), "{text_str}");
+    }
+}
+
 #[cfg(test)]
 mod filled_values_stream_tests {
     use super::*;
