@@ -12,7 +12,7 @@ use spiral_core::secrets::{HardeningState, SecretsHardening};
 use spiral_core::span::ItemRef;
 use spiral_core::state;
 use spiral_exec::run_secrets::{
-    daemon_hardening_log_line, deliver_run_secret, startup_secrets_check,
+    daemon_hardening_log_line, deliver_run_secret, startup_secrets_check, RunSecretContext,
 };
 use spiral_store::secrets::{AclBackend, SimulatedAclBackend};
 use spiral_store::trace::TraceStore;
@@ -80,13 +80,15 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
     }
     let delivered = deliver_run_secret(
         &startup.directory,
-        &store,
-        &item,
-        1,
-        "factory-test",
+        &RunSecretContext {
+            store: &store,
+            item: &item,
+            run: 1,
+            factory_version: "factory-test",
+            now_ts: "2027-01-02T10:00:05Z",
+        },
         "github.token",
         b"ghp_live_secret_for_run_1",
-        "2027-01-02T10:00:05Z",
     )
     .expect("deliver secret to run 1");
 
@@ -164,13 +166,15 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
     backend.set_binding_available(false);
     let failed = deliver_run_secret(
         &startup.directory,
-        &store,
-        &item,
-        2,
-        "factory-test",
+        &RunSecretContext {
+            store: &store,
+            item: &item,
+            run: 2,
+            factory_version: "factory-test",
+            now_ts: "2027-01-02T10:01:00Z",
+        },
         "retry.token",
         b"should-not-be-written",
-        "2027-01-02T10:01:00Z",
     );
     assert!(failed.is_err(), "delivery fails without native ACL binding");
     assert!(!startup.directory.dir().join("retry.token").exists());

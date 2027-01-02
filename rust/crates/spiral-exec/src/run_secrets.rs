@@ -81,9 +81,18 @@ pub fn daemon_hardening_log_line(hardening: &SecretsHardening, now_ts: &str) -> 
     .to_string()
 }
 
-/// Deliver (or re-deliver on retry) one secret file to `run` from the
+/// Trace identity of a run receiving a delivered secret.
+pub struct RunSecretContext<'a> {
+    pub store: &'a TraceStore,
+    pub item: &'a ItemRef,
+    pub run: u64,
+    pub factory_version: &'a str,
+    pub now_ts: &'a str,
+}
+
+/// Deliver (or re-deliver on retry) one secret file to `ctx.run` from the
 /// hardened secrets directory and append a per-run `secrets_hardened`
-/// span to `store`.
+/// span to `ctx.store`.
 ///
 /// Re-delivery is non-destructive to other delivered files and leaves the
 /// file readable by the daemon and protected from sandbox accounts. If
@@ -92,22 +101,18 @@ pub fn daemon_hardening_log_line(hardening: &SecretsHardening, now_ts: &str) -> 
 /// trace never claims protection that does not exist.
 pub fn deliver_run_secret(
     secrets: &SecretsDir,
-    store: &TraceStore,
-    item: &ItemRef,
-    run: u64,
-    factory_version: &str,
+    ctx: &RunSecretContext<'_>,
     name: &str,
     contents: &[u8],
-    now_ts: &str,
 ) -> Result<PathBuf, SecretsError> {
-    match secrets.deliver_for_run(run, name, contents) {
+    match secrets.deliver_for_run(ctx.run, name, contents) {
         Ok(path) => {
             let hardening = secrets.state();
             let mut span = hardening_span(
-                Some(item.clone()),
-                Some(run),
-                now_ts,
-                factory_version,
+                Some(ctx.item.clone()),
+                Some(ctx.run),
+                ctx.now_ts,
+                ctx.factory_version,
                 &hardening,
             );
             span.attrs.insert(
@@ -118,7 +123,7 @@ pub fn deliver_run_secret(
                 "secrets_dir".to_string(),
                 serde_json::Value::String(secrets.dir().to_string_lossy().into_owned()),
             );
-            store
+            ctx.store
                 .append(&span)
                 .map_err(|e| SecretsError::Io(format!("append hardening span: {e}")))?;
             Ok(path)
@@ -133,13 +138,13 @@ pub fn deliver_run_secret(
                 _ => SecretsHardening::failed(err.to_string()),
             };
             let span = hardening_span(
-                Some(item.clone()),
-                Some(run),
-                now_ts,
-                factory_version,
+                Some(ctx.item.clone()),
+                Some(ctx.run),
+                ctx.now_ts,
+                ctx.factory_version,
                 &failed,
             );
-            let _ = store.append(&span);
+            let _ = ctx.store.append(&span);
             Err(err)
         }
     }

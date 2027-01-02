@@ -328,11 +328,10 @@ fn pitfall_e_reader_grants_never_derived_from_parent_directory_acls() {
             );
         }
     }
-    assert_eq!(
-        backend
+    assert!(
+        !backend
             .can_read(&dir.dir().join("scope.token"), &extra_principals[0])
-            .unwrap(),
-        false
+            .unwrap()
     );
 
     let _ = fs::remove_dir_all(&root);
@@ -362,7 +361,7 @@ fn pitfall_f_conditional_and_object_aces_explicitly_rejected_or_preserved() {
     let backend = SimulatedAclBackend::new();
     let (cond, obj) = conditional_and_object_aces();
     let original_aces = vec![
-        Ace::allow(&backend.current_user()),
+        Ace::allow(backend.current_user()),
         cond.clone(),
         obj.clone(),
     ];
