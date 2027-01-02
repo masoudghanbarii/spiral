@@ -216,9 +216,7 @@ pub fn redact(input: &str) -> String {
             current = Some(next);
         }
     }
-    // Issue #4735: shared assignment-style secret guard (value-only
-    // `<redacted:N>` length indicator, JSON-safe alphabet).
-    crate::secret_guard::redact_assignments(&current.unwrap_or_else(|| input.to_string()))
+    current.unwrap_or_else(|| input.to_string())
 }
 
 /// `redact` plus the count of PEM blocks scrubbed, so spans can report

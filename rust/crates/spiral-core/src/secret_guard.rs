@@ -357,6 +357,42 @@ pub fn redact_command(command: &str) -> String {
     redact_assignments(command)
 }
 
+/// Apply [`redact_assignments`] to string leaves of a JSON document only:
+/// JSON object keys and bare structured token values (such as a session
+/// `token_id` of `"sess-…"`) are never themselves parsed as assignments,
+/// while assignments embedded in diagnostic message text are scrubbed.
+pub fn redact_json_values(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(redact_assignments(text)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(redact_json_values).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_json_values(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// JSON-aware redaction boundary for serialized API and stream payloads:
+/// when `text` is JSON, scrubs assignments inside string values and leaves
+/// byte-identical JSON alone; otherwise treats `text` as plain text.
+pub fn redact_json_assignments(text: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => {
+            let redacted = redact_json_values(&value);
+            if redacted == value {
+                text.to_string()
+            } else {
+                serde_json::to_string(&redacted).unwrap_or_else(|_| text.to_string())
+            }
+        }
+        Err(_) => redact_assignments(text),
+    }
+}
+
 // ------------------------------------------- diagnostic retry payload
 
 /// Explicit side-effect signal carried by a diagnostic payload. Never
@@ -614,7 +650,7 @@ mod tests {
         let impl_src = include_str!("secret_guard.rs")
             .split("#[cfg(test)]")
             .next()
-            .expect("module source");
+            .unwrap_or("");
         assert!(
             !impl_src.contains("\"--"),
             "guard must not enumerate command flags"
@@ -648,7 +684,10 @@ mod tests {
             EffectsApplied::No,
         );
 
-        let suggested = payload.suggested_command.as_deref().expect("command");
+        let suggested = payload
+            .suggested_command
+            .as_deref()
+            .unwrap_or_else(|| panic!("suggested command missing"));
         assert!(suggested.contains("spiral deploy"));
         assert!(suggested.contains("--vault-token "));
         assert!(suggested.contains("--region us-east-1 --replicas 3"));
@@ -657,7 +696,7 @@ mod tests {
         assert!(payload.input_redacted, "copy must be marked unrecoverable");
 
         // Serialized diagnostic JSON never carries the secret.
-        let json = serde_json::to_string(&payload).expect("serialize");
+        let json = serde_json::to_string(&payload).unwrap_or_else(|e| panic!("serialize: {e}"));
         assert!(!json.contains("SecRet987654xy"));
         assert!(json.contains("\"input_redacted\":true"));
 
@@ -706,7 +745,7 @@ mod tests {
         let decoded: DiagnosticPayload = serde_json::from_str(
             r#"{"message":"m","suggested_command":"c --token Abcd1234ef","outcome":"definite_refusal","input_redacted":false}"#,
         )
-        .expect("decode");
+        .unwrap_or_else(|e| panic!("decode: {e}"));
         assert_eq!(decoded.effects_applied, EffectsApplied::Unknown);
         assert_eq!(decoded.retry_guidance(), RetryGuidance::InspectBeforeRetry);
     }
@@ -737,8 +776,8 @@ mod tests {
         assert!(!uncertain.input_redacted);
 
         // Distinct wire representations.
-        let r_json = serde_json::to_string(&refusal).expect("json");
-        let u_json = serde_json::to_string(&uncertain).expect("json");
+        let r_json = serde_json::to_string(&refusal).unwrap_or_else(|e| panic!("json: {e}"));
+        let u_json = serde_json::to_string(&uncertain).unwrap_or_else(|e| panic!("json: {e}"));
         assert!(r_json.contains("\"outcome\":\"definite_refusal\""));
         assert!(r_json.contains("\"effects_applied\":\"no\""));
         assert!(u_json.contains("\"outcome\":\"uncertain_outcome\""));
@@ -753,5 +792,33 @@ mod tests {
         );
         assert_eq!(rare.retry_guidance(), RetryGuidance::InspectBeforeRetry);
         assert!(rare.input_redacted);
+    }
+
+    #[test]
+    fn json_boundary_scrubs_text_leaves_not_structured_credentials() {
+        let doc = serde_json::json!({
+            "token_id": "sess-abcd1234ef567890",
+            "secret": "Abcd1234Efgh5678",
+            "error": "upstream failed token=Abcd1234Efgh",
+        })
+        .to_string();
+        let out = redact_json_assignments(&doc);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("valid JSON: {e}"));
+        assert_eq!(
+            parsed.get("token_id").and_then(|v| v.as_str()),
+            Some("sess-abcd1234ef567890")
+        );
+        assert_eq!(
+            parsed.get("secret").and_then(|v| v.as_str()),
+            Some("Abcd1234Efgh5678")
+        );
+        assert_eq!(
+            parsed.get("error").and_then(|v| v.as_str()),
+            Some("upstream failed token=<redacted:12>")
+        );
+        // Unchanged documents pass through byte-identically.
+        let clean = r#"{"token_id":"sess-abc","ok":true}"#;
+        assert_eq!(redact_json_assignments(clean), clean);
     }
 }

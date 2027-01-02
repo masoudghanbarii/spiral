@@ -910,8 +910,9 @@ mod tests {
                 .map(|span| span.subsec_nanos())
                 .unwrap_or(0),
         ));
-        let store = TraceStore::open(&dir).expect("store opens");
-        let item = ItemRef::parse("octo/widget#4735").expect("item parses");
+        let store = TraceStore::open(&dir).unwrap_or_else(|e| panic!("store opens: {e}"));
+        let item =
+            ItemRef::parse("octo/widget#4735").unwrap_or_else(|e| panic!("item parses: {e}"));
         let mut attrs = serde_json::Map::new();
         attrs.insert(
             "error".into(),
@@ -934,9 +935,12 @@ mod tests {
             "1e2f3a4b5c6d".to_string(),
             attrs,
         );
-        store.append(&span).expect("span appends");
+        store
+            .append(&span)
+            .unwrap_or_else(|e| panic!("span appends: {e}"));
 
-        let raw = std::fs::read_to_string(store.item_file_path(&item)).expect("trace file");
+        let raw = std::fs::read_to_string(store.item_file_path(&item))
+            .unwrap_or_else(|e| panic!("trace file: {e}"));
         assert!(!raw.contains("Abcd1234Efgh56"), "file leaked secret: {raw}");
         assert!(raw.contains("token=<redacted:14>"), "length marker: {raw}");
         assert!(
