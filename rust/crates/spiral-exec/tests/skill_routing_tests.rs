@@ -107,6 +107,8 @@ fn skill(name: &str, priority: i64, label: &str, rules: Vec<StopRule>) -> SkillD
 /// The config with the given registries.
 fn config(skills: Vec<SkillDefinition>, principles: Vec<Principle>) -> RunnerConfig {
     RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,

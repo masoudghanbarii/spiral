@@ -449,6 +449,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     spiral_core::factory::Factory {
+        attachment_policy: Default::default(),
         paused_senders: Vec::new(),
         dispatch_revalidate: true,
         instructions: Default::default(),
@@ -538,6 +539,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         frozen: Frozen { paths: vec![] },
         outbox: None,
         target: vec![Target {
+            attachment_policy: None,
             plugins: Vec::new(),
             identity: None,
             agent: None,

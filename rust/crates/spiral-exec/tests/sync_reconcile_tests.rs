@@ -32,6 +32,7 @@ fn home(label: &str) -> std::path::PathBuf {
 
 fn target(repo: &str) -> Target {
     Target {
+        attachment_policy: None,
         plugins: Vec::new(),
         identity: None,
         repo: repo.to_string(),
