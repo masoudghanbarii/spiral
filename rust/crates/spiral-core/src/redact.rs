@@ -447,6 +447,7 @@ pub fn redact_span_in_place(span: &mut Span) {
     span.cost_scope = scrub_optional(&span.cost_scope);
     span.created_by_automation = scrub_optional(&span.created_by_automation);
     span.attrs = redact_map(&span.attrs);
+    span.extensions = redact_map(&span.extensions);
 }
 
 fn scrub_optional(field: &Option<String>) -> Option<String> {

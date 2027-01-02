@@ -653,6 +653,19 @@ fn the_window_lines_are_in_the_palette(cx: &mut TestAppContext) {
     assert!(full(cx));
 }
 
+/// W63: the two Help pages with no key of their own open from the palette.
+#[gpui::test]
+fn the_help_pages_open_from_the_palette(cx: &mut TestAppContext) {
+    let (shell, cx) = window(cx, None, &[]);
+    for (words, page) in [
+        ("spiral documentation", super::DOCUMENTATION_URL),
+        ("report an issue", super::REPORT_ISSUE_URL),
+    ] {
+        command(&shell, cx, words);
+        assert_eq!(cx.opened_url().as_deref(), Some(page), "{words}");
+    }
+}
+
 /// MI84 and MI86: a list that cannot be read is said by what the line opens.
 #[gpui::test]
 fn the_view_lines_say_what_they_cannot_read(cx: &mut TestAppContext) {

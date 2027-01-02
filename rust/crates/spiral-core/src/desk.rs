@@ -115,7 +115,8 @@ fn stage_of(state: Option<ItemState>) -> StageFilter {
             | ItemState::Parked
             | ItemState::RolledBack
             | ItemState::Interrupted
-            | ItemState::Stopped,
+            | ItemState::Stopped
+            | ItemState::Cancelled,
         ) => StageFilter::Attention,
         Some(
             ItemState::Merged
@@ -437,7 +438,8 @@ fn tier_of(state: ItemState) -> ActivityTier {
         | ItemState::Failed
         | ItemState::Parked
         | ItemState::Interrupted
-        | ItemState::Stopped => ActivityTier::Idle,
+        | ItemState::Stopped
+        | ItemState::Cancelled => ActivityTier::Idle,
         ItemState::Merged
         | ItemState::Released
         | ItemState::Live

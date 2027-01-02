@@ -21,6 +21,7 @@ pub mod credit_ledger;
 pub mod device_pairing;
 pub mod factory_files;
 pub mod factory_specs;
+pub mod filled_values;
 pub mod health;
 pub mod hooks;
 pub mod ingest;

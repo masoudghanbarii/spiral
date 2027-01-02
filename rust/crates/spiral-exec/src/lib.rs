@@ -21,6 +21,7 @@ pub mod credproxy;
 pub mod deferred_install;
 pub mod deliveries;
 pub mod executor;
+pub mod filled_values;
 pub mod format_check;
 pub mod github;
 pub mod harness;

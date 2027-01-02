@@ -490,6 +490,7 @@ mod delivery_tests {
             session: None,
             key: None,
             mcp: Some(&given),
+            run_id: None,
             limit: Duration::from_secs(20),
             log: &mut log,
             stop: &|| false,

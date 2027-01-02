@@ -236,6 +236,22 @@ impl TraceStore {
         // byte-identical, so dedup and the ingest's idempotence are
         // untouched; redacting an already-redacted span is a no-op.
         let span = &spiral_core::redact::redact_span(span);
+        // Issue #1641: scrub this span's live filled values before the JSONL
+        // append, using only the values registered for `span.run` so another
+        // run's secrets never rewrite an unrelated run's spans. Spans with
+        // no run id carry only pattern-redacted content (plus any live-value
+        // scrubbing done by their producer and the `serve` read boundary).
+        let live_scrubbed;
+        let span = match span
+            .run
+            .and_then(spiral_core::filled_values::live_run_scrubber_if_live)
+        {
+            Some(scrubber) => {
+                live_scrubbed = scrubber.scrub_span(span);
+                &live_scrubbed
+            }
+            None => span,
+        };
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
         span.validate()
@@ -276,6 +292,47 @@ impl TraceStore {
             })?;
         file.write_all(&bytes)?;
         Ok(AppendStatus::Appended)
+    }
+
+    /// Issue #1641: capture gate at the trace-store boundary. Screenshots
+    /// and screencast frames carry pixels, which text scrubbing cannot
+    /// clean; while the run holds filled values in `registry` (or a frame
+    /// cannot be produced and screened) this refuses to write `frame_path`,
+    /// appends a neutral `capture_refused` span (through `append`, so it is
+    /// itself redacted), and returns `Ok(false)`. When clear it writes the
+    /// frame bytes (owner-only, `0600`) and returns `Ok(true)`.
+    pub fn store_capture_frame<F>(
+        &self,
+        registry: &spiral_core::filled_values::FilledValuesRegistry,
+        run_id: u64,
+        frame_path: &Path,
+        ts: &str,
+        factory: &str,
+        produce: F,
+    ) -> io::Result<bool>
+    where
+        F: FnOnce() -> Result<Vec<u8>, String>,
+    {
+        use spiral_core::filled_values::CaptureOutcome;
+        match registry.capture_or_refuse(run_id, ts, factory, produce) {
+            CaptureOutcome::Refused(span) => {
+                self.append(&span)?;
+                Ok(false)
+            }
+            CaptureOutcome::Frame(bytes) => {
+                if let Some(parent) = frame_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut file = fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(frame_path)?;
+                file.write_all(&bytes)?;
+                Ok(true)
+            }
+        }
     }
 
     /// The ownership fence's admission check (issue #2030): `Ok(true)`

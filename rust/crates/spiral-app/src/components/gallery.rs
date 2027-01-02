@@ -301,7 +301,7 @@ pub fn gallery_ui(ui: &mut Ui, state: &mut GalleryState) {
 }
 
 /// Every [`ItemState`], in declaration order - one chip each.
-const ALL_STATES: [ItemState; 12] = [
+const ALL_STATES: [ItemState; 13] = [
     ItemState::Seen,
     ItemState::Queued,
     ItemState::Building,
@@ -314,6 +314,7 @@ const ALL_STATES: [ItemState; 12] = [
     ItemState::Failed,
     ItemState::Parked,
     ItemState::RolledBack,
+    ItemState::Cancelled,
 ];
 
 /// One forced-state button preview.

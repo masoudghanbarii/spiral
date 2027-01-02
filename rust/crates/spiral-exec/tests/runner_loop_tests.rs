@@ -3670,7 +3670,7 @@ fn the_scheduler_defers_the_blocked_item_and_orders_the_line() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // One run: the blocker's, in spite of the blocked job's earlier
@@ -3744,7 +3744,7 @@ fn the_scheduler_parks_the_retry_spent_item_and_empties_the_line() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 0, "the spent job never runs");
@@ -3789,7 +3789,7 @@ fn serve_eats_the_queue_until_stop() {
     let mut now = clock(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 2);
@@ -3811,7 +3811,7 @@ fn parkless_serve_also_reports_queue_empty_without_work() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 0);
@@ -3849,7 +3849,7 @@ fn begin_drain_before_serve_ends_it_immediately_and_jobs_wait() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 0);
@@ -3902,6 +3902,7 @@ fn a_drain_completes_the_in_flight_run_and_never_marks_it_failed() {
             &mut stop,
             &mut now,
             false,
+            None,
         )
     });
     let served = worker.join().expect("the runner thread joins");
@@ -3967,6 +3968,7 @@ fn begin_drain_wakes_a_parked_serve() {
             &mut stop,
             &mut now,
             true,
+            None,
         );
         worker_done.ready();
         served
@@ -4245,7 +4247,7 @@ fn an_idled_serve_turns_the_force_span_into_a_front_run() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 1, "the manual run ran off the idle pass");
@@ -4417,6 +4419,7 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
         &mut stop,
         &mut clock(&[]),
         false,
+        None,
     );
 
     assert_eq!(served, 1, "the rerun ran off the idle pass");
@@ -4801,6 +4804,7 @@ fn a_configured_empty_pool_parks_the_run_and_never_falls_back() {
         &mut stop_after(2),
         &mut now,
         false,
+        None,
     );
 
     assert_eq!(served, 0, "nothing ran - the pool was empty");
@@ -4847,6 +4851,7 @@ fn a_configured_empty_pool_parks_the_run_and_never_falls_back() {
         &mut stop_after(2),
         &mut now,
         false,
+        None,
     );
     assert_eq!(served, 1, "the parked job ran once the pool had a member");
     assert!(queue.is_empty());
@@ -4899,6 +4904,7 @@ fn the_pinned_pool_alternates_owners_across_consecutive_runs() {
         &mut stop_after(3),
         &mut now,
         false,
+        None,
     );
     assert_eq!(served, 2, "both jobs ran");
 
@@ -4950,6 +4956,7 @@ fn an_unconfigured_rotation_dispatches_unpinned_without_parking() {
         &mut stop_after(2),
         &mut now,
         false,
+        None,
     );
     assert_eq!(served, 1, "the unconfigured rotation never holds the line");
     assert!(queue.is_empty());
@@ -5842,7 +5849,7 @@ fn the_serve_loop_parks_the_item_at_the_refusal_threshold_and_rearms_on_a_shrunk
     let mut now = clock(&[1000.0; 120]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // The three refusals `continue` before the served count - only
@@ -6006,7 +6013,7 @@ fn a_checkpoint_mark_pauses_the_run_and_releases_the_slot() {
         };
         let mut now = clock(&[]);
         let ran = serve(
-            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
         );
         assert_eq!(ran, 2, "both items ran: the pause released the slot");
     }
@@ -6690,7 +6697,7 @@ fn a_paused_predecessor_defers_its_dependent() {
     let mut now = clock(&ramp);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // Nothing ran: the only queued item waits on the pause.
@@ -6749,7 +6756,7 @@ fn a_paused_run_resumes_and_completes_end_to_end() {
         let ramp: Vec<f64> = (0..60).map(|i| 1000.0 + f64::from(i)).collect();
         let mut now = clock(&ramp);
         assert_eq!(
-            serve(&queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false),
+            serve(&queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None),
             1
         );
     }
@@ -6791,7 +6798,7 @@ fn a_paused_run_resumes_and_completes_end_to_end() {
             *count > 2
         };
         let ran = serve(
-            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
         );
         assert_eq!(ran, 1, "only the resume ran");
     }
@@ -7850,7 +7857,7 @@ fn the_serve_loop_parks_a_quota_wait_and_requeues_the_run_for_its_window() {
     };
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // A pause parks (the park arm's continue skips the served count,
@@ -8746,6 +8753,7 @@ fn the_idle_serve_loop_runs_a_due_wait_it_found_in_the_store() {
         &mut stop,
         &mut now,
         true,
+        None,
     );
     assert_eq!(served, 1);
     assert_eq!(agent.build_calls(), 1);
@@ -8797,6 +8805,7 @@ fn an_operators_cancel_is_never_overtaken() {
         &mut stop,
         &mut now,
         false,
+        None,
     );
     assert_eq!(family.record(&token).status, RetryStatus::Cancelled);
     family.assert_released("quota_cancelled", 1);
@@ -8832,6 +8841,7 @@ fn a_refused_resume_does_not_starve_the_line() {
         &mut stop,
         &mut now,
         false,
+        None,
     );
     assert!(looks <= 10, "the other job was served");
 }
@@ -9231,6 +9241,7 @@ fn the_queue_advances_after_the_recovery_settles() {
         &mut stop,
         &mut now,
         false,
+        None,
     );
 
     // The queue drained: the waiting job and every recovered item ran.
@@ -9668,7 +9679,7 @@ fn an_unfinished_slice_hands_over_and_the_next_one_finishes() -> Checked {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(
