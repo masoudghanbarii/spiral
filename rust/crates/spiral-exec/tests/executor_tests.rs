@@ -232,6 +232,8 @@ fn factory() -> Factory {
         },
         promotion: spiral_core::factory::Promotion { after: 5 },
         budgets: spiral_core::factory::Budgets {
+            continuation_window_seconds: 30,
+            max_chained_continuations: 3,
             script_seconds: 30,
             script_operations: 200,
             command_deadline_seconds: 300,

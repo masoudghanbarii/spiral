@@ -35,6 +35,8 @@ pub fn indicator_owner(state: ItemState) -> IndicatorOwner {
         ItemState::Building => IndicatorOwner::StatusBadge,
         // Verifying phase: the status badge owns the indicator.
         ItemState::Verifying => IndicatorOwner::StatusBadge,
+        // Post-settle continuation window open (#3075): work is still active.
+        ItemState::Settling => IndicatorOwner::StatusBadge,
         // All other states: no indicator should be rendered.
         _ => IndicatorOwner::None,
     }

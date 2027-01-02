@@ -214,6 +214,9 @@ impl Fixture {
             chain: vec!["stub/model".into()],
             run_minutes: 2,
             command_deadline_seconds: 60,
+            continuation_window_seconds:
+                spiral_core::continuation::DEFAULT_CONTINUATION_WINDOW_SECS,
+            max_chained_continuations: spiral_core::continuation::DEFAULT_MAX_CHAINED_CONTINUATIONS,
             template: "Ship {{issue_title}}.{{follow_up_block}}".into(),
             instructions: Default::default(),
             factory_version: "test-factory".into(),
@@ -326,6 +329,8 @@ fn base_config() -> RunnerConfig {
         chain: Vec::new(),
         run_minutes: 1,
         command_deadline_seconds: 60,
+        continuation_window_seconds: spiral_core::continuation::DEFAULT_CONTINUATION_WINDOW_SECS,
+        max_chained_continuations: spiral_core::continuation::DEFAULT_MAX_CHAINED_CONTINUATIONS,
         quota_retries: 0,
         hold_resume: Default::default(),
         relay: Default::default(),

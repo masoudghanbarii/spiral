@@ -1,0 +1,39 @@
+{
+  "frames": [
+    "{\"part\": {\"id\": \"part_msg_2d367dcb8001s9Fif2FaiKvpN0_0\", \"messageID\": \"msg_2d367dcb8001s9Fif2FaiKvpN0\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"text\": \"PR #6879 is ready and CI is running; waiting on the background merge-event listener (bounded to 15 minutes) before cutting the preview release.\", \"type\": \"text\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:38:49.018Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_2d367dcb8001s9Fif2FaiKvpN0\", \"reason\": \"stop\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"tokens\": {\"cache\": {\"read\": 79872, \"write\": 0}, \"input\": 3165, \"output\": 173, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:38:50.694Z\", \"type\": \"step_finish\"}",
+    "{\"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:38:50.702Z\", \"type\": \"session.idle\"}",
+    "{\"part\": {\"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"synthetic\": true, \"text\": \"<background-result kind=\\\"shell\\\" id=\\\"sh_2d367dc90001gks5MQGHIWNZBW\\\" state=\\\"completed\\\" command=\\\"gh event listen --resource https://github.com/masoudghanbarii/spiral/pull/6879 --event com.github.pull_request.state.changed.v1 --timeout 900 2>&1 | cut -c1-240\\\">\\nListening for events.\\nChanges made before this point are not reported; read the current state now.\\n{\\\"specversion\\\":\\\"1.0\\\",\\\"id\\\":\\\"5458e969-8405-4bd0-a81c-ee14c3ec6d41\\\",\\\"source\\\":\\\"https://api.github.com/repositories/1490508531\\\",\\\"type\\\":\\\"com.github.pull_request.state.changed.v1\\\",\\\"subject\\\":\\\"pulls/6879\\\",\\\"datacontenttype\\\":\\\"application/json\\\",\\\"datasc\\nExited after the first event. Run the command again to wait for the next event.\\n\\n</background-result>\", \"type\": \"text\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:44:09.163Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_2d36cbf55001I4fgIMo4MgFp38\", \"reason\": \"tool-calls\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"tokens\": {\"cache\": {\"read\": 81920, \"write\": 0}, \"input\": 1512, \"output\": 157, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:44:11.858Z\", \"type\": \"step_finish\"}",
+    "{\"part\": {\"messageID\": \"msg_2d36cc9d9001WAE92wxdlC4PNr\", \"reason\": \"tool-calls\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"tokens\": {\"cache\": {\"read\": 81920, \"write\": 0}, \"input\": 1869, \"output\": 465, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:44:19.882Z\", \"type\": \"step_finish\"}",
+    "{\"part\": {\"messageID\": \"msg_2d36ce935001IfGCARknEDNiat\", \"reason\": \"tool-calls\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"tokens\": {\"cache\": {\"read\": 81920, \"write\": 0}, \"input\": 2887, \"output\": 396, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:44:22.557Z\", \"type\": \"step_finish\"}",
+    "{\"part\": {\"messageID\": \"msg_2d36cf3a8001JVrV2Y5kFy3uXI\", \"reason\": \"tool-calls\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"tokens\": {\"cache\": {\"read\": 83968, \"write\": 0}, \"input\": 1400, \"output\": 269, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:44:24.247Z\", \"type\": \"step_finish\"}",
+    "{\"part\": {\"id\": \"part_msg_2d36cfa3e001UtxXLT3aZ70Huh_8\", \"messageID\": \"msg_2d36cfa3e001UtxXLT3aZ70Huh\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"text\": \"Preview `v2027.1.1-preview.10` is building in release run `53211276616` (bounded background watch); will verify the `deployed` tag and close the issue once live.\", \"type\": \"text\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:44:24.257Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_2d36cfa3e001UtxXLT3aZ70Huh\", \"reason\": \"stop\", \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"tokens\": {\"cache\": {\"read\": 83968, \"write\": 0}, \"input\": 1911, \"output\": 77, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_d2c9dcef0ffe015wzySTiR2loM\", \"timestamp\": \"2027-01-01T22:44:25.351Z\", \"type\": \"step_finish\"}"
+  ],
+  "model": "ollama-cloud/kimi-k3.2-flash:cloud",
+  "program": "opencode",
+  "provenance": {
+    "kind": "real_provider_session",
+    "note": "Frames serialized verbatim from recorded assistant text parts, recorded finish/tokens step-finish fields, and recorded synthetic wake-up prompts; timestamps are recorded epoch ms rendered as RFC3339.",
+    "source_message_seq_range": [
+      598,
+      654
+    ],
+    "source_session_id": "ses_d2c9dcef0ffe015wzySTiR2loM",
+    "store": "opencode.db (OpenCode session_message/session_part, read-only)",
+    "wire_format": "opencode --format json"
+  },
+  "recorded_gap_after_settle_s": 333.563,
+  "recorded_ground_truth": {
+    "post_settle_output_indices": [
+      8
+    ],
+    "settle_frame_indices": [
+      1,
+      9
+    ]
+  },
+  "schema": "spiral-post-settle-corpus/v1",
+  "session_id": "ses_d2c9dcef0ffe015wzySTiR2loM"
+}

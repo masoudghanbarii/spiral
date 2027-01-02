@@ -102,7 +102,9 @@ fn stage_of(state: Option<ItemState>) -> StageFilter {
     match state {
         None | Some(ItemState::Seen) => StageFilter::NotStarted,
         Some(ItemState::Queued | ItemState::Resuming | ItemState::Continued) => StageFilter::Queued,
-        Some(ItemState::Planning | ItemState::Building) => StageFilter::Building,
+        Some(ItemState::Planning | ItemState::Building | ItemState::Settling) => {
+            StageFilter::Building
+        }
         Some(ItemState::Verifying) => StageFilter::Verifying,
         Some(
             ItemState::ReviewPending
@@ -426,7 +428,9 @@ pub enum ActivityTier {
 /// The tier of a state. Exhaustive: a new state has to pick one.
 fn tier_of(state: ItemState) -> ActivityTier {
     match state {
-        ItemState::Planning | ItemState::Building | ItemState::Verifying => ActivityTier::Running,
+        ItemState::Planning | ItemState::Building | ItemState::Verifying | ItemState::Settling => {
+            ActivityTier::Running
+        }
         ItemState::ReviewPending => ActivityTier::AwaitingApproval,
         ItemState::AwaitingInput => ActivityTier::AwaitingInput,
         ItemState::Seen

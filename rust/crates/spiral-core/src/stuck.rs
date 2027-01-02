@@ -310,6 +310,7 @@ fn state_name(state: ItemState) -> &'static str {
         ItemState::Planning => "planning",
         ItemState::Building => "building",
         ItemState::Verifying => "verifying",
+        ItemState::Settling => "settling",
         ItemState::ReviewPending => "review_pending",
         ItemState::Merged => "merged",
         ItemState::Released => "released",

@@ -1,0 +1,28 @@
+{
+  "frames": [
+    "{\"part\": {\"id\": \"part_msg_2d318f99c001jOYn2gvpVpKsrJ_0\", \"messageID\": \"msg_2d318f99c001jOYn2gvpVpKsrJ\", \"sessionID\": \"ses_d2ce70761ffeqs2JLISsg74X9x\", \"text\": \"OK\", \"type\": \"text\"}, \"sessionID\": \"ses_d2ce70761ffeqs2JLISsg74X9x\", \"timestamp\": \"2027-01-01T21:12:39.069Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_2d318f99c001jOYn2gvpVpKsrJ\", \"reason\": \"stop\", \"sessionID\": \"ses_d2ce70761ffeqs2JLISsg74X9x\", \"tokens\": {\"cache\": {\"read\": 1216, \"write\": 0}, \"input\": 3026, \"output\": 31, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_d2ce70761ffeqs2JLISsg74X9x\", \"timestamp\": \"2027-01-01T21:12:39.750Z\", \"type\": \"step_finish\"}"
+  ],
+  "model": "ollama-cloud/kimi-k3.2-flash:cloud",
+  "program": "opencode",
+  "provenance": {
+    "kind": "real_provider_session",
+    "note": "Frames serialized verbatim from recorded assistant text parts, recorded finish/tokens step-finish fields, and recorded synthetic wake-up prompts; timestamps are recorded epoch ms rendered as RFC3339.",
+    "source_message_seq_range": [
+      4,
+      5
+    ],
+    "source_session_id": "ses_d2ce70761ffeqs2JLISsg74X9x",
+    "store": "opencode.db (OpenCode session_message/session_part, read-only)",
+    "wire_format": "opencode --format json"
+  },
+  "recorded_gap_after_settle_s": 0.0,
+  "recorded_ground_truth": {
+    "post_settle_output_indices": [],
+    "settle_frame_indices": [
+      1
+    ]
+  },
+  "schema": "spiral-post-settle-corpus/v1",
+  "session_id": "ses_d2ce70761ffeqs2JLISsg74X9x"
+}

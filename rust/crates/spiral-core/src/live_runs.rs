@@ -43,6 +43,9 @@ pub struct LiveRunRow {
     pub elapsed: Option<String>,
     /// The agent the assignment map read when the pairing was read.
     pub agent: Option<String>,
+    /// When this row is a continuation run, the parent run it continues
+    /// (issue #3075). `None` for root run rows.
+    pub parent_run: Option<u64>,
 }
 
 /// The sidebar's live-run rows (issue #1516).
@@ -82,12 +85,45 @@ pub fn rows(state: &AppState) -> Vec<LiveRunRow> {
                     }),
                 elapsed: Some(desk::duration(state.now.saturating_sub(live.started))),
                 agent: live.agent.clone(),
+                parent_run: None,
             };
             (live.started, this)
         })
         .collect();
     made.sort_by_key(|(started, row)| (*started, row.run));
-    made.into_iter().map(|(_, row)| row).collect()
+    let mut out: Vec<LiveRunRow> = made.into_iter().map(|(_, row)| row).collect();
+    // Open continuation runs (issue #3075): the agent settled and the daemon's
+    // live pairing can already treat the parent session as idle while its
+    // background continuation is still running. Surface every open linked
+    // continuation run in the fleet sidebar, linked to its parent run, once
+    // the daemon read has answered.
+    let mut cont_rows: Vec<LiveRunRow> = Vec::new();
+    for view in &state.items {
+        let Some(item) = &view.item else { continue };
+        for cr in view.continuation_runs.iter().filter(|cr| cr.open) {
+            if out
+                .iter()
+                .chain(cont_rows.iter())
+                .any(|row| &row.item == item && row.run == cr.run)
+            {
+                continue;
+            }
+            cont_rows.push(LiveRunRow {
+                item: item.clone(),
+                run: cr.run,
+                state: Some(crate::state::ItemState::Settling),
+                health: view.last_ts.as_deref().map_or(Liveness::Idle, |ts| {
+                    run_liveness::derive_liveness_from_ts(Some(ts), state.now as f64, None)
+                }),
+                elapsed: None,
+                agent: view.agent.clone(),
+                parent_run: Some(cr.parent_run),
+            });
+        }
+    }
+    cont_rows.sort_by_key(|row| (row.parent_run, row.run));
+    out.extend(cont_rows);
+    out
 }
 
 /// Where an open action lands once the fallback chain resolved (issue

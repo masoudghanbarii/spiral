@@ -700,6 +700,8 @@ fn build_runner_wiring<'a>(
         // The one-command deadline (issue #285): the factory's guard
         // budget, the runner clamps it to the attempt ceiling in use.
         command_deadline_seconds: factory.budgets.command_deadline_seconds,
+        continuation_window_seconds: factory.budgets.continuation_window_seconds,
+        max_chained_continuations: factory.budgets.max_chained_continuations,
         // The quota pause's retry budget (issue #158): the factory's
         // `[budgets] retries_per_item` - the same line the delivery
         // retry budget reads - the hard maximum of quota waits one

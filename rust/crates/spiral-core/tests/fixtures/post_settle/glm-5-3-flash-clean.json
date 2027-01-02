@@ -1,0 +1,28 @@
+{
+  "frames": [
+    "{\"part\": {\"id\": \"part_msg_257b0f90d001f4PxG7CSRyW3FP_0\", \"messageID\": \"msg_257b0f90d001f4PxG7CSRyW3FP\", \"sessionID\": \"ses_da84f0718ffeaf26xE4bFtUfo5\", \"text\": \"OK\", \"type\": \"text\"}, \"sessionID\": \"ses_da84f0718ffeaf26xE4bFtUfo5\", \"timestamp\": \"2026-12-08T22:05:45.614Z\", \"type\": \"text\"}",
+    "{\"part\": {\"messageID\": \"msg_257b0f90d001f4PxG7CSRyW3FP\", \"reason\": \"stop\", \"sessionID\": \"ses_da84f0718ffeaf26xE4bFtUfo5\", \"tokens\": {\"cache\": {\"read\": 0, \"write\": 0}, \"input\": 7895, \"output\": 41, \"reasoning\": 0}, \"type\": \"step-finish\"}, \"sessionID\": \"ses_da84f0718ffeaf26xE4bFtUfo5\", \"timestamp\": \"2026-12-08T22:05:46.851Z\", \"type\": \"step_finish\"}"
+  ],
+  "model": "ollama-cloud/glm-5.3-flash:cloud",
+  "program": "opencode",
+  "provenance": {
+    "kind": "real_provider_session",
+    "note": "Frames serialized verbatim from recorded assistant text parts, recorded finish/tokens step-finish fields, and recorded synthetic wake-up prompts; timestamps are recorded epoch ms rendered as RFC3339.",
+    "source_message_seq_range": [
+      4,
+      5
+    ],
+    "source_session_id": "ses_da84f0718ffeaf26xE4bFtUfo5",
+    "store": "opencode.db (OpenCode session_message/session_part, read-only)",
+    "wire_format": "opencode --format json"
+  },
+  "recorded_gap_after_settle_s": 0.0,
+  "recorded_ground_truth": {
+    "post_settle_output_indices": [],
+    "settle_frame_indices": [
+      1
+    ]
+  },
+  "schema": "spiral-post-settle-corpus/v1",
+  "session_id": "ses_da84f0718ffeaf26xE4bFtUfo5"
+}

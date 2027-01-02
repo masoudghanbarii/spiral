@@ -46,6 +46,10 @@ pub enum ItemState {
     Planning,
     Building,
     Verifying,
+    /// The agent reported its turn settled, but post-settle continuation
+    /// work or the continuation window is still open (issue #3075). Never
+    /// terminal: folds to the deferred outcome only once the window drains.
+    Settling,
     /// The human review gate (issue #129): verification passed, the merge
     /// waits for a live human approval.
     ReviewPending,
@@ -120,6 +124,7 @@ impl ItemState {
             ItemState::Planning => "planning",
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
+            ItemState::Settling => "settling",
             ItemState::ReviewPending => "review_pending",
             ItemState::Merged => "merged",
             ItemState::Released => "released",
@@ -150,6 +155,7 @@ impl ItemState {
             "planning" => ItemState::Planning,
             "building" => ItemState::Building,
             "verifying" => ItemState::Verifying,
+            "settling" => ItemState::Settling,
             "review_pending" => ItemState::ReviewPending,
             "merged" => ItemState::Merged,
             "released" => ItemState::Released,
@@ -183,6 +189,7 @@ impl ItemState {
             ItemState::Planning => "planning",
             ItemState::Building => "building",
             ItemState::Verifying => "verifying",
+            ItemState::Settling => "settling",
             ItemState::ReviewPending => "review_pending",
             ItemState::Merged => "merged",
             ItemState::Released => "released",
@@ -213,6 +220,7 @@ impl ItemState {
             "planning" => Some(ItemState::Planning),
             "building" => Some(ItemState::Building),
             "verifying" => Some(ItemState::Verifying),
+            "settling" => Some(ItemState::Settling),
             "review_pending" => Some(ItemState::ReviewPending),
             "merged" => Some(ItemState::Merged),
             "released" => Some(ItemState::Released),
@@ -778,6 +786,11 @@ pub struct ItemView {
     /// held, delivered or released. Empty never serialises.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_children: Vec<crate::quota_hold::HeldResult>,
+    /// Continuation runs linked to this item's runs (issue #3075), each
+    /// naming its `parent_run` and whether it is still open. Empty never
+    /// serialises, so traces without continuations are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub continuation_runs: Vec<crate::continuation::ContinuationRunRef>,
 }
 
 /// The turn's open background work, as the newest finalization (issue
@@ -866,6 +879,11 @@ pub fn fold(spans: &[Span]) -> ItemView {
 pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> ItemView {
     let mut view = ItemView::default();
     let mut state: Option<ItemState> = None;
+    // Post-settle continuation window (issue #3075): while a continuation
+    // window/run is open the fold stays in `Settling` and defers the real
+    // outcome in `settling_resume` until the window drains.
+    let mut cont_tracker = crate::continuation::ContinuationTracker::default();
+    let mut settling_resume: Option<ItemState> = None;
     // The open usage-limit wait and the stop's named cause (issue #5188).
     let mut quota_waiting = false;
     let mut blocked_reason: Option<&str> = None;
@@ -1967,6 +1985,34 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             state = before;
         }
 
+        // Post-settle continuation window (issue #3075): the fold never emits
+        // a terminal state while a continuation window or run is open. The
+        // outcome the parent run would otherwise hold is remembered and
+        // restored only when the window closes (`continuation_finalized` or
+        // explicit final completion). Continuation-linked spans themselves
+        // never overwrite the parent's deferred outcome.
+        cont_tracker.observe(span);
+        if cont_tracker.window_open() {
+            let is_cont_open = span.kind == crate::continuation::CONTINUATION_OPEN_KIND;
+            let root_span = span
+                .attrs
+                .get(crate::continuation::PARENT_RUN_ATTR)
+                .is_none()
+                && span.kind != crate::continuation::POST_SETTLE_KIND
+                && span.kind != crate::continuation::AGENT_SETTLED_KIND;
+            if state != Some(ItemState::Settling)
+                && state != Some(ItemState::Archived)
+                && (is_cont_open || root_span)
+            {
+                settling_resume = state;
+            }
+            if state != Some(ItemState::Archived) {
+                state = Some(ItemState::Settling);
+            }
+        } else if state == Some(ItemState::Settling) {
+            state = Some(settling_resume.take().unwrap_or(ItemState::Answered));
+        }
+
         // The transition trace (issue #209): a state move gets one
         // record here - the exact span that caused it, before and
         // after. The trace is pure bookkeeping: with no sink the fold
@@ -2146,6 +2192,7 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // dashboard's archived board and the restore plan.
     view.archived = archived;
     view.state = state;
+    view.continuation_runs = crate::continuation::continuation_run_refs(spans);
     // The run resource tree (issue #1545): children derived from the
     // same span stream, in one pass - the derivation never feeds back
     // into the state fold above. An active item (Building or Verifying)
