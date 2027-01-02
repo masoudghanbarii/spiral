@@ -650,6 +650,214 @@ fn redacted_keys_never_reach_the_ledger_attrs() {
 }
 
 // ---------------------------------------------------------------------------
+// inline credential text redaction (issue #5940, ADR-0001 D12)
+// ---------------------------------------------------------------------------
+
+use spiral_core::redaction::{redact_secrets, REDACTED};
+
+fn detail_span(detail: &str) -> spiral_core::span::Span {
+    match convert(json!({
+        "ts": "2026-12-08T22:10:01+00:00",
+        "kind": "agent_exit",
+        "detail": detail,
+    })) {
+        Ok(Some(span)) => span,
+        Ok(None) => panic!("detail fixture converted to no span"),
+        Err(err) => panic!("detail fixture failed to convert: {err:?}"),
+    }
+}
+
+fn detail_text(span: &spiral_core::span::Span) -> &str {
+    span.attrs
+        .get("detail")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("detail string stays in attrs"))
+}
+
+fn serialise(span: &spiral_core::span::Span) -> String {
+    serde_json::to_string(span).unwrap_or_else(|err| panic!("span serialises: {err}"))
+}
+
+#[test]
+fn empty_credential_label_never_consumes_the_following_line() {
+    // Pitfall shape: a naive `\s*` matcher crosses `\n`, eats the next
+    // line's `password` label as the `token` value, and leaves its secret
+    // value behind on a line that looks handled.
+    let span = detail_span("token=\npassword: hunter2-line-two-live");
+    assert_eq!(
+        detail_text(&span),
+        format!("token={REDACTED}\npassword: {REDACTED}")
+    );
+    let serialised = serialise(&span);
+    assert!(
+        !serialised.contains("hunter2-line-two-live"),
+        "{serialised}"
+    );
+
+    // A second line holding bare credential material is not swallowed into
+    // the empty label's marker either: line 2 stays byte-for-byte intact.
+    let span = detail_span("secret:\nraw-second-line-material");
+    assert_eq!(
+        detail_text(&span),
+        format!("secret:{REDACTED}\nraw-second-line-material")
+    );
+
+    // Same rule for `:` with trailing spaces and CRLF endings (`\r` is later
+    // stripped from attrs by `untrusted::clean_attrs`, not crossed).
+    let span = detail_span("api_key: \t\r\nsecond_line_untouched");
+    assert_eq!(
+        detail_text(&span),
+        format!("api_key: \t{REDACTED}\nsecond_line_untouched")
+    );
+}
+
+#[test]
+fn redaction_is_idempotent_over_a_mixed_fixture() {
+    let fixture = concat!(
+        "token=\n",
+        "password: \"name=admin,role=superuser\"\n",
+        "api_key: |\n  block-secret-one\n  block-secret-two\n",
+        "already: [REDACTED]\n",
+        "secret: [REDACTED]\n",
+        "keep=42 Authorization: Bearer abc.def.ghi\n"
+    );
+    let once = redact_secrets(fixture);
+    let twice = redact_secrets(&once);
+    assert_eq!(once, twice, "second pass must be byte-for-byte identical");
+
+    // Conversion itself is idempotent when handed already-redacted text.
+    let span = detail_span(&once);
+    assert_eq!(detail_text(&span), once);
+}
+
+#[test]
+fn ordinary_prose_after_an_empty_label_is_not_over_redacted_across_lines() {
+    // Explicit policy: cross-line over-redaction is absent. Prose on the
+    // line after an empty label is preserved byte for byte.
+    let input = "token:\nordinary prose about the deployment window\nmore context";
+    let span = detail_span(input);
+    assert_eq!(
+        detail_text(&span),
+        format!("token:{REDACTED}\nordinary prose about the deployment window\nmore context")
+    );
+
+    // Deliberate same-line policy: a non-empty value on the label's own
+    // line is the label's value, so it is redacted up to the delimiter.
+    assert_eq!(
+        redact_secrets("token: ordinaryword rest"),
+        format!("token: {REDACTED} rest")
+    );
+}
+
+#[test]
+fn block_scalar_credential_values_are_redacted_with_their_body() {
+    let input = "password: |\n  first-block-secret-111\n  second-block-secret-222\nkeep: visible\n";
+    let span = detail_span(input);
+    assert_eq!(
+        detail_text(&span),
+        format!("password: {REDACTED}\nkeep: visible\n")
+    );
+    let serialised = serialise(&span);
+    assert!(
+        !serialised.contains("first-block-secret-111"),
+        "{serialised}"
+    );
+    assert!(
+        !serialised.contains("second-block-secret-222"),
+        "{serialised}"
+    );
+
+    // Folded `>` indicator with a chomp modifier, and an indicator with an
+    // empty body before non-indented prose.
+    assert_eq!(
+        redact_secrets("token: >-\n    folded-body-secret\nnext: ok"),
+        format!("token: {REDACTED}\nnext: ok")
+    );
+    assert_eq!(
+        redact_secrets("token: |\nnext: ok"),
+        format!("token: {REDACTED}\nnext: ok")
+    );
+}
+
+#[test]
+fn quoted_values_containing_separators_redact_whole_without_spurious_assignments() {
+    let input = r#"token = "name=admin,secret=inner-secret" and password: 'p=q:r' keep=1"#;
+    let expected = format!("token = {REDACTED} and password: {REDACTED} keep=1");
+    let span = detail_span(input);
+    assert_eq!(detail_text(&span), expected);
+
+    let serialised = serialise(&span);
+    assert!(!serialised.contains("admin"), "{serialised}");
+    assert!(!serialised.contains("inner-secret"), "{serialised}");
+    // No tail of the quoted string was re-parsed as its own assignment.
+    assert_eq!(detail_text(&span).matches(REDACTED).count(), 2);
+
+    // Escaped quotes inside the quoted value stay part of that one value.
+    assert_eq!(
+        redact_secrets(r#""token": "a=\"b\"=c""#),
+        format!(r#""token": {REDACTED}"#)
+    );
+}
+
+#[test]
+fn combined_fixture_leaks_no_credential_into_serialised_span() {
+    let detail = concat!(
+        // 1. Empty label followed by a labelled credential on the next line.
+        "token=\n",
+        "password: pw-line-two-4f9c8e\n",
+        // 2. Quoted value containing an `=` separator.
+        "secret=\"label=tail-quoted-secret-77\"\n",
+        // 3. Block scalar body.
+        "api_key: |\n  block-body-secret-abc123\n",
+        // 4. Already-redacted marker (idempotence).
+        "registration_token: [REDACTED]\n",
+        // 5. Ordinary prose after an empty label.
+        "credential:\nordinary closing prose\n"
+    );
+    let record = json!({
+        "ts": "2026-12-08T22:10:01+00:00",
+        "kind": "run_finished",
+        "secret": "whole-field-secret-999",
+        "token": "whole-field-token-888",
+        "hook_secret": "whole-field-hook-777",
+        "detail": detail,
+        "nested": [{"secret": "nested-field-secret-666", "note": "stays"}],
+    });
+    let span = match convert(record) {
+        Ok(Some(span)) => span,
+        Ok(None) => panic!("combined fixture converted to no span"),
+        Err(err) => panic!("combined fixture failed to convert: {err:?}"),
+    };
+
+    let expected_detail = format!(
+        "token={REDACTED}\npassword: {REDACTED}\nsecret={REDACTED}\napi_key: {REDACTED}\nregistration_token: {REDACTED}\ncredential:{REDACTED}\nordinary closing prose\n"
+    );
+    assert_eq!(detail_text(&span), expected_detail);
+    assert_eq!(redact_secrets(detail_text(&span)), detail_text(&span));
+
+    let serialised = serialise(&span);
+    for secret in [
+        "pw-line-two-4f9c8e",
+        "tail-quoted-secret-77",
+        "block-body-secret-abc123",
+        "whole-field-secret-999",
+        "whole-field-token-888",
+        "whole-field-hook-777",
+        "nested-field-secret-666",
+    ] {
+        assert!(
+            !serialised.contains(secret),
+            "{secret} leaked in {serialised}"
+        );
+    }
+    assert!(
+        serialised.contains("ordinary closing prose"),
+        "{serialised}"
+    );
+    assert!(serialised.contains("stays"), "{serialised}");
+}
+
+// ---------------------------------------------------------------------------
 // safe time parsing: malformed timestamps never panic (issue #176)
 //
 // The daemon's clock handling is hand-rolled (no chrono, ADR-0001 D13), so
