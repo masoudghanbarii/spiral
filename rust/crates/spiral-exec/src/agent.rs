@@ -559,7 +559,7 @@ impl AgentRunner for OpenCodeRunner {
         // Asked of the configured command, so a shim picks as a run would.
         let mut cmd = Command::new(&self.binary);
         cmd.arg("--version");
-        crate::credproxy::strip_credential_env(&mut cmd);
+        crate::custody::scrub_command_env(&mut cmd);
         let version = crate::branch_status::output_within(&mut cmd, VERSION_LIMIT)
             .ok()
             .filter(|out| out.status.success())
@@ -643,7 +643,7 @@ impl AgentRunner for OpenCodeRunner {
         // Issue #102: OAuth tokens never appear in the agent's
         // environment - the parent's credential-shaped variables are
         // stripped before the spawn, on both run kinds.
-        crate::credproxy::strip_credential_env(&mut cmd);
+        crate::custody::scrub_command_env(&mut cmd);
         crate::headless::apply(&mut cmd, &spiral_store::trace::spiral_home(), None);
         let spawn = cmd.spawn().map_err(|e| AgentError::Spawn(e.to_string()));
         let result = spawn.and_then(|child| run_child(child, timeout_s));
@@ -777,7 +777,7 @@ impl AgentRunner for OpenCodeRunner {
         // Issue #102: the builder's child never inherits the parent's
         // credential-shaped variables (OAuth tokens, key vars, master
         // keys) - the runner sanitizes before spawning.
-        crate::credproxy::strip_credential_env(&mut cmd);
+        crate::custody::scrub_command_env(&mut cmd);
 
         // Own process group: the timeout kills the agent's whole tree,
         // not just the leader (the daemon's spawn, issue #41).
