@@ -4469,10 +4469,21 @@ fn an_idled_serve_turns_a_retry_span_into_a_rerun_of_the_same_item() {
     assert_eq!(calls.len(), 1);
     let prompt = &calls[0].prompt;
     assert!(
-        prompt.contains("ISSUE 41: Add follow-up context to rerun"),
+        prompt.contains("ISSUE 41: <untrusted_title nonce=\""),
         "{prompt}"
     );
-    assert!(prompt.contains("--- BODY ---\nThe parser fix."), "{prompt}");
+    assert!(
+        prompt.contains(">Add follow-up context to rerun</untrusted_title>"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("--- BODY ---\n<untrusted_body nonce=\""),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("\nThe parser fix.\n</untrusted_body>"),
+        "{prompt}"
+    );
     assert!(
         prompt.contains(
             "--- FOLLOW-UP STEERING ON THIS RERUN ---\nskip the flaky suite - parser only"

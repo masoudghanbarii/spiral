@@ -365,17 +365,35 @@ pub fn render_override(expression: &str, default: &ContextEnvelope, max_chars: u
         .collect::<Vec<_>>()
         .join(", ");
     let pr = default.diff.pr.map(|pr| pr.to_string()).unwrap_or_default();
+    let labels_joined = list(&default.labels);
+    // Untrusted issue fields (issue #753) never enter a prompt override raw:
+    // title/body/labels ride in nonce-tagged data fields, author is folded
+    // to a single sanitised line.
+    let nonce = crate::untrusted::nonce_for(&[
+        &default.repo,
+        &default.issue.to_string(),
+        &default.title,
+        &default.body,
+    ]);
+    let title = crate::untrusted::wrap_inline("untrusted_title", &default.title, &nonce);
+    let body = crate::untrusted::wrap_block("untrusted_body", &default.body, &nonce);
+    let author = crate::untrusted::sanitize_inline(&default.author, &nonce);
+    let labels = if labels_joined.is_empty() {
+        String::new()
+    } else {
+        crate::untrusted::wrap_inline("untrusted_labels", &labels_joined, &nonce)
+    };
     let filled = expression
         .replace("{{item}}", &default.item)
         .replace("{{repo}}", &default.repo)
         .replace("{{issue}}", &default.issue.to_string())
-        .replace("{{title}}", &default.title)
-        .replace("{{body}}", &default.body)
+        .replace("{{title}}", &title)
+        .replace("{{body}}", &body)
         .replace("{{state}}", default.state.as_deref().unwrap_or(""))
-        .replace("{{author}}", &default.author)
+        .replace("{{author}}", &author)
         .replace("{{event}}", &default.event)
         .replace("{{action}}", &default.action)
-        .replace("{{labels}}", &list(&default.labels))
+        .replace("{{labels}}", &labels)
         .replace("{{criteria}}", &criteria)
         .replace("{{runs}}", &runs)
         .replace("{{pr}}", &pr)

@@ -422,9 +422,14 @@ fn a_replacing_override_clears_the_derived_fields_and_keeps_the_identity() {
     };
     let overridden = apply_override(&default, &spec, RUNNER_PROMPT_MAX_CHARS).unwrap();
 
-    assert_eq!(
-        overridden.caller_context.as_deref(),
-        Some("Only this: Ship the envelope by masoudghanbarii.")
+    let caller = overridden.caller_context.as_deref().unwrap();
+    assert!(
+        caller.starts_with("Only this: <untrusted_title nonce=\""),
+        "{caller}"
+    );
+    assert!(
+        caller.ends_with("</untrusted_title> by masoudghanbarii."),
+        "{caller}"
     );
     assert_eq!(overridden.override_mode.as_deref(), Some("replace"));
     // The derived context is the caller's.
