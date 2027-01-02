@@ -3,33 +3,15 @@
 //! minimum-length refusal auditing, capture refusal and trace self-checks.
 
 use std::cell::Cell;
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use serde_json::Value;
 use spiral_core::filled_values::{
-    append_refusal_to_daemon_log, base64_encode, capture_refusal_span, format_rfc3339_utc,
-    html_escape, percent_encode, plaintext_hits_in_tree, CaptureOutcome, FilledValuesRegistry,
-    Scrubber, DEFAULT_MIN_SECRET_LEN, REDACTED, SECRET_REFUSAL_KIND,
+    base64_encode, capture_refusal_span, format_rfc3339_utc, html_escape, percent_encode,
+    refusal_audit_line, CaptureOutcome, FilledValuesRegistry, Scrubber, DEFAULT_MIN_SECRET_LEN,
+    REDACTED, SECRET_REFUSAL_KIND,
 };
 use spiral_core::ingest_daemon::daemon_line_to_span;
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn temp_dir(tag: &str) -> Result<PathBuf, String> {
-    let n = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "spiral-filled-{}-{}-{}",
-        std::process::id(),
-        tag,
-        n
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).map_err(|e| format!("temp dir: {e:?}"))?;
-    Ok(dir)
-}
 
 // Issue re-exports REDACTED via redact; keep a local alias check below.
 const _: &str = REDACTED;
@@ -220,7 +202,6 @@ fn multi_encoding_layers_each_redact() -> Result<(), String> {
 }
 #[test]
 fn minimum_length_refusal_records_value_free_daemon_audit_entry() -> Result<(), String> {
-    let daemon_dir = temp_dir("min-len-audit")?;
     let ts = format_rfc3339_utc(1_767_288_000);
     let short_secret = "Ab1!";
     let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
@@ -228,14 +209,7 @@ fn minimum_length_refusal_records_value_free_daemon_audit_entry() -> Result<(), 
     let mut registry = FilledValuesRegistry::new();
     let run_id = 77_101;
     let refusal = registry
-        .inject_env(
-            run_id,
-            &mut env,
-            "VAULT_TOKEN",
-            short_secret,
-            Some(&daemon_dir),
-            &ts,
-        )
+        .inject_env(run_id, &mut env, "VAULT_TOKEN", short_secret)
         .expect_err("too-short secret must be refused");
 
     assert_eq!(env, vec![("PATH".to_string(), "/usr/bin".to_string())]);
@@ -252,29 +226,23 @@ fn minimum_length_refusal_records_value_free_daemon_audit_entry() -> Result<(), 
     assert!(strict.inject(1, "01234567890123456789012").is_err());
     strict.end_run(1);
 
-    let log_path = daemon_dir.join("logs").join("daemon.jsonl");
-    let content =
-        fs::read_to_string(&log_path).map_err(|e| format!("daemon log written: {e:?}"))?;
-    assert!(content.contains(SECRET_REFUSAL_KIND));
+    // Pure audit-line rendering produces an ingestible, schema-valid daemon
+    // line carrying only lengths and ids (disk append is covered in spiral-store).
+    let line = refusal_audit_line(&ts, run_id, &refusal);
+    assert!(line.contains(SECRET_REFUSAL_KIND));
     assert!(
-        !content.contains(short_secret),
-        "short secret leaked to log: {content}"
+        !line.contains(short_secret),
+        "short secret leaked to audit line: {line}"
     );
-    for line in content.lines() {
-        let span = daemon_line_to_span(line, "0123456789ab", None)
-            .map_err(|e| format!("audit line parses through daemon ingest: {e:?}"))?
-            .ok_or_else(|| "audit line produces a span".to_string())?;
-        span.validate()
-            .map_err(|e| format!("ingested refusal span is schema-valid: {e:?}"))?;
-    }
+    let span = daemon_line_to_span(line.trim_end(), "0123456789ab", None)
+        .map_err(|e| format!("audit line parses through daemon ingest: {e:?}"))?
+        .ok_or_else(|| "audit line produces a span".to_string())?;
+    span.validate()
+        .map_err(|e| format!("ingested refusal span is schema-valid: {e:?}"))?;
 
-    // Standalone audit helper also works with default-length refusals.
     let mut default_reg = FilledValuesRegistry::new();
     let err = default_reg.inject(run_id, "shorty").unwrap_err();
-    append_refusal_to_daemon_log(&daemon_dir, &ts, run_id, &err).map_err(|e| format!("{e:?}"))?;
-    let again = fs::read_to_string(&log_path).map_err(|e| format!("{e:?}"))?;
-    assert!(!again.contains("shorty"));
-    let _ = fs::remove_dir_all(&daemon_dir);
+    assert!(!refusal_audit_line(&ts, run_id, &err).contains("shorty"));
     Ok(())
 }
 #[test]
@@ -393,38 +361,4 @@ fn linear_scrubber_with_ten_values_redacts_all_and_scales() -> Result<(), String
         "stream scrubbing exceeded linear budget"
     );
     Ok(())
-}
-#[test]
-fn previous_trace_tail_self_check_and_whole_tree_grep() -> Result<(), String> {
-    let home = temp_dir("tail-check")?;
-    let traces = home.join("traces");
-    fs::create_dir_all(&traces).map_err(|e| format!("{e:?}"))?;
-    let clean_file = traces.join("clean.jsonl");
-    fs::write(&clean_file, b"{\"kind\":\"ok\",\"msg\":\"clean\"}\n")
-        .map_err(|e| format!("{e:?}"))?;
-
-    let needles = ["NeverPersistThisSecret9f8e7d6c"];
-    assert!(previous_trace_tail_leaks_for(&home, &needles));
-    assert!(plaintext_hits_in_tree(&home, &needles).is_empty());
-
-    fs::write(
-        traces.join("leak.jsonl"),
-        b"{\"msg\":\"NeverPersistThisSecret9f8e7d6c\"}\n",
-    )
-    .map_err(|e| format!("{e:?}"))?;
-    assert_eq!(
-        spiral_core::filled_values::previous_trace_tail_leaks(&home, None, &needles, 64 * 1024),
-        vec![traces.join("leak.jsonl")]
-    );
-    assert_eq!(
-        plaintext_hits_in_tree(&home, &needles),
-        vec![traces.join("leak.jsonl")]
-    );
-
-    let _ = fs::remove_dir_all(&home);
-    Ok(())
-}
-
-fn previous_trace_tail_leaks_for(home: &std::path::Path, needles: &[&str]) -> bool {
-    spiral_core::filled_values::previous_trace_tail_leaks(home, None, needles, 64 * 1024).is_empty()
 }

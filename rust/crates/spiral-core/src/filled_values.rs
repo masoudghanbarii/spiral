@@ -25,12 +25,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
@@ -186,30 +182,24 @@ impl FilledValuesRegistry {
     }
 
     /// Enforce the minimum-length policy at environment-injection time: a
-    /// too-short value is NOT added to `env`, is recorded in `refusals`, and
-    /// (when `daemon_dir` is given) appends a value-free audit line to the
-    /// daemon log path `<daemon_dir>/logs/daemon.jsonl`. On success the value
-    /// is pushed to `env` and registered in memory under `run_id`.
+    /// too-short value is NOT added to `env` and is recorded in `refusals`.
+    /// On success the value is pushed to `env` and registered in memory
+    /// under `run_id`. Pure (ADR-0001 D2): persisting the value-free audit
+    /// line to `<daemon_dir>/logs/daemon.jsonl` is done by the store layer
+    /// (`spiral_store::filled_values::inject_env_audited`).
     pub fn inject_env(
         &mut self,
         run_id: u64,
         env: &mut Vec<(String, String)>,
         key: &str,
         value: &str,
-        daemon_dir: Option<&Path>,
-        ts: &str,
     ) -> Result<(), SecretRefusal> {
         match self.inject(run_id, value) {
             Ok(()) => {
                 env.push((key.to_string(), value.to_string()));
                 Ok(())
             }
-            Err(refusal) => {
-                if let Some(dir) = daemon_dir {
-                    let _ = append_refusal_to_daemon_log(dir, ts, run_id, &refusal);
-                }
-                Err(refusal)
-            }
+            Err(refusal) => Err(refusal),
         }
     }
 
@@ -353,28 +343,26 @@ fn live_lock() -> &'static Mutex<LiveInner> {
 /// Inject into the process-wide in-memory registry shared by boundary
 /// scrubbing (`TraceStore::append`, `spiral_core::redact::redact`, `serve`).
 pub fn inject_live(run_id: u64, value: &str) -> Result<(), SecretRefusal> {
-    inject_live_env_inner(run_id, None, value, None, "")
+    inject_live_env_inner(run_id, None, value)
 }
 
 /// Inject into the process-wide registry AND the run's environment list,
-/// enforcing the minimum length and auditing refusals to `daemon_dir`.
+/// enforcing the minimum length. Pure in-memory operation (ADR-0001 D2);
+/// daemon-log refusal auditing lives in
+/// `spiral_store::filled_values::inject_live_env_audited`.
 pub fn inject_live_env(
     run_id: u64,
     env: &mut Vec<(String, String)>,
     key: &str,
     value: &str,
-    daemon_dir: Option<&Path>,
-    ts: &str,
 ) -> Result<(), SecretRefusal> {
-    inject_live_env_inner(run_id, Some((env, key)), value, daemon_dir, ts)
+    inject_live_env_inner(run_id, Some((env, key)), value)
 }
 
 fn inject_live_env_inner(
     run_id: u64,
     mut env_slot: Option<(&mut Vec<(String, String)>, &str)>,
     value: &str,
-    daemon_dir: Option<&Path>,
-    ts: &str,
 ) -> Result<(), SecretRefusal> {
     let mut guard = live_lock().lock().unwrap_or_else(|e| e.into_inner());
     match guard.registry.inject(run_id, value) {
@@ -386,19 +374,7 @@ fn inject_live_env_inner(
             }
             Ok(())
         }
-        Err(refusal) => {
-            if let Some(dir) = daemon_dir {
-                let ts_owned;
-                let ts_ref = if ts.is_empty() {
-                    ts_owned = now_rfc3339();
-                    ts_owned.as_str()
-                } else {
-                    ts
-                };
-                let _ = append_refusal_to_daemon_log(dir, ts_ref, run_id, &refusal);
-            }
-            Err(refusal)
-        }
+        Err(refusal) => Err(refusal),
     }
 }
 
@@ -1039,18 +1015,12 @@ pub fn html_escape(value: &str) -> String {
 
 // ------------------------------------------------------- audit & spans
 
-/// Append one value-free JSON line to `<daemon_dir>/logs/daemon.jsonl` — the
-/// same append-only daemon log ingested by `ingest_daemon` and served by
-/// `spiral serve` — recording a refused short-secret injection. Only lengths
+/// Render one value-free, newline-terminated JSON audit line for a refused
+/// short-secret injection — the JSONL shape of `<daemon_dir>/logs/daemon.jsonl`,
+/// ingested by `ingest_daemon` and served by `spiral serve`. Pure (ADR-0001 D2):
+/// appending it to disk lives in `spiral_store::filled_values`. Only lengths
 /// and the run id are written, never the rejected secret or its prefix.
-pub fn append_refusal_to_daemon_log(
-    daemon_dir: &Path,
-    ts: &str,
-    run_id: u64,
-    refusal: &SecretRefusal,
-) -> io::Result<()> {
-    let logs = daemon_dir.join("logs");
-    fs::create_dir_all(&logs)?;
+pub fn refusal_audit_line(ts: &str, run_id: u64, refusal: &SecretRefusal) -> String {
     let record = json!({
         "ts": ts,
         "kind": SECRET_REFUSAL_KIND,
@@ -1060,14 +1030,7 @@ pub fn append_refusal_to_daemon_log(
         "secret_len": refusal.secret_len,
         "min_len": refusal.min_len,
     });
-    let mut line = serde_json::to_string(&record)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-    line.push('\n');
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(logs.join("daemon.jsonl"))?;
-    file.write_all(line.as_bytes())
+    format!("{record}\n")
 }
 
 /// Build the neutral refusal span recorded in place of a refused capture.
@@ -1128,100 +1091,4 @@ pub fn ambient_run_id() -> Option<u64> {
     std::env::var("SPIRAL_RUN_ID")
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
-}
-
-/// Current wall-clock time as RFC 3339 UTC.
-pub fn now_rfc3339() -> String {
-    let epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format_rfc3339_utc(epoch)
-}
-
-// ------------------------------------------------------ disk self-checks
-
-/// Walk every file under `root` and return the paths of files containing any
-/// non-empty needle as plaintext. Used by tests and startup self-checks to
-/// confirm zero plaintext secret hits across a whole trace directory.
-pub fn plaintext_hits_in_tree(root: &Path, needles: &[&str]) -> Vec<PathBuf> {
-    fn walk(dir: &Path, needles: &[&str], hits: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
-                walk(&path, needles, hits);
-            } else if file_type.is_file() {
-                if let Ok(bytes) = fs::read(&path) {
-                    let text = String::from_utf8_lossy(&bytes);
-                    if needles.iter().any(|n| !n.is_empty() && text.contains(n)) {
-                        hits.push(path);
-                    }
-                }
-            }
-        }
-    }
-    let mut hits = Vec::new();
-    walk(root, needles, &mut hits);
-    hits.sort();
-    hits
-}
-
-/// Startup self-check: scan the tail sample (last `tail_bytes` bytes) of every
-/// JSONL trace file under `<store_home>/traces` (and logs under `daemon_dir`
-/// when given) to confirm nothing from a previous run persisted a filled
-/// value. Returns the paths of any offending files (empty = clean).
-pub fn previous_trace_tail_leaks(
-    store_home: &Path,
-    daemon_dir: Option<&Path>,
-    needles: &[&str],
-    tail_bytes: u64,
-) -> Vec<PathBuf> {
-    fn check_file(path: &Path, needles: &[&str], tail_bytes: u64, leaks: &mut Vec<PathBuf>) {
-        let Ok(mut file) = fs::File::open(path) else {
-            return;
-        };
-        let Ok(len) = file.metadata().map(|m| m.len()) else {
-            return;
-        };
-        let skip = len.saturating_sub(tail_bytes);
-        if file.seek(SeekFrom::Start(skip)).is_err() {
-            return;
-        }
-        let mut buf = Vec::with_capacity(len.min(tail_bytes) as usize);
-        if file.read_to_end(&mut buf).is_err() {
-            return;
-        }
-        let text = String::from_utf8_lossy(&buf);
-        if needles.iter().any(|n| !n.is_empty() && text.contains(n)) {
-            leaks.push(path.to_path_buf());
-        }
-    }
-    fn scan_dir(dir: &Path, needles: &[&str], tail_bytes: u64, leaks: &mut Vec<PathBuf>) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                scan_dir(&path, needles, tail_bytes, leaks);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext == "jsonl" || ext == "log")
-            {
-                check_file(&path, needles, tail_bytes, leaks);
-            }
-        }
-    }
-    let mut leaks = Vec::new();
-    scan_dir(&store_home.join("traces"), needles, tail_bytes, &mut leaks);
-    if let Some(dir) = daemon_dir {
-        scan_dir(&dir.join("logs"), needles, tail_bytes, &mut leaks);
-    }
-    leaks
 }

@@ -13,12 +13,12 @@ use std::time::Duration;
 
 use serde_json::json;
 use spiral_core::filled_values::{
-    inject_live, live_run_is_live, live_run_scrubber, plaintext_hits_in_tree,
-    previous_trace_tail_leaks, purge_live_run, REDACTED,
+    inject_live, live_run_is_live, live_run_scrubber, purge_live_run, REDACTED,
 };
 use spiral_core::harness::{Agent, May, Program, Said};
 use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_exec::harness::{run, Job};
+use spiral_store::filled_values::{plaintext_hits_in_tree, previous_trace_tail_leaks};
 use spiral_store::ingest::ingest_daemon;
 use spiral_store::trace::TraceStore;
 

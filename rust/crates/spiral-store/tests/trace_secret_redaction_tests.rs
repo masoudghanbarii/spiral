@@ -11,10 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
 use spiral_core::filled_values::{
-    base64_encode, inject_live, plaintext_hits_in_tree, previous_trace_tail_leaks, purge_live_run,
-    FilledValuesRegistry, CAPTURE_REFUSAL_KIND, REDACTED,
+    base64_encode, inject_live, purge_live_run, FilledValuesRegistry, CAPTURE_REFUSAL_KIND,
+    DEFAULT_MIN_SECRET_LEN, REDACTED,
 };
 use spiral_core::span::{parse_line, span_id, ItemRef, Span, Stage};
+use spiral_store::filled_values::{
+    append_refusal_to_daemon_log, inject_env_audited, plaintext_hits_in_tree,
+    previous_trace_tail_leaks,
+};
 use spiral_store::trace::TraceStore;
 
 static RUN_SEQ: AtomicU64 = AtomicU64::new(910_000_000);
@@ -173,33 +177,91 @@ fn short_secret_refusal_audits_to_daemon_log_and_ingests_cleanly() -> Result<(),
     let mut registry = FilledValuesRegistry::new();
     let short = "xy7";
     let mut env = Vec::new();
-    assert!(registry
-        .inject_env(
-            run_id,
-            &mut env,
-            "TOK",
-            short,
-            Some(&daemon_dir),
-            "2027-01-01T00:00:00Z",
-        )
-        .is_err());
+    assert!(inject_env_audited(
+        &mut registry,
+        run_id,
+        &mut env,
+        "TOK",
+        short,
+        Some(&daemon_dir),
+        "2027-01-01T00:00:00Z",
+    )
+    .is_err());
     assert!(env.is_empty(), "short secret was injected into env");
 
-    let log_line = fs::read_to_string(daemon_dir.join("logs/daemon.jsonl"))
-        .map_err(|e| format!("{e:?}"))?
-        .lines()
-        .next()
-        .ok_or_else(|| "daemon log first line".to_string())?
-        .to_string();
-    let span = spiral_core::ingest_daemon::daemon_line_to_span(&log_line, "0123456789ab", None)
-        .map_err(|e| format!("{e:?}"))?
-        .ok_or_else(|| "daemon line yields a span".to_string())?;
-    store.append(&span).map_err(|e| format!("{e:?}"))?;
+    // Standalone audit helper also works with default-length refusals.
+    let err = registry
+        .inject(run_id, "shorty")
+        .expect_err("default min length refuses short value");
+    assert_eq!(err.min_len, DEFAULT_MIN_SECRET_LEN);
+    append_refusal_to_daemon_log(&daemon_dir, "2027-01-01T00:00:01Z", run_id, &err)
+        .map_err(|e| format!("{e:?}"))?;
 
-    assert!(plaintext_hits_in_tree(&store_home, &[short]).is_empty());
-    assert!(plaintext_hits_in_tree(&daemon_dir, &[short]).is_empty());
+    let log_content =
+        fs::read_to_string(daemon_dir.join("logs/daemon.jsonl")).map_err(|e| format!("{e:?}"))?;
+    assert!(!log_content.contains(short));
+    assert!(!log_content.contains("shorty"));
+    for log_line in log_content.lines() {
+        let span = spiral_core::ingest_daemon::daemon_line_to_span(log_line, "0123456789ab", None)
+            .map_err(|e| format!("{e:?}"))?
+            .ok_or_else(|| "daemon line yields a span".to_string())?;
+        span.validate().map_err(|e| format!("{e:?}"))?;
+        store.append(&span).map_err(|e| format!("{e:?}"))?;
+    }
+
+    assert!(plaintext_hits_in_tree(&store_home, &[short, "shorty"]).is_empty());
+    assert!(plaintext_hits_in_tree(&daemon_dir, &[short, "shorty"]).is_empty());
+    assert!(previous_trace_tail_leaks(
+        &store_home,
+        Some(&daemon_dir),
+        &[short, "shorty"],
+        64 * 1024,
+    )
+    .is_empty());
     let _ = fs::remove_dir_all(daemon_dir);
     let _ = fs::remove_dir_all(store_home);
+    Ok(())
+}
+
+#[test]
+fn previous_trace_tail_self_check_and_whole_tree_grep() -> Result<(), String> {
+    let home = temp_home("tail-check")?;
+    let traces = home.join("traces");
+    fs::create_dir_all(&traces).map_err(|e| format!("{e:?}"))?;
+    let clean_file = traces.join("clean.jsonl");
+    fs::write(&clean_file, b"{\"kind\":\"ok\",\"msg\":\"clean\"}\n")
+        .map_err(|e| format!("{e:?}"))?;
+
+    let needles = ["NeverPersistThisSecret9f8e7d6c"];
+    assert!(previous_trace_tail_leaks(&home, None, &needles, 64 * 1024).is_empty());
+    assert!(plaintext_hits_in_tree(&home, &needles).is_empty());
+
+    fs::write(
+        traces.join("leak.jsonl"),
+        b"{\"msg\":\"NeverPersistThisSecret9f8e7d6c\"}\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        previous_trace_tail_leaks(&home, None, &needles, 64 * 1024),
+        vec![traces.join("leak.jsonl")]
+    );
+    assert_eq!(
+        plaintext_hits_in_tree(&home, &needles),
+        vec![traces.join("leak.jsonl")]
+    );
+
+    // Tail window only scans the last `tail_bytes`: a hit past the window is
+    // not reported by the tail check, while the whole-tree grep still finds it.
+    let mut big = vec![b'x'; 4096];
+    big.extend_from_slice(b"\n");
+    let mut line = b"{\"msg\":\"NeverPersistThisSecret9f8e7d6c\"}\n".to_vec();
+    line.extend_from_slice(&big);
+    fs::write(traces.join("head-only.jsonl"), &line).map_err(|e| format!("{e:?}"))?;
+    let tail_hits = previous_trace_tail_leaks(&home, None, &needles, 64);
+    assert!(!tail_hits.contains(&traces.join("head-only.jsonl")));
+    assert!(plaintext_hits_in_tree(&home, &needles).contains(&traces.join("head-only.jsonl")));
+
+    let _ = fs::remove_dir_all(&home);
     Ok(())
 }
 #[test]
