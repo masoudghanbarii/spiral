@@ -328,11 +328,9 @@ fn pitfall_e_reader_grants_never_derived_from_parent_directory_acls() {
             );
         }
     }
-    assert!(
-        !backend
-            .can_read(&dir.dir().join("scope.token"), &extra_principals[0])
-            .unwrap()
-    );
+    assert!(!backend
+        .can_read(&dir.dir().join("scope.token"), &extra_principals[0])
+        .unwrap());
 
     let _ = fs::remove_dir_all(&root);
 }
