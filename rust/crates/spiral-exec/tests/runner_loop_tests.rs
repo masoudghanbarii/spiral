@@ -1066,7 +1066,7 @@ fn serve_eats_the_queue_until_stop() {
     let mut now = clock(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 2);
@@ -1088,7 +1088,7 @@ fn parkless_serve_also_reports_queue_empty_without_work() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 0);
@@ -1318,7 +1318,7 @@ fn an_idled_serve_turns_the_force_span_into_a_front_run() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 1, "the manual run ran off the idle pass");

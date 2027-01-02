@@ -1256,54 +1256,37 @@ pub fn reconcile_manual_runs(
 }
 
 /// The runner thread's loop (issue #41): pop a job, run it, until
-/// `stop`. `now` is the injected clock; `park` is what an empty queue
+/// `stop`. `now` is the injected clock; `park_idle` is what an empty queue
 /// does — the shipped thread waits on the queue's condvar (bounded,
 /// re-checking `stop`), the tests' park is a no-op while their `stop`
 /// closes in after the last job. Returns the runs served.
-#[allow(clippy::too_many_arguments)]
-pub fn serve(
-    queue: &JobQueue,
-    github: &dyn GitHub,
-    agent: &dyn AgentRunner,
-    store: &TraceStore,
-    config: &RunnerConfig,
-    sandbox: Option<&dyn SandboxRuntime>,
-    stop: &mut dyn FnMut() -> bool,
-    now: &mut dyn FnMut() -> f64,
-    park_idle: bool,
-) -> u64 {
-    serve_with_revalidation(
-        queue, github, agent, store, config, sandbox, stop, now, park_idle, None,
-    )
-}
-
-/// The dispatch-boundary sender re-validation hook (issue #6191): given
-/// a job just popped off the queue, returns `Some(reason)` to cancel it
-/// before any work starts, or `None` to let it dispatch. Implementations
-/// are read-only with respect to budgets and take no queue locks.
-pub type DispatchRevalidation<'a> = &'a dyn Fn(&IntakeJob) -> Option<String>;
-
-/// [`serve`] with the dispatch-boundary second look (issue #6191).
 ///
-/// Every job leaving the queue — including queued follow-up items that
-/// carry a sender's answer or choice (`issue_comment` jobs with their
-/// own payload and sender) — is re-validated individually here, at its
-/// own dequeue, immediately before [`run_one`] could spawn an agent,
-/// create a worktree, branch or pull request, or touch labels/comments.
+/// Dispatch-boundary sender re-validation (issue #6191): when `revalidate`
+/// is `Some(check)`, every job leaving the queue — including queued
+/// follow-up items that carry a sender's answer or choice (`issue_comment`
+/// jobs with their own payload and sender) — is re-validated individually
+/// at its own dequeue, immediately before [`run_one`] could spawn an
+/// agent, create a worktree, branch or pull request, or touch
+/// labels/comments.
 ///
 /// On a negative look (`check` returns `Some(reason)`):
 /// - the job has already left the queue (`try_pop` removed it) and is
 ///   NEVER requeued — it leaves visibly rather than lingering pending;
 /// - a `job_cancelled` span carrying `attrs.reason` is appended to the
-///   trace store, so the state fold moves the item `Queued` →
-///   `Cancelled` with `ItemView::cancel_reason` set;
+///   trace store, so the state fold moves the item `Queued` -> `Cancelled`
+///   with `ItemView::cancel_reason` set;
 /// - `run_one` is never called: no lease is requested, `queue.current`
 ///   (the single in-flight execution slot) is never set, no process is
 ///   spawned, and the slot is free for the next job on the next pass;
 /// - the run id is never pushed into `view.runs` (the span's `run` field
 ///   is `None`), so scorecards never absorb a run that never ran.
+///
+/// The dispatch-boundary hook runs holding NO queue mutex (lock-order
+/// audit in the loop body below).
+pub type DispatchRevalidation<'a> = &'a dyn Fn(&IntakeJob) -> Option<String>;
+
 #[allow(clippy::too_many_arguments)]
-pub fn serve_with_revalidation(
+pub fn serve(
     queue: &JobQueue,
     github: &dyn GitHub,
     agent: &dyn AgentRunner,

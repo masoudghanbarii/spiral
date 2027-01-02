@@ -402,7 +402,7 @@ fn build_runner_wiring<'a>(
                 // pause and target removal).
                 spiral_core::intake::dispatch_revalidation_reason(job, &current_factory)
             };
-            builder_runner::serve_with_revalidation(
+            builder_runner::serve(
                 &loop_queue,
                 &gh,
                 &loop_agent,
