@@ -35,9 +35,14 @@ use spiral_core::credential_resolution::{
     resolve as resolve_credential, CredentialCandidate, CredentialSourceKind,
 };
 use spiral_core::diff_guard::{assess, diff_size_exceeded_span, Assessment, GuardConfig};
+use spiral_core::factory::{Mode as FactoryMode, PermissionMode};
 use spiral_core::governance::{classify, stop_rule, ChurnClass};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
+use spiral_core::permission::{
+    mode_switch_action, resolve_job_launch, stamp_span_attestation, tag_relay, LaunchAttestation,
+    ModeSwitchAction, ResolvedJobLaunch,
+};
 use spiral_core::run_ownership::{ClaimOutcome, SupersededPayload};
 use spiral_core::runner::{
     agent_exit_span, attribute_model, checkpoint_cancelled_span, checkpoint_expired_span,
@@ -1464,6 +1469,77 @@ pub fn run_one(
     let Some(repo_dir) = config.home.repos.get(&repo_full) else {
         return RunOutcome::NoCheckout { repo: repo_full };
     };
+
+    // Launch-permission resolution (issue #2200): resolve the effective
+    // mode from the factory's intake capability mode plus per-issue
+    // overrides, and validate launch notes BEFORE any credential lease,
+    // sandbox, label, comment or agent process is acquired. Unknown or
+    // malformed launch notes / permission modes FAIL CLOSED here: no
+    // grant applied, no agent spawned, run recorded failed.
+    let intake_mode = match config
+        .context
+        .capability_modes
+        .get("intake")
+        .map(String::as_str)
+    {
+        Some("on") => FactoryMode::On,
+        Some("shadow") => FactoryMode::Shadow,
+        _ => FactoryMode::Off,
+    };
+    let empty_spec = serde_json::Value::Object(serde_json::Map::new());
+    let spec_payload = job.payload.as_ref().unwrap_or(&empty_spec);
+    let early_material = BuilderJob::from_payload(item, &job.event, spec_payload);
+    let launch_plan: ResolvedJobLaunch =
+        match resolve_job_launch(intake_mode, &early_material.labels, spec_payload) {
+            Ok(plan) => plan,
+            Err(err) => {
+                let ts = iso(Some(now())).unwrap_or_default();
+                let transcript = run_log_name(item, run, &ts);
+                let factory_v = config.factory_version.as_str();
+                let mut att = LaunchAttestation::unescalated(
+                    PermissionMode::Ask,
+                    factory_v,
+                    spiral_core::permission::GrantStyle::Env,
+                );
+                att.relay_tag = tag_relay(None, PermissionMode::Ask, factory_v);
+                att.aborted_reason = Some(err.to_string());
+                let mut started = run_started_span(
+                    item,
+                    run,
+                    &job.event,
+                    &job.action,
+                    &config.chain,
+                    &transcript,
+                    &ts,
+                    factory_v,
+                    pinned.map(|p| p.agent_id.as_str()),
+                    early_material.issue_url.as_deref(),
+                    job.runner.as_deref(),
+                    job.owner.as_deref(),
+                    None,
+                );
+                stamp_span_attestation(&mut started, &att);
+                append(store, &started);
+                let mut finished = run_finished_for(
+                    &early_material.labels,
+                    run,
+                    "failed",
+                    None,
+                    None,
+                    None,
+                    None,
+                    0.0,
+                    &ts,
+                    factory_v,
+                );
+                stamp_span_attestation(&mut finished, &att);
+                append(store, &finished);
+                return RunOutcome::Finished {
+                    run,
+                    status: "failed".to_string(),
+                };
+            }
+        };
     // The run's base branch (issue #224): the checkout's current branch
     // at dispatch - the start span reports it and the branch watch
     // compares against it. A check that reads not runs branchless (the
@@ -2443,6 +2519,18 @@ pub fn run_one(
     // The CLI this run resolved and the factory's minimum (issue #5060).
     let cli = agent.cli_info();
     let min_cli = config.min_cli_versions.get(&repo_full).cloned();
+    let grant_style = launch_plan.style;
+    let run_grant = launch_plan.grant(version, run);
+    let run_attestation = LaunchAttestation {
+        mode: launch_plan.mode,
+        grant_id: run_grant.as_ref().map(|g| g.grant_id.clone()),
+        relay_tag: tag_relay(run_grant.as_ref(), launch_plan.mode, version),
+        escalated: run_grant.is_some() && launch_plan.mode.authorizes_full_access(),
+        grant_style,
+        restarted: false,
+        verified: false,
+        aborted_reason: None,
+    };
     let mut started = run_started_span(
         item,
         run,
@@ -2622,6 +2710,7 @@ pub fn run_one(
             json!(ownership_epoch),
         );
     }
+    stamp_span_attestation(&mut started, &run_attestation);
     match store.append(&started) {
         // An earlier process used this run number: the span that would name
         // the worktree is dropped, so the name goes in one of its own.
@@ -3324,6 +3413,9 @@ pub fn run_one(
             .is_some_and(|have| spiral_core::cli_version::older(have, min))
     });
     let outdated = update_needed.is_some();
+    let mut live_mode = launch_plan.mode;
+    let mut last_attestation =
+        LaunchAttestation::unescalated(launch_plan.mode, version, grant_style);
     while let Some(model) = next_model(&config.chain, attempts).filter(|_| !outdated) {
         if stop_signal.requested() {
             operator_stop = Some(true);
@@ -3557,6 +3649,13 @@ pub fn run_one(
                 version,
             ),
         );
+        // Restart semantics per grant style (issue #2200): env-only
+        // grants restart on a mode switch rather than mutating env in
+        // place; arg grants may continue live.
+        let switch_action = mode_switch_action(grant_style, live_mode, launch_plan.mode);
+        let restarted_on_switch = switch_action == ModeSwitchAction::Restart;
+        live_mode = launch_plan.mode;
+        let attempt_grant = launch_plan.grant(version, run);
         agent.set_builder_context(crate::agent::BuilderContext {
             stop: Some(stop_signal.clone()),
             process_record: Some(run_recheck::record_path(store, item, run)),
@@ -3596,6 +3695,11 @@ pub fn run_one(
             // can always trust.
             command_deadline_seconds: deadline,
             mock_keychain_rule: config.instructions.temp_home_browser_mock_keychain,
+            permission_mode: launch_plan.mode,
+            factory_version: version.to_string(),
+            launch_grant: attempt_grant,
+            grant_style,
+            launch_notes: launch_plan.notes.clone(),
         });
         // The sandbox heartbeat (issue #122): between the attempts the
         // lease is re-checked - a sandbox running out of life mid-run
@@ -3790,6 +3894,22 @@ pub fn run_one(
             &ts,
             version,
         );
+        // Only the child's verified post-spawn attestation may claim a
+        // grant (issue #2200): a spawn failure, dropped overlay or a
+        // runner that cannot verify reports non-escalated with null grant.
+        let mut attempt_att = agent.last_launch_attestation().unwrap_or_else(|| {
+            LaunchAttestation::unescalated(launch_plan.mode, version, grant_style)
+        });
+        if restarted_on_switch && attempt_att.verified {
+            attempt_att.restarted = true;
+        }
+        if attempt_att.grant_id.is_some() {
+            last_attestation = attempt_att.clone();
+        } else {
+            last_attestation =
+                LaunchAttestation::unescalated(launch_plan.mode, version, grant_style);
+        }
+        stamp_span_attestation(&mut exit, &attempt_att);
         // What was asked for, so a level that was changed or dropped is
         // on the record beside the one that was sent (issue #5259).
         if let Some(level) = requested_effort {
@@ -4933,6 +5053,11 @@ pub fn run_one(
                 version,
             );
             let mut finished = attribute_model(finished, started_answered.as_deref());
+            if attempts == 0 {
+                stamp_span_attestation(&mut finished, &run_attestation);
+            } else {
+                stamp_span_attestation(&mut finished, &last_attestation);
+            }
             if let Some(words) = last_reply.filter(|_| status != "success") {
                 finished.attrs.insert(
                     spiral_core::failure_reason::LAST_REPLY_ATTR.into(),

@@ -103,6 +103,7 @@ fn call_tuned(
         stop: None,
         resume_session: None,
         process_record: None,
+        ..Default::default()
     });
     runner
         .run_build(

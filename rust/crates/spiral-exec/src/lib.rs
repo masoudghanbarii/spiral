@@ -28,6 +28,7 @@ pub mod harness;
 pub mod headless;
 pub mod ingest_github;
 pub mod isolation;
+pub mod launch;
 /// The probe half of the model discovery subsystem (issue #352): the
 /// real HTTP edge that queries provider model-listing endpoints and
 /// parses the answers into listings.

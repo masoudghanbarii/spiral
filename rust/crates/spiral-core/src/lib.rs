@@ -130,6 +130,7 @@ pub mod operations;
 pub mod outbox;
 pub mod owners;
 pub mod payload;
+pub mod permission;
 pub mod permissions;
 pub mod pipeline;
 pub mod platform;
