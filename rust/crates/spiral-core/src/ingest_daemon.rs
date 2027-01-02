@@ -11,7 +11,10 @@
 //! stays in `attrs`, so nothing is lost. The keys `url`, `secret`,
 //! `token` and `hook_secret` are dropped at any nesting depth
 //! (ADR-0001 D12: spiral never stores tokens; daemon records carry them
-//! only to hand them to smee, not to remember them).
+//! only to hand them to smee, not to remember them). String values also
+//! pass through [`crate::redaction::redact_secrets`], which blanks inline
+//! credential assignments without crossing line breaks after an empty
+//! label (issue #5940).
 //!
 //! Stages (ADR-0001 D4): the daemon's own run-lifecycle kinds —
 //! `run_started`, `model_retry`, `agent_exit`, `run_finished`,
@@ -250,7 +253,8 @@ fn canonical_json(value: &Value) -> String {
     }
 }
 
-/// Drop the redacted keys at any nesting depth; everything else passes
+/// Drop the redacted keys at any nesting depth and run string values
+/// through [`crate::redaction::redact_secrets`]; everything else passes
 /// through unchanged (ADR-0001 D12).
 fn redact_value(value: &Value) -> Value {
     match value {
@@ -265,6 +269,7 @@ fn redact_value(value: &Value) -> Value {
             Value::Object(out)
         }
         Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        Value::String(text) => Value::String(crate::redaction::redact_secrets(text)),
         other => other.clone(),
     }
 }

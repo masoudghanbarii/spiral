@@ -243,37 +243,10 @@ impl std::error::Error for SandboxError {}
 
 const REDACTED: &str = "[REDACTED]";
 
-/// The credential-shaped keys the generic redaction pass blanks, case-
-/// insensitively: `key=value`, `key: value`, `"key": "value"` in any
-/// body shape, plus a bare `Bearer <token>`.
-pub const SENSITIVE_KEYS: [&str; 11] = [
-    "token",
-    "secret",
-    "password",
-    "api_key",
-    "apikey",
-    "api-key",
-    "authorization",
-    "credential",
-    "access_key",
-    "private_key",
-    "registration_token",
-];
-
-/// Redact the secret values of one error body before anything logs or
-/// spans it (issue #122). Two passes:
-///
-///   1. any bare `Bearer <token>` run, whatever precedes it;
-///   2. every credential-shaped key's value, in `key=value`, `key:
-///      value` and `"key":"value"` forms.
-pub fn redact_secrets(body: &str) -> String {
-    // A bare bearer token first: `Bearer <run>`, case-insensitive.
-    let mut out = redact_bearer(body);
-    for key in SENSITIVE_KEYS {
-        out = redact_key_value(&out, key);
-    }
-    out
-}
+/// The line-bounded credential text redactor lives in `spiral-core` so the
+/// daemon-record conversion and error bodies share one grammar (issue
+/// #5940). Re-exported here for existing sandbox callers.
+pub use spiral_core::redaction::{redact_secrets, SENSITIVE_KEYS};
 
 /// The belt-and-braces half (issue #122's registration-token pitfall):
 /// the provider's own credential, the exact string, replaced wherever
@@ -286,125 +259,6 @@ pub fn sanitize_error_body(body: &str, secret: &str) -> String {
         secret => body.replace(secret, REDACTED),
     };
     redact_secrets(&without)
-}
-
-/// `Bearer <token>` → `Bearer [REDACTED]`, case-insensitively, every
-/// occurrence.
-fn redact_bearer(body: &str) -> String {
-    let lower = body.to_ascii_lowercase();
-    let hay = lower.as_bytes();
-    const NEEDLE: &[u8] = b"bearer ";
-    let mut edits: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0usize;
-    while let Some(rel) = find(hay, NEEDLE, at) {
-        let value_at = rel + NEEDLE.len();
-        let end = value_at
-            + hay[value_at..]
-                .iter()
-                .take_while(|b| **b != b' ' && **b != b'\n' && **b != b'\r' && **b != b'\t')
-                .count();
-        if end > value_at {
-            edits.push((value_at, end));
-        }
-        at = end.max(rel + 1);
-    }
-    apply_edits(body, edits)
-}
-
-/// The values of one `key` — `key=value`, `key: value`, `"key":"value"`,
-/// case-insensitive — blanked to `[REDACTED]`. Runs on the lowercased
-/// text to find the ranges, edits the original by index, so the rest of
-/// the body keeps its case.
-fn redact_key_value(body: &str, key: &str) -> String {
-    let lower = body.to_ascii_lowercase();
-    let hay = lower.as_bytes();
-    let needle = key.as_bytes();
-    let mut edits: Vec<(usize, usize)> = Vec::new();
-    let mut at = 0usize;
-    while let Some(rel) = find(hay, needle, at) {
-        let mut after = rel + needle.len();
-        // The separator: optional spaces, then `=` or `:` — the same
-        // word inside another word (an error "subtoken") reads on.
-        while after < hay.len() && hay[after] == b' ' {
-            after += 1;
-        }
-        // The JSON shape puts the key in quotes: `"key": "value"`.
-        let after = if after < hay.len() && !matches!(hay[after], b'=' | b':') && hay[after] == b'"'
-        {
-            let after = after + 1;
-            let mut probe = after;
-            while probe < hay.len() && hay[probe] == b' ' {
-                probe += 1;
-            }
-            if probe < hay.len() && matches!(hay[probe], b'=' | b':') {
-                probe
-            } else {
-                after
-            }
-        } else {
-            after
-        };
-        if after < hay.len() && (hay[after] == b'=' || hay[after] == b':') {
-            let mut value_at = after + 1;
-            while value_at < hay.len() && hay[value_at] == b' ' {
-                value_at += 1;
-            }
-            let quoted = value_at < hay.len() && hay[value_at] == b'"';
-            if quoted {
-                value_at += 1;
-            }
-            let end = if quoted {
-                // Until the closing quote — unescaped-quotes bodies are
-                // not a shape this pass promises to parse.
-                value_at + hay[value_at..].iter().position(|b| *b == b'"').unwrap_or(0)
-            } else {
-                value_at
-                    + hay[value_at..]
-                        .iter()
-                        .take_while(|b| {
-                            !matches!(**b, b'"' | b',' | b'&' | b'}' | b']' | b' ' | b'\n' | b'\r')
-                        })
-                        .count()
-            };
-            if end > value_at {
-                edits.push((value_at, end));
-            }
-            at = end.max(rel + 1);
-        } else {
-            at = rel + 1;
-        }
-    }
-    apply_edits(body, edits)
-}
-
-/// First index of `needle` in `hay` at or after `at`.
-fn find(hay: &[u8], needle: &[u8], at: usize) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
-        return None;
-    }
-    (at..=hay.len() - needle.len()).find(|i| &hay[*i..*i + needle.len()] == needle)
-}
-
-/// Replace every `(start, end)` range with `[REDACTED]`, the ranges in
-/// order and non-overlapping.
-fn apply_edits(body: &str, mut edits: Vec<(usize, usize)>) -> String {
-    if edits.is_empty() {
-        return body.to_string();
-    }
-    edits.sort();
-    let mut out = String::with_capacity(body.len());
-    let mut copied = 0usize;
-    let bytes = body.as_bytes();
-    for (start, end) in edits {
-        if start < copied || end > bytes.len() || start >= end {
-            continue;
-        }
-        out.push_str(&body[copied..start]);
-        out.push_str(REDACTED);
-        copied = end;
-    }
-    out.push_str(&body[copied..]);
-    out
 }
 
 // ------------------------------------------------------------ provider
