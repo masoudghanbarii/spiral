@@ -786,6 +786,16 @@ pub fn summary(span: &Span) -> String {
             (None, Some(model)) => format!("run started with {model}"),
             (None, None) => "run started".to_string(),
         },
+        "operator_hold" => {
+            let kind = attr_str(&span.attrs, crate::operator_hold::HOLD_KIND_ATTR)
+                .unwrap_or_else(|| "parked".to_string());
+            match attr_str(&span.attrs, crate::operator_hold::REASON_ATTR) {
+                Some(reason) => format!("{kind} by operator · {reason}"),
+                None => format!("{kind} by operator"),
+            }
+        }
+        "snooze_expired" => "snooze expired · back in queue".to_string(),
+        "hold_cleared" => "hold released · back in queue".to_string(),
         "run_finished" => {
             // The finished run's own stored words (issue #117): the
             // status and duration its metadata carried - the summary a
@@ -3183,6 +3193,29 @@ pub enum Msg {
         item: ItemRef,
         result: Result<String, String>,
     },
+    /// Set an operator hold (parked or snoozed) on `item` (issue #5965):
+    /// performed through `Effect::SetHold` against `spiral serve`.
+    SetHold {
+        item: ItemRef,
+        kind: crate::operator_hold::HoldKind,
+        expires_at_ms: Option<u64>,
+        reason: Option<String>,
+    },
+    /// Re-open a held item, reusing the open tab/pane and its existing
+    /// run (never starting a second run): performs the server's re-open
+    /// and refreshes the view when it lands.
+    ReopenHeld(ItemRef),
+    /// [`Effect::SetHold`] finished: the toast's words and a refresh of
+    /// fleet and detail so a stale saved view is never shown.
+    HoldFinished {
+        item: ItemRef,
+        result: Result<String, String>,
+    },
+    /// [`Effect::ReopenHeld`] finished.
+    ReopenHeldFinished {
+        item: ItemRef,
+        result: Result<String, String>,
+    },
     /// The operator clicked a live-run row in the Fleet sidebar (issue
     /// #1516): resolve where the open lands through
     /// [`crate::live_runs::landing`] - this window's pane resumes,
@@ -3440,6 +3473,18 @@ pub enum Effect {
         item: ItemRef,
         action: ControlAction,
     },
+    /// POST an operator hold to the JSON API (issue #5965). Answered
+    /// with `Msg::HoldFinished`.
+    SetHold {
+        item: ItemRef,
+        kind: crate::operator_hold::HoldKind,
+        expires_at_ms: Option<u64>,
+        reason: Option<String>,
+    },
+    /// POST a held item's re-open to the JSON API (issue #5965), where
+    /// it attaches to the item's existing run. Answered with
+    /// `Msg::ReopenHeldFinished`.
+    ReopenHeld { item: ItemRef },
     /// Focus the window that owns an open live pane (issue #1516): the
     /// handoff of an open routed to another window. The shell maps
     /// `to` to egui's viewport and focuses it; the fold only routes to
@@ -4160,13 +4205,31 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // *latest* run): re-read the so the tab can move on. A trace
             // that lost a run (an emptied file) also re-reads.
             let mut effects = Vec::new();
+            let previous = std::mem::take(&mut state.items);
             if let (Some(selected), Some(detail)) = (&state.selected, &state.detail) {
-                let newer = request
+                let newer_run = request
                     .value
                     .iter()
                     .find(|view| view.item.as_ref() == Some(selected))
                     .is_some_and(|view| view.runs.last() != detail.view.runs.last());
-                if newer {
+                // Turn/run end refresh (issue #5965): when the selected
+                // item leaves flight on this poll (a turn or run ended),
+                // reload its detail even though `runs.last()` is the
+                // same - a saved detail from before the turn's finish
+                // span must never stay on screen.
+                let settled = request
+                    .value
+                    .iter()
+                    .find(|view| view.item.as_ref() == Some(selected))
+                    .is_some_and(|view| {
+                        let was = previous
+                            .iter()
+                            .find(|old| old.item.as_ref() == Some(selected))
+                            .and_then(|old| old.state);
+                        crate::artifact_registry::is_in_flight(was)
+                            && crate::artifact_registry::settles_run(view.state)
+                    });
+                if newer_run || settled {
                     let token = state.loads.detail.begin();
                     effects.push(Effect::LoadDetail(token, selected.clone()));
                 }
@@ -4180,7 +4243,6 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // The retargeting the pits describe - a poll replacing a
             // picked choice with what is live right now - cannot happen
             // from here; only `Msg::SetRepo` rewrites the choice.
-            let previous = std::mem::take(&mut state.items);
             // The settlement scan (issue #1796): the fold's new item list
             // is where a run stops being in flight, so it is where the
             // per-run UI artifact's teardown is owed. Only the unload is
@@ -5145,6 +5207,46 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         // live-run gate; resume and continue go by what the item's
         // trail allows. One request at a time: a second press while one
         // is in flight sends nothing.
+        Msg::SetHold {
+            item,
+            kind,
+            expires_at_ms,
+            reason,
+        } => {
+            vec![Effect::SetHold {
+                item,
+                kind,
+                expires_at_ms,
+                reason,
+            }]
+        }
+        // Re-opening a held item (issue #5965) reuses the open pane/tab
+        // and the item's existing run: `state.run` and `live_panes` are
+        // left intact so an open Run tab keeps its blocks, and no
+        // `Effect::ForceStart` is ever emitted (which would start a
+        // second run).
+        Msg::ReopenHeld(item) => {
+            state.selected = Some(item.clone());
+            state.tab = InspectorTab::Run;
+            vec![Effect::ReopenHeld { item }]
+        }
+        Msg::HoldFinished { item, result } | Msg::ReopenHeldFinished { item, result } => {
+            let (ok, text) = match result {
+                Ok(text) => (true, text),
+                Err(text) => (false, text),
+            };
+            state.toast = Some(Toast {
+                ok,
+                text,
+                since: state.now,
+            });
+            // Refresh after the write lands (turn/run end included), so
+            // the list and inspector never keep a stale saved view.
+            vec![
+                Effect::LoadItems(state.loads.items.begin()),
+                Effect::LoadDetail(state.loads.detail.begin(), item),
+            ]
+        }
         Msg::RunControl(item, action) => {
             let allowed = match action {
                 ControlAction::Stop => selected_live(state),
