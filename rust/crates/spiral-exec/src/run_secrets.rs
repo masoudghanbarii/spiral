@@ -57,10 +57,12 @@ pub fn startup_secrets_check(
         errors: vec![format!(
             "secrets directory hardening failed at startup: {e}"
         )],
+        kind: factory_files::LoadErrorKind::Unreadable,
     })?;
     let span = hardening_span(None, None, now_ts, factory_version, &hardening);
     trace.append(&span).map_err(|e| LoadError {
         errors: vec![format!("failed to record secrets hardening span: {e}")],
+        kind: factory_files::LoadErrorKind::Unreadable,
     })?;
     Ok(StartupSecrets {
         directory,

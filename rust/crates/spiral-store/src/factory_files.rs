@@ -2,11 +2,13 @@
 //! (ADR-0001 D9, issue #15, F5). Reads every regular file under
 //! `factory/` of a repo checkout, parses `factory.toml` and
 //! `invariants.toml` through `spiral_core::factory`, validates the pair,
-//! and returns the factory version over all of those files. Files are
-//! read, never written: the factory definition is owner data (D11).
-//!
-//! Pure logic lives in the core (ADR-0001 D2); this module only walks and
-//! reads.
+//! and returns the factory version over all of those files. The factory
+//! definition is owner data (D11): ordinary loads only read it, and the
+//! only write path is [`save_factory_file`] (issue #5987), which refuses
+//! to overwrite an existing file when the store fails to load. Corrupt or
+//! unreadable bytes can only be replaced after an explicit
+//! [`recover_factory_file`] step archives them, followed by a separate
+//! [`replace_recovered_factory_file`] call.
 
 use crate::secrets::{AclBackend, SecretsDir};
 use spiral_core::definition::{self, Imported};
@@ -15,8 +17,10 @@ use spiral_core::secrets::SecretsHardening;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The factory definition relative to the checkout root (ADR-0001 D9).
 const FACTORY_DIR: &str = "factory";
@@ -32,6 +36,41 @@ const ANALYSIS_PROMPT: &str = "prompts/analysis.md";
 const BUILDER_PROMPT: &str = "prompts/builder.md";
 const INVARIANTS_TOML: &str = "invariants.toml";
 
+/// Why `factory/` could not be loaded, classified so callers can branch
+/// without parsing error strings (issue #5987). Only
+/// [`LoadErrorKind::Missing`] permits treating a store as a fresh start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadErrorKind {
+    /// `factory/` or a required TOML does not exist (and nothing present
+    /// failed to read or parse).
+    Missing,
+    /// A file exists but cannot be read, or is zero-byte / empty.
+    Unreadable,
+    /// A file was read but its TOML / schema did not parse.
+    Parse,
+    /// Both files parsed but failed cross-file validation.
+    Invalid,
+}
+
+impl LoadErrorKind {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Missing => 0,
+            Self::Invalid => 1,
+            Self::Parse => 2,
+            Self::Unreadable => 3,
+        }
+    }
+
+    /// Combine two problems into the store's overall classification:
+    /// `Missing` only wins when nothing else went wrong.
+    fn upgrade(&mut self, other: Self) {
+        if other.rank() > self.rank() {
+            *self = other;
+        }
+    }
+}
+
 /// Why `factory/` could not be loaded, with every problem found collected
 /// (issue #15): a missing or unreadable file, a file that does not parse,
 /// and every [`validate`] problem - so one load reports all of them.
@@ -40,13 +79,19 @@ pub struct LoadError {
     /// One human-readable problem per entry, ready for `{"ok": false,
     /// "errors": [...]}`.
     pub errors: Vec<String>,
+    /// The load failure classification (issue #5987).
+    pub kind: LoadErrorKind,
 }
 
 impl LoadError {
+    /// Unknown single errors default to `Unreadable`, never `Missing`, so
+    /// an unclassified failure never looks like a fresh start.
     fn one(error: impl Into<String>) -> LoadError {
-        LoadError {
-            errors: vec![error.into()],
-        }
+        Self::new(LoadErrorKind::Unreadable, vec![error.into()])
+    }
+
+    pub fn new(kind: LoadErrorKind, errors: Vec<String>) -> LoadError {
+        LoadError { errors, kind }
     }
 }
 
@@ -124,11 +169,12 @@ pub struct LoadedFactory {
 /// hint-free exactly as before.
 pub fn load_factory_with_hints(repo_root: &Path) -> Result<LoadedFactory, LoadError> {
     let factory_dir = repo_root.join(FACTORY_DIR);
-    let files = read_factory_files(&factory_dir).map_err(LoadError::one)?;
+    let files = read_factory_files(&factory_dir)?;
 
     let mut errors = Vec::new();
-    let factory_text = toml_of(&files, FACTORY_TOML, &mut errors);
-    let invariants_text = toml_of(&files, INVARIANTS_TOML, &mut errors);
+    let mut kind = LoadErrorKind::Missing;
+    let factory_text = toml_of(&files, FACTORY_TOML, &mut errors, &mut kind);
+    let invariants_text = toml_of(&files, INVARIANTS_TOML, &mut errors, &mut kind);
     let mut hints: Vec<String> = Vec::new();
     let factory: Option<Factory> = factory_text.and_then(|text| match definition::import(&text) {
         Ok(Imported {
@@ -139,6 +185,7 @@ pub fn load_factory_with_hints(repo_root: &Path) -> Result<LoadedFactory, LoadEr
             Some(factory)
         }
         Err(problems) => {
+            kind.upgrade(LoadErrorKind::Parse);
             errors.extend(problems);
             None
         }
@@ -146,6 +193,7 @@ pub fn load_factory_with_hints(repo_root: &Path) -> Result<LoadedFactory, LoadEr
     let invariants = invariants_text.and_then(|text| match Invariants::parse(&text) {
         Ok(invariants) => Some(invariants),
         Err(e) => {
+            kind.upgrade(LoadErrorKind::Parse);
             errors.push(e);
             None
         }
@@ -155,6 +203,7 @@ pub fn load_factory_with_hints(repo_root: &Path) -> Result<LoadedFactory, LoadEr
     // in `errors` already, and the caller sees everything together.
     if let (Some(factory), Some(invariants)) = (&factory, &invariants) {
         if let Err(validation) = validate(factory, invariants) {
+            kind.upgrade(LoadErrorKind::Invalid);
             errors.extend(validation);
         }
     }
@@ -169,7 +218,7 @@ pub fn load_factory_with_hints(repo_root: &Path) -> Result<LoadedFactory, LoadEr
                 hints,
             })
         }
-        _ => Err(LoadError { errors }),
+        _ => Err(LoadError { errors, kind }),
     }
 }
 
@@ -211,12 +260,14 @@ pub fn load_skillset(repo_root: &Path) -> Result<spiral_core::skills::SkillSet, 
         (Ok(principles), Ok(skills)) => Ok(spiral_core::skills::SkillSet { skills, principles }),
         (left, right) => {
             let mut errors = Vec::new();
+            let mut kind = LoadErrorKind::Missing;
             for result in [left.map(|_| ()), right.map(|_| ())] {
                 if let Err(e) = result {
+                    kind.upgrade(e.kind);
                     errors.extend(e.errors);
                 }
             }
-            Err(LoadError { errors })
+            Err(LoadError { errors, kind })
         }
     }
 }
@@ -245,7 +296,7 @@ pub fn load_principles(repo_root: &Path) -> Result<Vec<spiral_core::skills::Prin
     if errors.is_empty() {
         Ok(principles)
     } else {
-        Err(LoadError { errors })
+        Err(LoadError::new(LoadErrorKind::Parse, errors))
     }
 }
 
@@ -271,7 +322,7 @@ pub fn load_skills(
     if errors.is_empty() {
         Ok(skills)
     } else {
-        Err(LoadError { errors })
+        Err(LoadError::new(LoadErrorKind::Parse, errors))
     }
 }
 
@@ -307,13 +358,19 @@ fn registry_dir(repo_root: &Path, dir: &str) -> Result<Vec<(String, String)>, St
 /// directory, a broken symlink) is skipped. The factory directory must
 /// exist, and every file must be readable - a file that cannot be read
 /// cannot take part in the version or the hash input.
-fn read_factory_files(factory_dir: &Path) -> Result<Vec<(String, String)>, String> {
+fn read_factory_files(factory_dir: &Path) -> Result<Vec<(String, String)>, LoadError> {
     let mut files = Vec::new();
     walk(factory_dir, factory_dir, &mut files).map_err(|e| match e {
-        WalkError::Missing => {
-            "factory/ is missing under this checkout (no factory definition here)".to_string()
-        }
-        WalkError::Read(rel, source) => format!("could not read factory/{rel}: {source}"),
+        WalkError::Missing => LoadError::new(
+            LoadErrorKind::Missing,
+            vec![
+                "factory/ is missing under this checkout (no factory definition here)".to_string(),
+            ],
+        ),
+        WalkError::Read(rel, source) => LoadError::new(
+            LoadErrorKind::Unreadable,
+            vec![format!("could not read factory/{rel}: {source}")],
+        ),
     })?;
     files.sort();
     Ok(files)
@@ -328,8 +385,22 @@ enum WalkError {
 /// The text of `name` (relative to `factory/`) from the loaded files, or
 /// `None` with a problem pushed - a missing TOML is reported, not fatal
 /// here, so every problem is collected before the error returns.
-fn toml_of(files: &[(String, String)], name: &str, errors: &mut Vec<String>) -> Option<String> {
+fn toml_of(
+    files: &[(String, String)],
+    name: &str,
+    errors: &mut Vec<String>,
+    kind: &mut LoadErrorKind,
+) -> Option<String> {
     match files.iter().find(|(path, _)| path == name) {
+        Some((_, content)) if content.trim().is_empty() => {
+            // A zero-byte / whitespace-only store file is corrupt owner data,
+            // never an empty fresh store (issue #5987).
+            kind.upgrade(LoadErrorKind::Unreadable);
+            errors.push(format!(
+                "{FACTORY_DIR}/{name} is empty (zero-byte store file is not a fresh store)"
+            ));
+            None
+        }
         Some((_, content)) => Some(content.clone()),
         None => {
             errors.push(format!(
@@ -379,4 +450,293 @@ fn rel_path(path: &Path, base: &Path) -> String {
         .to_string_lossy()
         .replace('\\', "/");
     rel
+}
+
+// ---------------------------------------------------------------------
+// Guarded writes (issue #5987)
+// ---------------------------------------------------------------------
+
+static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// One of the two factory definition store files that writers may save
+/// through [`save_factory_file`]. Prompts and registries are not targets
+/// of this entry point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactoryStoreFile {
+    FactoryToml,
+    InvariantsToml,
+}
+
+impl FactoryStoreFile {
+    /// File name inside `factory/` (`factory.toml` or `invariants.toml`).
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::FactoryToml => FACTORY_TOML,
+            Self::InvariantsToml => INVARIANTS_TOML,
+        }
+    }
+
+    /// Path relative to the checkout root.
+    pub fn relative_path(self) -> String {
+        format!("{FACTORY_DIR}/{}", self.file_name())
+    }
+
+    fn active_path(self, repo_root: &Path) -> PathBuf {
+        repo_root.join(FACTORY_DIR).join(self.file_name())
+    }
+}
+
+/// An error from a guarded store save, recovery or replacement.
+#[derive(Debug)]
+pub enum SaveError {
+    /// The write was refused; carries the original [`LoadError`] (with
+    /// its [`LoadErrorKind`]) and wrote no bytes to the active path.
+    Load(LoadError),
+    /// An I/O error while archiving or writing. Writes are atomic
+    /// (temp file + rename in the target directory), so a failure never
+    /// leaves a partially written active file.
+    Io { path: PathBuf, source: io::Error },
+}
+
+impl SaveError {
+    /// The original [`LoadError`] when the refusal came from load
+    /// classification, `None` for archive/write I/O errors.
+    pub fn load_error(&self) -> Option<&LoadError> {
+        match self {
+            Self::Load(e) => Some(e),
+            Self::Io { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Load(e) => write!(f, "store save refused: {e}"),
+            Self::Io { path, source } => write!(f, "I/O error at {}: {source}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for SaveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Load(e) => Some(e),
+            Self::Io { source, .. } => Some(source),
+        }
+    }
+}
+
+impl From<LoadError> for SaveError {
+    fn from(e: LoadError) -> Self {
+        Self::Load(e)
+    }
+}
+
+/// The single store save entry point (issue #5987).
+///
+/// First attempts [`load_factory`] and branches on [`LoadErrorKind`]:
+/// - A genuinely absent target file is the only fresh start: it is
+///   created (with parent directories as needed) and the save succeeds.
+/// - An existing target is written only when the store loads cleanly.
+///   An unreadable, zero-byte or parse-failed target returns the original
+///   [`LoadError`] with no bytes written to the active path.
+pub fn save_factory_file(
+    repo_root: &Path,
+    file: FactoryStoreFile,
+    content: &str,
+) -> Result<(), SaveError> {
+    let active = file.active_path(repo_root);
+    let loaded = load_factory(repo_root);
+    match fs::read(&active) {
+        Ok(existing) => {
+            if existing.iter().all(|b| b.is_ascii_whitespace()) {
+                let err = match &loaded {
+                    Err(e) if e.kind != LoadErrorKind::Missing => e.clone(),
+                    _ => LoadError::new(
+                        LoadErrorKind::Unreadable,
+                        vec![format!(
+                            "{} is empty (zero-byte store file is not a fresh store)",
+                            file.relative_path()
+                        )],
+                    ),
+                };
+                return Err(SaveError::Load(err));
+            }
+            match loaded {
+                Ok(_) => write_atomic(&active, content.as_bytes()),
+                Err(e) => Err(SaveError::Load(e)),
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // A dangling symlink also fails `fs::read` with NotFound, but
+            // occupies the active path: only `symlink_metadata` NotFound is
+            // genuinely absent.
+            match fs::symlink_metadata(&active) {
+                Err(meta_err) if meta_err.kind() == io::ErrorKind::NotFound => {
+                    write_atomic(&active, content.as_bytes())
+                }
+                _ => Err(SaveError::Load(refusal_load_error(&loaded, file, &e))),
+            }
+        }
+        Err(e) => Err(SaveError::Load(refusal_load_error(&loaded, file, &e))),
+    }
+}
+
+/// Build the refusal [`LoadError`] for an active file that exists (or
+/// cannot be confirmed absent) but could not be read as a store file.
+/// Preserves the original `LoadError` whenever it is not a `Missing`
+/// classification caused only by *other* absent files.
+fn refusal_load_error(
+    loaded: &Result<(Factory, Invariants, String), LoadError>,
+    file: FactoryStoreFile,
+    io_err: &io::Error,
+) -> LoadError {
+    match loaded {
+        Err(e) if e.kind != LoadErrorKind::Missing => e.clone(),
+        _ => LoadError::new(
+            LoadErrorKind::Unreadable,
+            vec![format!("could not read {}: {io_err}", file.relative_path())],
+        ),
+    }
+}
+
+/// Proof that [`recover_factory_file`] archived an active store file's
+/// bytes. Fields are private so a replacement cannot be attempted
+/// without recovery having returned.
+#[derive(Debug, Clone)]
+pub struct RecoveryHandle {
+    active_path: PathBuf,
+    archive_path: PathBuf,
+    archived_bytes: Vec<u8>,
+}
+
+impl RecoveryHandle {
+    /// The timestamped archive path holding the pre-recovery bytes.
+    pub fn archive_path(&self) -> &Path {
+        &self.archive_path
+    }
+
+    /// The active store path, which recovery leaves untouched.
+    pub fn active_path(&self) -> &Path {
+        &self.active_path
+    }
+}
+
+/// Explicit recovery step (issue #5987): copy the active file's current
+/// bytes to a timestamped archive under `.spiral/factory-recovery/` and
+/// return a [`RecoveryHandle`] for them.
+///
+/// This operation never modifies the active path and never writes a
+/// replacement. The archive lives outside `factory/` so archived corrupt
+/// files never alter `factory_version` or get walked as definitions.
+pub fn recover_factory_file(
+    repo_root: &Path,
+    file: FactoryStoreFile,
+) -> Result<RecoveryHandle, SaveError> {
+    let active_path = file.active_path(repo_root);
+    let archived_bytes = fs::read(&active_path).map_err(|source| SaveError::Io {
+        path: active_path.clone(),
+        source,
+    })?;
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let archive_path = repo_root
+        .join(".spiral")
+        .join("factory-recovery")
+        .join(format!("{millis:013}-{seq:04}-{}", file.file_name()));
+    write_atomic(&archive_path, &archived_bytes)?;
+    Ok(RecoveryHandle {
+        active_path,
+        archive_path,
+        archived_bytes,
+    })
+}
+
+/// Replacement write, a separate call after [`recover_factory_file`]
+/// (issue #5987). Requires the `RecoveryHandle` recovery returned and
+/// refuses without writing when:
+/// - the archive is missing or altered,
+/// - the active path is still unreadable as bytes (I/O error), or
+/// - the active bytes changed since they were archived.
+///
+/// Archiving alone never calls this; callers decide when to write the
+/// replacement content.
+pub fn replace_recovered_factory_file(
+    handle: &RecoveryHandle,
+    content: &str,
+) -> Result<(), SaveError> {
+    let archived_on_disk = fs::read(&handle.archive_path).map_err(|source| SaveError::Io {
+        path: handle.archive_path.clone(),
+        source,
+    })?;
+    if archived_on_disk != handle.archived_bytes {
+        return Err(SaveError::Load(LoadError::new(
+            LoadErrorKind::Unreadable,
+            vec![format!(
+                "recovery archive {} does not match the archived bytes; refusing to replace active store",
+                handle.archive_path.display()
+            )],
+        )));
+    }
+    let current = match fs::read(&handle.active_path) {
+        Ok(current) => current,
+        Err(source) => {
+            return Err(SaveError::Load(LoadError::new(
+                LoadErrorKind::Unreadable,
+                vec![format!(
+                    "active store {} is still unreadable after recovery: {source}",
+                    handle.active_path.display()
+                )],
+            )));
+        }
+    };
+    if current != handle.archived_bytes {
+        return Err(SaveError::Load(LoadError::new(
+            LoadErrorKind::Unreadable,
+            vec![format!(
+                "active store {} changed since recovery; recover again before replacing",
+                handle.active_path.display()
+            )],
+        )));
+    }
+    write_atomic(&handle.active_path, content.as_bytes())
+}
+
+/// Atomic file write shared by save, archive and replacement: write a
+/// sibling temp file, then rename it over `path` so an interrupted write
+/// never leaves partial bytes at an active store path.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+    let parent = path.parent().ok_or_else(|| SaveError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory"),
+    })?;
+    fs::create_dir_all(parent).map_err(|source| SaveError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "store".to_string());
+    let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    if let Err(source) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(SaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    if let Err(source) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(SaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    Ok(())
 }
