@@ -24,11 +24,12 @@ use std::process::Command;
 use std::sync::Arc;
 
 struct Harness {
-    _tmp: tempfile::TempDir,
     rotation: Arc<AssignmentStore>,
     vault: Arc<CredentialVault>,
     broker: CustodyBroker,
     socket_root: PathBuf,
+    // Dropped last so broker sockets are torn down while socket_root exists.
+    _tmp: tempfile::TempDir,
 }
 
 impl Harness {
@@ -66,11 +67,11 @@ impl Harness {
         .expect_msg("broker starts");
 
         Self {
-            _tmp: tmp,
             rotation,
             vault,
             broker,
             socket_root,
+            _tmp: tmp,
         }
     }
 
