@@ -327,7 +327,7 @@ fn never_panics_on_malformed_truncated_or_non_utf8_adjacent_input() {
         let parts = (next_rand(&mut rng) % 12) as usize;
         for _ in 0..parts {
             let idx = (next_rand(&mut rng) as usize) % pieces.len();
-            if next_rand(&mut rng) % 3 == 0 {
+            if next_rand(&mut rng).is_multiple_of(3) {
                 // Raw UTF-8 bytes with an arbitrary byte inserted mid-rune.
                 bytes.extend_from_slice(pieces[idx].as_bytes());
                 bytes.push((next_rand(&mut rng) % 256) as u8);
@@ -336,7 +336,7 @@ fn never_panics_on_malformed_truncated_or_non_utf8_adjacent_input() {
             }
         }
         // Random raw non-UTF-8 byte runs interleaved with ASCII markers.
-        if next_rand(&mut rng) % 2 == 0 {
+        if next_rand(&mut rng).is_multiple_of(2) {
             bytes.extend_from_slice(&[0xc3, b'B', 0x80, 0xe2, 0x82, b's', b'k', b'-', 0xff]);
         }
 
