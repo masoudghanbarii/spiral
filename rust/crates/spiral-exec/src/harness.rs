@@ -339,7 +339,17 @@ pub fn run(job: Job) -> Result<Said, String> {
         keys.iter()
             .fold(text.to_string(), |text, key| text.replace(key, "[key]"))
     };
-    let struck = |text: &str| redact(&unkeyed(text));
+    // Build the run's live-value matcher once for the whole stream (issue
+    // #1641): log lines, refused commands, failure reasons and returned
+    // text all pass through this run's matcher plus pattern `redact`.
+    let stream_scrubber = run_id.and_then(spiral_core::filled_values::live_run_scrubber_if_live);
+    let struck = |text: &str| {
+        let base = redact(&unkeyed(text));
+        match &stream_scrubber {
+            Some(scrubber) => scrubber.scrub(&base),
+            None => base,
+        }
+    };
     let end = Instant::now() + job.limit;
     let mut said = Said {
         mcp: mcp.names.clone(),
@@ -354,7 +364,7 @@ pub fn run(job: Job) -> Result<Said, String> {
         // `said.text` / error returns at exit, both including live values).
         let line = unkeyed(&line);
         said.hear(job.agent.program, &line);
-        let _ = writeln!(job.log, "{}", redact(&line));
+        let _ = writeln!(job.log, "{}", struck(&line));
     };
     // The program's own end counts, not that of its output: it may close
     // that early, and a command it left behind may hold it open.
@@ -387,8 +397,8 @@ pub fn run(job: Job) -> Result<Said, String> {
         }
     }
     for tried in refused {
-        let line = redact(&unkeyed(&tried.command));
-        let _ = writeln!(job.log, "blocked window ({}): {line}", redact(tried.reason));
+        let line = struck(&tried.command);
+        let _ = writeln!(job.log, "blocked window ({}): {line}", struck(tried.reason));
     }
     let status: std::process::ExitStatus = status?;
     if let Some(why) = &said.error {

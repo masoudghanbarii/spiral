@@ -106,11 +106,6 @@ pub fn patterns() -> &'static [Pattern] {
 /// shape becomes [`REDACTED`]; everything else - all non-ASCII content
 /// included - is preserved byte-for-byte. Idempotent.
 pub fn redact(input: &str) -> String {
-    // Issue #1641: concrete vault-filled values from the in-memory registry
-    // are scrubbed first (linear Aho-Corasick pass), then credential-shaped
-    // tokens as in #304. Idempotent: `[REDACTED]` matches neither layer.
-    let scrubbed = crate::filled_values::scrub_live(input);
-    let input = scrubbed.as_str();
     let mut current: Option<String> = None;
     for pattern in patterns() {
         let text = current.as_deref().unwrap_or(input);

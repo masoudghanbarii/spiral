@@ -350,3 +350,69 @@ fn injecting_then_completing_a_run_leaves_no_entry_or_trace_residue() -> Result<
     assert!(previous_trace_tail_leaks(store.home(), None, &[secret], 128 * 1024).is_empty());
     Ok(())
 }
+
+#[test]
+fn live_secrets_scrub_only_their_own_run_at_ingest() -> Result<(), String> {
+    let home = temp_home("cross-run")?;
+    let store = TraceStore::open(&home).map_err(|e| format!("store opens: {e:?}"))?;
+    let run_a = next_run();
+    let run_b = next_run();
+    let secret_a = "ServeBodySecret-abcdef0123456789Z";
+    inject_live(run_a, secret_a).map_err(|e| format!("registered live: {e:?}"))?;
+    let _guard = LiveRunGuard(run_a);
+
+    // Marker text sharing a 6-char fragment (`abcdef`) with `secret_a`:
+    // neither another run's span nor a run-less span may be rewritten by it,
+    // and the pure `redact` function itself stays independent of live state.
+    let shared = "<!-- spiral:signature:abcd1234abcdef01 -->";
+    let obj = |v: serde_json::Value| {
+        v.as_object()
+            .cloned()
+            .ok_or_else(|| "attrs object".to_string())
+    };
+    let span_a = make_span(
+        "run-a",
+        run_a,
+        None,
+        obj(json!({ "body": format!("{shared} {secret_a}") }))?,
+    );
+    let span_b = make_span("run-b", run_b, None, obj(json!({ "body": shared }))?);
+    let mut fleet = make_span("fleet", run_a, None, obj(json!({ "body": shared }))?);
+    fleet.run = None;
+
+    store
+        .append(&span_a)
+        .map_err(|e| format!("append A: {e:?}"))?;
+    store
+        .append(&span_b)
+        .map_err(|e| format!("append B: {e:?}"))?;
+    store
+        .append(&fleet)
+        .map_err(|e| format!("append fleet: {e:?}"))?;
+
+    let spans = read_all_spans(&store);
+    let body_of = |id: &str| -> String {
+        spans
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.attrs.get("body"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let body_a = body_of(&span_a.id);
+    assert!(
+        !body_a.contains(secret_a)
+            && !body_a.contains("ServeBodySecret")
+            && body_a.contains(REDACTED),
+        "run A span not redacted: {body_a}"
+    );
+    assert_eq!(body_of(&span_b.id), shared, "other run's span rewritten");
+    assert_eq!(body_of(&fleet.id), shared, "run-less span rewritten");
+    assert_eq!(
+        spiral_core::redact::redact(secret_a),
+        secret_a,
+        "pure redact() must not depend on live registry state"
+    );
+    Ok(())
+}

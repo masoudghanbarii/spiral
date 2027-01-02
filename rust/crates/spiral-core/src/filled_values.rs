@@ -414,6 +414,22 @@ pub fn live_run_scrubber(run_id: u64) -> Scrubber {
         .scrubber_for_run(run_id)
 }
 
+/// Like [`live_run_scrubber`], but returns `None` without allocating an
+/// automaton when `run_id` currently holds no live values in the shared
+/// registry. Used by span ingest so runs without injected secrets pay no
+/// extra per-span cost and other runs' secrets never touch their spans.
+pub fn live_run_scrubber_if_live(run_id: u64) -> Option<Scrubber> {
+    if LIVE_COUNT.load(Ordering::SeqCst) == 0 {
+        return None;
+    }
+    let guard = live_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.registry.is_run_live(run_id) {
+        return None;
+    }
+    let scrubber = guard.registry.scrubber_for_run(run_id);
+    (scrubber.pattern_count() > 0).then_some(scrubber)
+}
+
 /// Alias for [`purge_live_run`].
 pub fn end_live_run(run_id: u64) {
     purge_live_run(run_id);
@@ -616,6 +632,13 @@ impl Scrubber {
     pub fn scrub_span(&self, span: &Span) -> Span {
         let mut out = span.clone();
         out.kind = self.scrub(&span.kind);
+        let scrub_opt = |field: &Option<String>| field.as_deref().map(|s| self.scrub(s));
+        out.source_identity = scrub_opt(&span.source_identity);
+        out.source_label = scrub_opt(&span.source_label);
+        out.creator_identity = scrub_opt(&span.creator_identity);
+        out.origin_ticket = scrub_opt(&span.origin_ticket);
+        out.cost_scope = scrub_opt(&span.cost_scope);
+        out.created_by_automation = scrub_opt(&span.created_by_automation);
         out.attrs = match self.scrub_json(&Value::Object(span.attrs.clone())) {
             Value::Object(attrs) => attrs,
             _ => Map::new(),

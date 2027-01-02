@@ -2344,13 +2344,31 @@ impl AgentDashboard {
 /// `"` and `\`, so redacting already-serialised JSON text cannot break
 /// the document.
 fn redact_body(body: &[u8], ctype: &str) -> Vec<u8> {
+    redact_body_with(body, ctype, None)
+}
+
+/// `redact_body` plus live filled-value scrubbing: `None` scrubs with the
+/// process-wide live registry (production `spiral serve`), `Some` scrubs
+/// with a caller-supplied matcher (keeps unit tests off global state).
+fn redact_body_with(
+    body: &[u8],
+    ctype: &str,
+    scrubber: Option<&spiral_core::filled_values::Scrubber>,
+) -> Vec<u8> {
     let is_json = ctype.starts_with("application/json");
     let is_text = ctype.starts_with("text/plain");
     if !(is_json || is_text) {
         return body.to_vec();
     }
     match std::str::from_utf8(body) {
-        Ok(text) => spiral_core::redact::redact(text).into_bytes(),
+        Ok(text) => {
+            let redacted = spiral_core::redact::redact(text);
+            let clean = match scrubber {
+                Some(s) => s.scrub(&redacted),
+                None => spiral_core::filled_values::scrub_live(&redacted),
+            };
+            clean.into_bytes()
+        }
         Err(_) => body.to_vec(),
     }
 }
@@ -15486,6 +15504,7 @@ impl Drop for StreamLiveness {
 /// individually (the batching regression, criterion a).
 struct SocketTransport {
     socket: Arc<Mutex<TcpStream>>,
+    scrubber: Option<spiral_core::filled_values::Scrubber>,
 }
 
 impl Transport for SocketTransport {
@@ -15501,7 +15520,11 @@ impl Transport for SocketTransport {
             // Issue #1641: streamed events (including error and failure
             // frames) pass the same redaction boundary as HTTP bodies and
             // span ingest before leaving the server.
-            let clean = spiral_core::redact::redact(&String::from_utf8_lossy(line));
+            let redacted = spiral_core::redact::redact(&String::from_utf8_lossy(line));
+            let clean = match &self.scrubber {
+                Some(s) => s.scrub(&redacted),
+                None => spiral_core::filled_values::scrub_live(&redacted),
+            };
             let frame = ws_text_frame(&clean);
             socket.write_all(&frame)?;
         }
@@ -15585,6 +15608,7 @@ fn stream_events_register(
         }
         let mut transport = SocketTransport {
             socket: Arc::clone(&socket),
+            scrubber: None,
         };
         if transport.write(&batch).is_err() || transport.flush().is_err() {
             return Ok(EventsRegistration::Dead);
@@ -15606,7 +15630,10 @@ fn spawn_event_writer(
 ) {
     let socket = Arc::clone(socket);
     std::thread::spawn(move || {
-        let mut transport = SocketTransport { socket };
+        let mut transport = SocketTransport {
+            socket,
+            scrubber: None,
+        };
         loop {
             pipeline.wait(
                 writer.delivered(),
@@ -16887,21 +16914,13 @@ mod run_owner_tests {
 #[cfg(test)]
 mod filled_values_stream_tests {
     use super::*;
-    use spiral_core::filled_values::{inject_live, purge_live_run};
+    use spiral_core::filled_values::{Scrubber, DEFAULT_MIN_FRAGMENT_LEN};
     use spiral_core::redact::REDACTED;
 
     #[test]
-    fn send_extra_json_boundary_redacts_title_url_and_error_values() -> Result<(), String> {
-        let run_id = 980_001_002u64;
+    fn json_response_boundary_redacts_title_url_and_error_values() -> Result<(), String> {
         let secret = "ServeBodySecret-76543210fedcbaZ";
-        inject_live(run_id, secret).map_err(|e| format!("{e:?}"))?;
-        struct Guard(u64);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                purge_live_run(self.0);
-            }
-        }
-        let _guard = Guard(run_id);
+        let scrubber = Scrubber::new([secret], DEFAULT_MIN_FRAGMENT_LEN);
 
         let body = serde_json::json!({
             "title": format!("Page title {secret}"),
@@ -16911,11 +16930,12 @@ mod filled_values_stream_tests {
             "ok": false,
         })
         .to_string();
-        let sent = send_extra(200, body.as_bytes(), "application/json; charset=utf-8", "");
-        let text = String::from_utf8(sent).map_err(|e| format!("utf8 response: {e:?}"))?;
-        let (_, body_part) = text
-            .split_once("\r\n\r\n")
-            .ok_or_else(|| "headers and body".to_string())?;
+        let body_part = String::from_utf8(redact_body_with(
+            body.as_bytes(),
+            "application/json; charset=utf-8",
+            Some(&scrubber),
+        ))
+        .map_err(|e| format!("utf8 response: {e:?}"))?;
         assert!(
             !body_part.contains(secret),
             "JSON response leaked secret: {body_part}"
@@ -16926,23 +16946,15 @@ mod filled_values_stream_tests {
         );
         assert!(body_part.contains(REDACTED), "marker missing: {body_part}");
         let parsed: Value =
-            serde_json::from_str(body_part).map_err(|e| format!("valid JSON: {e:?}"))?;
+            serde_json::from_str(&body_part).map_err(|e| format!("valid JSON: {e:?}"))?;
         assert_eq!(parsed["ok"], Value::Bool(false));
         Ok(())
     }
 
     #[test]
     fn streamed_websocket_events_and_error_frames_redact_live_values() -> Result<(), String> {
-        let run_id = 980_001_001u64;
         let secret = "WsStreamSecret-abcdef0123456789Z";
-        inject_live(run_id, secret).map_err(|e| format!("{e:?}"))?;
-        struct Guard(u64);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                purge_live_run(self.0);
-            }
-        }
-        let _guard = Guard(run_id);
+        let scrubber = Scrubber::new([secret], DEFAULT_MIN_FRAGMENT_LEN);
 
         let listener =
             TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback listener: {e:?}"))?;
@@ -16951,7 +16963,10 @@ mod filled_values_stream_tests {
             .map_err(|e| format!("client connect: {e:?}"))?;
         let (server, _) = listener.accept().map_err(|e| format!("accept: {e:?}"))?;
         let socket = Arc::new(Mutex::new(server));
-        let mut transport = SocketTransport { socket };
+        let mut transport = SocketTransport {
+            socket,
+            scrubber: Some(scrubber),
+        };
 
         let title_line = serde_json::json!({
             "kind": "tool_output",
