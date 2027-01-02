@@ -58,7 +58,7 @@ for r in records:
     counts[status] = counts.get(status, 0) + 1
 
 lines = [
-    "# Digest — %s" % date,
+    "# Digest - %s" % date,
     "",
     "Window: %s → %s · **%d** feature(s) landed · %d total records"
     % (start.isoformat(), end.isoformat(), len(window), len(records)),
@@ -76,7 +76,7 @@ for area in order + [a for a in by_area if a not in order]:
     for r in sorted(rows, key=lambda r: r["meta"].get("date", ""), reverse=True):
         meta = r["meta"]
         marker = "" if meta.get("status") == "shipped" else " _(%s)_" % meta["status"]
-        lines.append("- **%s** — #%s%s" % (r["title"] or "(untitled)",
+        lines.append("- **%s** - #%s%s" % (r["title"] or "(untitled)",
                                            meta.get("issue", "?"), marker))
     lines.append("")
 lines.append("## Health")

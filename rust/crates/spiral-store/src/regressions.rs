@@ -1,14 +1,14 @@
-//! spiral_store::regressions — the regression ledger (issue #35). A
+//! spiral_store::regressions - the regression ledger (issue #35). A
 //! shipped defect that escaped is only worth something if the next run
 //! can see it: one line per escaped defect, in
 //! `$SPIRAL_HOME/regressions/<owner>__<repo>.jsonl`, carrying the cause
 //! item, the kind, the evidence number, the cause issue's acceptance
-//! criteria text and the merged SHA — the exact record a regression
+//! criteria text and the merged SHA - the exact record a regression
 //! replay reads later, with no store to rebuild first.
 //!
 //! The ledger follows the trace store's conventions (ADR-0001 D4/D12):
 //! append-only JSONL, one directory per repo never split, the
-//! directory created `0700`, the file `0600`, repeats dropped by line —
+//! directory created `0700`, the file `0600`, repeats dropped by line -
 //! a `(cause, kind, evidence)` already in the ledger is written once,
 //! so running the linking pass twice appends one line per link.
 
@@ -69,7 +69,7 @@ pub fn append_regression(home: &Path, item: &ItemRef, line: &RegressionLine) -> 
     Ok(true)
 }
 
-/// One line as JSON: `cause`, `kind`, `evidence`, `criteria`, `sha` —
+/// One line as JSON: `cause`, `kind`, `evidence`, `criteria`, `sha` -
 /// serialised with that field order. A missing SHA serialises as no
 /// field, never a null.
 fn to_line(line: &RegressionLine) -> String {

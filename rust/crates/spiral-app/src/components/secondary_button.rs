@@ -1,4 +1,4 @@
-//! spiral-app::components::secondary_button — the plain bordered button
+//! spiral-app::components::secondary_button - the plain bordered button
 //! (issue #48): surface3 fill, a 1px border stroke, body-height
 //! (control.heightMd); hover keeps the fill and steps the border up to
 //! gold600 (DESIGN.md's raised state), pressed steps the fill down one

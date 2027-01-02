@@ -1,4 +1,4 @@
-//! spiral-app::components::loading::spinner — the busy indicator (issue #49):
+//! spiral-app::components::loading::spinner - the busy indicator (issue #49):
 //! the mark turning about its own core, one turn in `motion.spinnerMs`
 //! (1600 ms) with an ease-in (`angle = turn_fraction^2.2 · 360°`) that speeds
 //! up through the turn and restarts. Sizes 16..96, the gallery shows the
@@ -22,7 +22,7 @@ pub(crate) const FRAME_MS: u64 = 16;
 
 /// The turn's angle in degrees at time `t` (seconds, from
 /// `ctx.input(|i| i.time)`): `((t / 1.6 s) mod 1)^2.2 · 360°`, the issue's
-/// ease-in — the mark accelerates through every 1600 ms turn and snaps back.
+/// ease-in - the mark accelerates through every 1600 ms turn and snaps back.
 #[must_use]
 pub fn spin_angle(t: f64) -> f32 {
     let turn_s = crate::theme::tokens::MOTION_SPINNER_MS as f32 / 1000.0;

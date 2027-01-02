@@ -1,4 +1,4 @@
-# Spiral — Discussions Setup Guide
+# Spiral - Discussions Setup Guide
 
 ## Recommended Categories
 
@@ -15,7 +15,7 @@ Create these categories in your GitHub Discussions settings
 - **Label:** `idea`
 
 ### 3. Q&A
-- **Purpose:** Questions and answers — the community helps each other
+- **Purpose:** Questions and answers - the community helps each other
 - **Format:** Q&A (answers can be marked as best answer)
 
 ### 4. Show and Tell
@@ -30,14 +30,14 @@ Pin the welcome announcement (#1) and update it with the following template:
 
 ## Welcome to Spiral Discussions! 
 
-Spiral is an AI co-founder harness built for agents and loops. It runs autonomous development loops — implement, test, fix, repeat — all inside a terminal-native TUI with multi-session support.
+Spiral is an AI co-founder harness built for agents and loops. It runs autonomous development loops - implement, test, fix, repeat - all inside a terminal-native TUI with multi-session support.
 
 ### Where to post what
 
-- **Q&A** — Stuck on something? Ask here. Mark the best answer when you get one.
-- **Ideas and Feature Requests** — Have an idea? Propose it here before opening an issue.
-- **Show and Tell** — Built something cool with Spiral? Share it!
-- **Announcements** — Release notes and project updates (maintainers only).
+- **Q&A** - Stuck on something? Ask here. Mark the best answer when you get one.
+- **Ideas and Feature Requests** - Have an idea? Propose it here before opening an issue.
+- **Show and Tell** - Built something cool with Spiral? Share it!
+- **Announcements** - Release notes and project updates (maintainers only).
 
 ### Useful links
 
@@ -52,4 +52,4 @@ npm install -g spiral
 spiral
 ```
 
-Comment below with an introduction — what do you want to build with Spiral?
+Comment below with an introduction - what do you want to build with Spiral?

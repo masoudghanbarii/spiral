@@ -1,4 +1,4 @@
-//! `spiral verify quality` — the code-quality budget edge (spiral #116).
+//! `spiral verify quality` - the code-quality budget edge (spiral #116).
 //! The measurement, the capture and the enforcement check live at the
 //! workspace edge (ADR-0001 D2); the budget model, the comparison, the
 //! ratchet policy and the drift proposals are the pure
@@ -8,17 +8,17 @@
 //! over every `.rs` file of the budget's scope): the baseline and the
 //! enforcement see the same numbers, so the comparison is reliable.
 //!
-//!   - `spiral verify quality capture [--root <dir>] [--allow-raise]` —
+//!   - `spiral verify quality capture [--root <dir>] [--allow-raise]` -
 //!     measure the codebase and write the `[quality_budget]` section into
 //!     `factory/factory.toml` (the baseline). The ratchet policy holds
 //!     here too: a metric the new baseline would raise is declined
 //!     unless `--allow-raise` is given, and every override is appended
 //!     to the trace store as a `quality_budget_raised` span.
-//!   - `spiral verify quality check [--root <dir>]` — measure and
+//!   - `spiral verify quality check [--root <dir>]` - measure and
 //!     compare: one JSON report, pass/fail per metric with value, budget
 //!     and delta; exit 0 at or below every limit, 1 on any regression,
 //!     2 on usage. No budget configured is a skipped pass.
-//!   - `spiral verify quality propose [--root <dir>]` — the same
+//!   - `spiral verify quality propose [--root <dir>]` - the same
 //!     measurement as advisory JSON: which limits the ratchet should
 //!     lower (drift guard), and the exact section text.
 
@@ -29,7 +29,7 @@ use spiral_core::quality::{
     check, quality_budget_errors, quality_budget_raised_span, ratchet, refresh_proposals,
     Measurement, QualityMetric,
 };
-use spiral_store::factory_files::load_factory;
+use spiral_store::factory_files::{load_factory, save_factory_file, FactoryStoreFile};
 use spiral_store::trace::{spiral_home, TraceStore};
 use std::collections::BTreeMap;
 use std::fs;
@@ -138,14 +138,14 @@ pub const USAGE: &str =
 
 /// One count of one metric over one file's text (spiral #116): the
 /// whole vocabulary is a set of fixed text patterns, so the same file
-/// always measures the same whatever the toolchain — the consistency the
+/// always measures the same whatever the toolchain - the consistency the
 /// ratchet's comparison stands on.
 ///
-///   - `lint_suppressions` — `#[allow(` and `#[expect(` attributes;
-///   - `panicking_calls` — `.unwrap()` and `.expect(` calls;
-///   - `unsafe_blocks` — `unsafe {` blocks, `unsafe fn` and
+///   - `lint_suppressions` - `#[allow(` and `#[expect(` attributes;
+///   - `panicking_calls` - `.unwrap()` and `.expect(` calls;
+///   - `unsafe_blocks` - `unsafe {` blocks, `unsafe fn` and
 ///     `unsafe impl` items;
-///   - `todo_marks` — `todo!(` and `unimplemented!(`.
+///   - `todo_marks` - `todo!(` and `unimplemented!(`.
 pub fn count_metric(metric: &str, text: &str) -> Option<u64> {
     let count = |pattern: &str| text.matches(pattern).count() as u64;
     match metric {
@@ -181,7 +181,7 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /// The measurement (spiral #116): every known metric counted once over
 /// every `.rs` file under the budget's scope (a directory relative to
-/// `root`; the default is `rust/crates`). Deterministic — the same tree
+/// `root`; the default is `rust/crates`). Deterministic - the same tree
 /// always measures the same numbers, whatever the platform or the
 /// toolchain, so capture and check compare like against like.
 pub fn measure(root: &Path, scope: Option<&str>) -> Result<Vec<Measurement>, String> {
@@ -295,7 +295,8 @@ pub fn capture_with(flags: &[String], injected_now: Option<&str>) -> Result<i32,
         metrics: new_metrics,
     };
     let text = splice_section(&text, &budget.to_section());
-    fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    save_factory_file(root.as_path(), FactoryStoreFile::FactoryToml, &text)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     println!(
         "{}",
         json!({
@@ -339,7 +340,7 @@ pub fn check_with(flags: &[String]) -> Result<i32, String> {
 }
 
 /// The drift guard (spiral #116): the proposed lowering, advisory, exit 0
-/// — the section text the capture would write when the ratchet is
+/// the section text the capture would write when the ratchet is
 /// accepted, exactly as a proposed configuration change.
 pub fn propose_with(flags: &[String]) -> Result<i32, String> {
     let root = root_of(flags)?;
@@ -387,8 +388,8 @@ fn factory_of(root: &Path) -> Result<(Factory, String), String> {
 }
 
 /// The enforcement hook of the verification pipeline (spiral #116):
-/// `spiral factory check` runs this — measuring the codebase against the
-/// configured budget — so a PR that regresses a metric fails the factory
+/// `spiral factory check` runs this - measuring the codebase against the
+/// configured budget - so a PR that regresses a metric fails the factory
 /// step of CI and cannot merge. `Ok(None)` is no budget (nothing to
 /// enforce); `Ok(Some(errors))` are the failure messages.
 pub fn enforce_quality_budget(

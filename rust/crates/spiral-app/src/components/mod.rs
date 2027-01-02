@@ -1,4 +1,4 @@
-//! spiral-app::components — the reusable component kit over the theme
+//! spiral-app::components - the reusable component kit over the theme
 //! (issue #48, design system D3, ADR-0001 D15).
 //!
 //! The components are dumb paint code: each takes plain data, paints exactly
@@ -18,7 +18,7 @@
 //! compile.
 //!
 //! [`loading`] is the motion set (issue #49, design system D4): the Spiral
-//! mark itself as the loading imagery — spinner, reveal, glow, the
+//! mark itself as the loading imagery - spinner, reveal, glow, the
 //! determinate bar and the helix loader, time from `ctx.input(|i| i.time)`
 //! and static under reduced motion.
 //!
@@ -29,6 +29,7 @@
 //! [`--gallery`]: https://github.com/masoudghanbarii/spiral
 
 pub mod checkbox;
+pub mod composer;
 pub mod danger_button;
 pub mod dialog;
 pub mod gallery;
@@ -39,6 +40,7 @@ pub mod list_row;
 pub mod loading;
 pub mod primary_button;
 pub mod progress_bar;
+pub mod row_menu;
 pub mod secondary_button;
 pub mod segmented;
 pub mod status_chip;
@@ -46,6 +48,10 @@ pub mod toast;
 pub mod toggle;
 
 pub use checkbox::checkbox;
+pub use composer::{
+    paint as composer, route_pointer as composer_route_pointer, Composer, ComposerMsg, Suggestion,
+    Undo, ACCEPT_KEY as COMPOSER_ACCEPT_KEY,
+};
 pub use danger_button::danger_button;
 pub use dialog::dialog;
 pub use gallery::{gallery_ui, run_gallery, GalleryState};
@@ -56,6 +62,7 @@ pub use list_row::list_row;
 pub use loading::{helix_loader, spiral_glow, spiral_progress_bar, spiral_reveal, spiral_spinner};
 pub use primary_button::primary_button;
 pub use progress_bar::progress_bar;
+pub use row_menu::{row_menu_popup, row_menu_trigger, RowAction};
 pub use secondary_button::secondary_button;
 pub use segmented::segmented;
 pub use status_chip::status_chip;
@@ -111,9 +118,9 @@ pub(crate) fn paint_button(
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), t::TEXT);
     let height = match tint {
-        // 44 — control.heightLg, the primary buttons' row (issue #48).
+        // 44 - control.heightLg, the primary buttons' row (issue #48).
         ButtonTint::Primary => t::CONTROL_HEIGHT_LG,
-        // 36 — control.heightMd, the default button height.
+        // 36 - control.heightMd, the default button height.
         ButtonTint::Secondary | ButtonTint::Ghost | ButtonTint::Danger => t::CONTROL_HEIGHT_MD,
     };
     let size = vec2(

@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Propose one outcome per issue. If this proposes a change to how something already works, say what breaks today.
-        Please search open and closed issues first — add a 👍 or details to an existing request instead of a duplicate.
+        Please search open and closed issues first - add a 👍 or details to an existing request instead of a duplicate.
   - type: textarea
     id: problem
     attributes:

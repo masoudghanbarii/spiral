@@ -1,4 +1,4 @@
-//! `spiral automation` — the CLI edge of the declarative automation
+//! `spiral automation` - the CLI edge of the declarative automation
 //! lifecycle (issue #101): `validate`, `plan`, `apply` under a plan
 //! token, `show`, batched credential validation and rotation, ownership
 //! reversal, and the api-side refresh and view sync.
@@ -230,7 +230,7 @@ fn credentials_validate_cmd(argv: &[String]) -> i32 {
 }
 
 /// `spiral automation credentials-rotate <id> --fingerprint <f>`:
-/// rewrite the index entry and bump the credential epoch — never the
+/// rewrite the index entry and bump the credential epoch - never the
 /// revision, so in-flight plans stay valid (issue #101). The CLI owns
 /// the clock.
 fn credentials_rotate_cmd(argv: &[String]) -> i32 {
@@ -290,7 +290,7 @@ fn reverse_owner_cmd(argv: &[String]) -> i32 {
 
 /// `spiral automation refresh <file>`: merge freshly-discovered
 /// bindings from a JSON file of
-/// `{"name": ..., "target": ..., "pinned": ..., "role": ...}` items —
+/// `{"name": ..., "target": ..., "pinned": ..., "role": ...}` items -
 /// a pinned binding survives untouched (issue #101).
 fn refresh_cmd(argv: &[String]) -> i32 {
     let Some(path) = argv.first() else {

@@ -1,8 +1,8 @@
 //! Tests for `spiral_core::watch` (issue #34, ADR-0001 D7): the probe
 //! window's verdict rules, the rollback target, and the pure
-//! `watch_actions` over the span history — probes on the cadence,
+//! `watch_actions` over the span history - probes on the cadence,
 //! confirmations on a healthy window, rollbacks and issues on a degraded
-//! one. All data in, all data out — no I/O, no clock, no spawning
+//! one. All data in, all data out - no I/O, no clock, no spawning
 //! (ADR-0001 D2); the health URL rides in the actions, never in a span.
 
 use serde_json::{json, Map, Value};
@@ -192,7 +192,7 @@ const T_END: &str = "2026-12-10T09:10:00Z"; // the ten-minute window's end
 #[test]
 fn the_last_fail_threshold_failures_degrade_immediately() {
     let watch = watched_factory().watch;
-    // Two healthy probes, then three failing ones — the window is still
+    // Two healthy probes, then three failing ones - the window is still
     // open, but the last three probes failing is degradation now.
     let probes = vec![
         probe_result(T0, true),
@@ -237,7 +237,7 @@ fn a_healthy_window_ends_healthy() {
 #[test]
 fn a_window_ending_below_the_rate_degrades() {
     let watch = watched_factory().watch;
-    // One healthy probe of three: rate 0.33, below 0.8 — but only at the
+    // One healthy probe of three: rate 0.33, below 0.8 - but only at the
     // window's end; the last three were not all failures.
     let probes = vec![
         probe_result(T0, true),
@@ -249,7 +249,7 @@ fn a_window_ending_below_the_rate_degrades() {
     };
     assert!(reason.contains("success rate 0.33"), "reason: {reason}");
     // A window that ends with no probe at all has no evidence of
-    // health — degradation, not health.
+    // health - degradation, not health.
     let WatchDecision::Degraded { reason } = watch_decision(&[], T0, T_END, &watch) else {
         panic!("an unprobed window degrades at its end");
     };
@@ -265,7 +265,7 @@ fn a_window_ending_below_the_rate_degrades() {
 #[test]
 fn an_unreadable_clock_stays_watching() {
     let watch = watched_factory().watch;
-    // A clock the watch cannot read never orders a rollback — not even
+    // A clock the watch cannot read never orders a rollback - not even
     // three failing probes do.
     let probes = vec![
         probe_result("2026-12-10T09:00:00Z", false),
@@ -402,7 +402,7 @@ fn no_probe_before_the_deploy_lands_or_after_a_failed_one() {
 fn a_target_without_cd_or_workflow_or_url_is_never_watched() {
     let health = health();
     let done = HashSet::new();
-    // cd = false: the committed default — never probed.
+    // cd = false: the committed default - never probed.
     let no_cd = Factory::parse(
         watched_factory_text()
             .replace("cd = true", "cd = false")
@@ -449,7 +449,7 @@ fn a_target_without_cd_or_workflow_or_url_is_never_watched() {
 /// The watched factory's text, for the variants above.
 fn watched_factory_text() -> String {
     // Re-parse to text is overkill; the watched_factory fixture is the
-    // text below — keep one source of truth by re-deriving it.
+    // text below - keep one source of truth by re-deriving it.
     let factory = watched_factory();
     assert_eq!(factory.target.len(), 1);
     String::from(
@@ -513,8 +513,8 @@ fn a_healthy_window_confirms_the_release_live() {
         panic!("a healthy window ends in a ConfirmHealthy");
     };
     assert_eq!((repo.as_str(), tag.as_str()), (REPO, "v1.0.1"));
-    // The items of both release spans — the executor's and the
-    // ingest's — are confirmed together.
+    // The items of both release spans - the executor's and the
+    // ingest's - are confirmed together.
     assert_eq!(items, &vec![item(34), item(35)]);
 }
 
@@ -523,7 +523,7 @@ fn a_degraded_window_rolls_back_and_opens_the_issue() {
     let factory = watched_factory();
     let mut spans = active_release();
     // The previous release exists to roll back to; the last three probes
-    // failed — degradation inside the open window.
+    // failed - degradation inside the open window.
     spans.push(released("v1.0.0", "2026-12-09T08:55:00Z", 30));
     spans.push(probe(T0, 0, true));
     spans.push(probe(T0_30, 1, false));
@@ -562,7 +562,7 @@ fn a_degraded_window_rolls_back_and_opens_the_issue() {
     assert_eq!(repo.as_str(), REPO);
     assert_eq!(title, "Rollback of v1.0.1: health degraded");
     assert_eq!(dedupe, "v1.0.1");
-    // The body links the degradation and the release's items — and it
+    // The body links the degradation and the release's items - and it
     // never carries the health URL (issue #34).
     assert!(
         body.contains("success rate 0.25") || body.contains("failed"),
@@ -648,7 +648,7 @@ fn a_closed_watch_decides_no_more() {
 fn a_shadowed_probe_does_not_pin_the_live_cadence() {
     let factory = watched_factory();
     // One probe is recorded in the window, but its next slot is already
-    // taken by a settled key — a shadowed rehearsal's probe (the mode
+    // taken by a settled key - a shadowed rehearsal's probe (the mode
     // shadows probes before promotion). The live cadence advances past
     // it; the first live probe lands in slot 1 while slot 0's evidence
     // still counts.

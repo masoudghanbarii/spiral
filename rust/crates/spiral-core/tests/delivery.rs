@@ -1,4 +1,4 @@
-//! Delivery-quality sweep tests (spiral #91): the pure classifier — one
+//! Delivery-quality sweep tests (spiral #91): the pure classifier - one
 //! test per gap branch, a full-10 fixture, and the span shapes. Pure: no
 //! test spawns a process or uses the network.
 
@@ -93,7 +93,7 @@ fn a_cd_true_target_defaults_deployed_to_unobserved() {
     f.released = Some("v1".into());
     f.ci_green_on_released_tree = Some(true);
     // simulate a deploy-step target: the classifier takes has_deploy_step
-    // from the caller — same call with true exercises the deployed gate.
+    // from the caller - same call with true exercises the deployed gate.
     let v = classify(
         f.repo.as_str(),
         f.issue,

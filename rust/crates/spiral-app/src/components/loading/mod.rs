@@ -1,4 +1,4 @@
-//! spiral-app::components::loading — the motion set (issue #49, design
+//! spiral-app::components::loading - the motion set (issue #49, design
 //! system D4): the Spiral mark itself as the loading imagery, painted with
 //! the egui [`egui::Painter`], no images and no third-party crate.
 //!
@@ -19,7 +19,7 @@
 //! | [`helix_loader`]    | a long job              | 9 s loop: spin, tilt, ride, fade |
 //!
 //! All motion reads its time from `ctx.input(|i| i.time)` and the pure
-//! functions [`spin_angle`], [`reveal_angle`] and [`helix_state`] — no clock,
+//! functions [`spin_angle`], [`reveal_angle`] and [`helix_state`] - no clock,
 //! no thread, no blocking (ADR-0001 D15; the same rule the component kit
 //! paints under). Reduced motion (`set_reduced_motion`, which hosts wire to
 //! the operating system's ask) draws the static mark and a static progress
@@ -44,7 +44,7 @@ use egui::{Context, Id};
 use std::time::Duration;
 
 /// The soonest repaint the output asks for: the minimum delay across the
-/// viewports — what the module's own tests read to see who is keeping the
+/// viewports - what the module's own tests read to see who is keeping the
 /// frame loop alive (kittest's own `root_viewport_output` is private).
 #[cfg(test)]
 pub(crate) fn soonest_repaint(output: &egui::FullOutput) -> Duration {

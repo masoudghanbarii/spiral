@@ -1,4 +1,4 @@
-//! spiral-app::components::segmented — the segmented control (issue #48):
+//! spiral-app::components::segmented - the segmented control (issue #48):
 //! a surface1 track, a surface3 pill behind the selected segment, the
 //! selected segment's label in `gold300` (the others in `textSoft`, so
 //! the picked word reads first), one 28px (control.heightSm) row, track
@@ -6,7 +6,7 @@
 //! and told its selectedness to assistive tech.
 //!
 //! Returns the index of the segment clicked this frame, `None` when
-//! nothing was clicked — the caller owns the selection, so the returned
+//! nothing was clicked - the caller owns the selection, so the returned
 //! index feeds back as `selected`.
 
 use crate::theme::{self, tokens as t};

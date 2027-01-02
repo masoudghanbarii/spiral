@@ -1,0 +1,14 @@
+[package]
+name = "spiral-script"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+description = "The embedded JavaScript-subset interpreter for script automation steps and its bundled SDK seam (issue #201)"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+spiral-core = { path = "../spiral-core" }
+
+[dev-dependencies]
+spiral-test-timing = { path = "../spiral-test-timing" }

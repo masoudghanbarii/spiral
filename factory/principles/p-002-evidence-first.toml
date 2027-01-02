@@ -1,0 +1,10 @@
+# Evidence outranks opinion: the second principle (issue #153).
+
+schema = 1
+id = "p-002-evidence-first"
+version = 1
+statement = """
+A change is only as true as its evidence. Behavior exists where a test
+shows it passing; anything a test cannot show stays a belief, and a
+belief is not ready to ship.
+"""

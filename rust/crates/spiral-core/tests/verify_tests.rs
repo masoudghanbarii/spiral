@@ -8,7 +8,7 @@ use spiral_core::span::{span_id, ItemRef, Stage};
 use spiral_core::verify::{
     criteria_from_span, feedback_comment, park_comment, parse_criteria, parse_verdict,
     render_verifier_prompt, unavailable_park_comment, verdict_from_span, verdict_span, Criterion,
-    Overall, VERIFIER_PROMPT_MAX_CHARS,
+    CriterionResult, Overall, VERIFIER_PROMPT_MAX_CHARS,
 };
 
 const ITEM: &str = "masoudghanbarii/spiral#25";
@@ -145,7 +145,11 @@ fn a_json_object_surrounded_by_prose_is_found() {
     // A prose brace ahead of the verdict must not eat the real object.
     let with_prose_brace = format!(
         "The map {{a, b}} is not JSON. The real verdict:\n\n{}",
-        output(json!([{"index": 1, "pass": true, "evidence": "a"}]))
+        output(json!([
+            {"index": 1, "pass": true, "evidence": "a"},
+            {"index": 2, "pass": true, "evidence": "b"},
+            {"index": 3, "pass": true, "evidence": "c"}
+        ]))
     );
     let verdict = parse_verdict(
         &with_prose_brace,
@@ -206,6 +210,38 @@ fn a_missing_a_duplicate_and_an_unknown_index_each_give_error() {
 }
 
 #[test]
+fn a_criterion_without_a_result_gives_error_naming_the_indices() {
+    for (results, note) in [
+        (json!([]), "no result for index 1, 2, 3"),
+        (
+            json!([{"index": 2, "pass": true, "evidence": "b"}]),
+            "no result for index 1, 3",
+        ),
+    ] {
+        let verdict = parse_verdict(
+            &output(results),
+            &sample_criteria(),
+            &item(),
+            None,
+            SHA,
+            MODEL,
+        );
+        assert_eq!(verdict.overall, Overall::Error);
+        assert_eq!(verdict.note, note);
+        assert!(verdict.results.is_empty());
+    }
+}
+
+#[test]
+fn an_answered_failure_stands_when_other_criteria_are_unanswered() {
+    let agent = output(json!([{"index": 2, "pass": false, "evidence": "b"}]));
+    let verdict = parse_verdict(&agent, &sample_criteria(), &item(), None, SHA, MODEL);
+    assert_eq!(verdict.overall, Overall::Fail);
+    assert_eq!(verdict.note, "no result for index 1, 3");
+    assert_eq!(verdict.results.len(), 1);
+}
+
+#[test]
 fn no_json_and_invalid_json_give_error() {
     let verdict = parse_verdict(
         "just prose, no JSON at all",
@@ -238,13 +274,15 @@ fn empty_criteria_give_skipped() {
 fn one_failing_result_gives_fail_and_all_passing_gives_pass() {
     let failing = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
-        {"index": 2, "pass": false, "evidence": "b is missing"}
+        {"index": 2, "pass": false, "evidence": "b is missing"},
+        {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let verdict = parse_verdict(&failing, &sample_criteria(), &item(), None, SHA, MODEL);
     assert_eq!(verdict.overall, Overall::Fail);
 
     let passing = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
+        {"index": 2, "pass": true, "evidence": "b"},
         {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let verdict = parse_verdict(&passing, &sample_criteria(), &item(), None, SHA, MODEL);
@@ -254,7 +292,11 @@ fn one_failing_result_gives_fail_and_all_passing_gives_pass() {
 #[test]
 fn the_overall_enum_serialises_in_lowercase() {
     let verdict = parse_verdict(
-        &output(json!([])),
+        &output(json!([
+            {"index": 1, "pass": true, "evidence": "a"},
+            {"index": 2, "pass": true, "evidence": "b"},
+            {"index": 3, "pass": true, "evidence": "c"}
+        ])),
         &sample_criteria(),
         &item(),
         Some(1),
@@ -284,7 +326,8 @@ fn the_overall_enum_serialises_in_lowercase() {
 fn the_verdict_span_carries_the_verdict_and_its_context() {
     let agent = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
-        {"index": 2, "pass": false, "evidence": "b"}
+        {"index": 2, "pass": false, "evidence": "b"},
+        {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let verdict = parse_verdict(&agent, &sample_criteria(), &item(), Some(30), SHA, MODEL);
     let ts = "2026-12-11T00:00:00Z";
@@ -312,7 +355,7 @@ fn the_verdict_span_carries_the_verdict_and_its_context() {
     // span alone.
     assert_eq!(attrs.get("criteria"), Some(&json!(criteria)));
     let results = attrs.get("results").unwrap().as_array().unwrap();
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     assert_eq!(
         results[0],
         json!({"index": 1, "pass": true, "evidence": "a"})
@@ -336,7 +379,8 @@ fn a_verdict_span_round_trips_through_the_readers() {
     // so the judge and the report comments work from the store alone.
     let agent = output(json!([
         {"index": 1, "pass": true, "evidence": "a"},
-        {"index": 2, "pass": false, "evidence": "b"}
+        {"index": 2, "pass": false, "evidence": "b"},
+        {"index": 3, "pass": true, "evidence": "c"}
     ]));
     let criteria = sample_criteria();
     let verdict = parse_verdict(&agent, &criteria, &item(), Some(30), SHA, MODEL);
@@ -466,7 +510,7 @@ fn the_diff_is_truncated_to_the_budget_with_an_omission_note() {
         "the note renders: {prompt}"
     );
     // The kept diff is the text between the template's diff heading and
-    // the note's blank line — exactly the diff's first characters, and
+    // the note's blank line - exactly the diff's first characters, and
     // the note names how many were cut off.
     let kept_diff = prompt
         .split("## Diff\n\n")
@@ -533,4 +577,62 @@ fn the_verifier_prompt_max_chars_is_the_stock_budget() {
     // The shipped budget stays where the issue set it; a change here is
     // a factory-visible change, not an accident.
     assert_eq!(VERIFIER_PROMPT_MAX_CHARS, 60_000);
+}
+
+/// Issue #4949: a checkbox is a criterion whatever list marker carries it.
+#[test]
+fn every_list_marker_carries_a_criterion() {
+    let criteria =
+        parse_criteria("## Acceptance criteria\n- [ ] a\n+ [ ] b\n1. [ ] c\n12) [x] d\n*  [ ] e\n");
+    let texts: Vec<&str> = criteria.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["a", "b", "c", "d", "e"]);
+}
+
+/// Issue #4949: output that can be read two ways is no verdict.
+#[test]
+fn ambiguous_output_is_an_error() {
+    let read = |answer: &str| {
+        let criteria = &sample_criteria()[..1];
+        let verdict = parse_verdict(answer, criteria, &item(), None, SHA, MODEL);
+        (verdict.overall, verdict.note)
+    };
+    let pass = r#"{"results": [{"index": 1, "pass": true}]}"#;
+    let fail = r#"{"results": [{"index": 1, "pass": false}]}"#;
+    let ambiguous = [
+        format!("Shape: {pass}\nVerdict: {fail}"),
+        r#"{"results": [{"index": 1, "pass": false, "pass": true}]}"#.to_string(),
+        r#"{"results": [{"index": 1, "pass": false}], "results": []}"#.to_string(),
+        format!("Shape: {pass}\n{{\"results\": [{{\"index\": 1, \"pass\": false}},]}}"),
+        format!("Shape: {pass}\n{{\"results\": [{{\"index\": 1, \"pass\": false}}"),
+    ];
+    for answer in ambiguous {
+        let (overall, note) = read(&answer);
+        assert_eq!(overall, Overall::Error, "{answer}: {note}");
+    }
+    // The same verdict twice says one thing, and prose braces say nothing.
+    assert_eq!(read(&format!("{pass}\nAgain: {pass}")).0, Overall::Pass);
+    assert_eq!(
+        read(&format!("I read {{the diff}}. {pass}")).0,
+        Overall::Pass
+    );
+    let shape = r#"{"results": [...]}"#;
+    let prose = format!("The shape is {shape}. {pass}");
+    assert_eq!(read(&prose).0, Overall::Pass);
+}
+
+/// Issue #4949: a pass already stored over part of its criteria reads back
+/// as an error.
+#[test]
+fn a_stored_partial_pass_reads_as_error() {
+    let criteria = sample_criteria();
+    let mut verdict = parse_verdict("", &[], &item(), None, SHA, MODEL);
+    verdict.overall = Overall::Pass;
+    verdict.results = vec![CriterionResult {
+        index: 1,
+        pass: true,
+        evidence: String::new(),
+    }];
+    let span = verdict_span(&verdict, &criteria, 0, "2026-12-30T00:00:00Z", "v");
+    let read = verdict_from_span(&span).map(|verdict| verdict.overall);
+    assert_eq!(read, Some(Overall::Error));
 }

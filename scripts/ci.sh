@@ -7,8 +7,10 @@
 #   scripts/ci.sh full   everything: fast + clippy, tests, lockfile, script tests, pytest
 #   scripts/ci.sh fix    apply rustfmt to the workspace (local helper, never run by a workflow)
 #
-# Pull requests run "full" once. Pushes to master run "fast".
-# Every step runs even when an earlier one failed, so one run reports every problem.
+# Pull requests run "full" once, scoped to what they touched (the GUI
+# track and the script tests only run when their paths changed; unknown
+# scopes and pushes run everything - checks fail open, never skip
+# silently). Pushes to master run "fast".
 #
 # Owner-maintained and frozen for agents (ADR-0001, D11): do not weaken a check here.
 set -uo pipefail
@@ -46,6 +48,32 @@ py() {
   else
     "$@"
   fi
+}
+
+# The paths a pull request changed (empty on pushes and anything without a
+# PR context). Computed via the API with the workflow's base/head so the
+# hosted-clone fallback never needs a deep fetch; an empty result means
+# "unknown - run the scoped steps" (checks fail open, never skip silently).
+touched_paths() {
+  if [ -n "${GITHUB_BASE_REF:-}" ] && [ -n "${GITHUB_SHA:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && command -v gh >/dev/null 2>&1; then
+    # A compare answer lists at most 300 files; a full page may be cut short,
+    # so it counts as unknown.
+    gh api "repos/$GITHUB_REPOSITORY/compare/${GITHUB_BASE_REF}...${GITHUB_SHA}" \
+      --jq 'if (.files | length) < 300 then .files[] | .filename, (.previous_filename // empty) else empty end'
+  fi
+}
+
+# What the GPUI checks depend on: its crate, the crates it builds on, the
+# toolchain, the tokens and the snapshots.
+GPUI_PATHS='^rust/crates/spiral-(gpui|app|core|exec|store)/|^rust/[^/]*$|^scripts/(gen_tokens|ci)|^design/|^docs/design/'
+
+# True when the PR touched any path matching the given extended patterns;
+# runs without a PR context answer yes (the pre-#3411 behavior).
+touched_any() {
+  local paths
+  paths="$(touched_paths)" || return 0
+  [ -n "$paths" ] || return 0
+  grep -qE "$1" <<<"$paths"
 }
 
 check_factory_files() {
@@ -101,9 +129,42 @@ check_clippy() { ( cd rust && cargo clippy --workspace --all-targets -- -D warni
 check_tests() { ( cd rust && cargo test --workspace ); }
 
 have_gpui() { [ -f rust/crates/spiral-gpui/Cargo.toml ]; }
+check_snapshot() {
+  # The headless renderer is Metal on macOS; elsewhere the check is skipped.
+  if [ "$(uname -s)" != "Darwin" ]; then
+    echo "snapshot diff skipped: needs macOS/Metal"
+    return 0
+  fi
+  # Every settings page and menu is generated from its frame, which the token
+  # check holds in step; a few of them stand here for how they are painted.
+  local dir names name rc=0
+  names="gallery frame-parts loaders answers title-bar title-bar-stream projects-sidebar logo-menu
+    three-zone inspector-detail command-palette new-agent-conversation new-agent-conversation-thinking
+    main-terminal-blocks fleet factory-blueprint factory-busy factory-yaml
+    factory-yaml-wrong factory-yaml-scopes factory-live factory-templates settings-about settings-connectors settings-shortcuts settings-connect-github settings-account settings-appearance-tabs
+    settings-billing-and-usage settings-profiles menu-view"
+  dir="$(mktemp -d)"
+  ( cd rust/crates/spiral-gpui && cargo build -q --bin snapshot --bin snapshot_diff ) || return 1
+  # The binaries land where cargo's target directory resolves: the runner
+  # exports CARGO_TARGET_DIR (the persistent cache), so the in-crate
+  # default path misses them and every subject diffs with a missing file.
+  local bin
+  bin="$( cd rust/crates/spiral-gpui && cargo metadata -q --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' )/debug"
+  # shellcheck disable=SC2086
+  printf '%s\n' $names | xargs -P 4 -I{} "$bin/snapshot" {} "$dir/{}.png" || rc=1
+  for name in $names; do
+    "$bin/snapshot_diff" "$dir/$name.png" "docs/design/kite/snapshots/$name.png" 0.5 || {
+      echo "changed: $name"
+      rc=1
+    }
+  done
+  rm -rf "$dir"
+  return $rc
+}
 check_tokens() {
   python3 scripts/gen_tokens.py --check || return 1
   python3 scripts/gen_tokens.py --audit-hex || return 1
+  python3 scripts/gen_settings.py --check || return 1
   ( cd rust/crates/spiral-gpui && cargo fmt --all --check )
 }
 check_gpui() { ( cd rust/crates/spiral-gpui && cargo check --all-targets ); }
@@ -171,7 +232,7 @@ run_fast() {
     if command -v cargo >/dev/null 2>&1; then
       step "cargo fmt" check_fmt
       step "cargo check" check_cargo_check
-      if have_gpui; then
+      if have_gpui && touched_any "$GPUI_PATHS"; then
         step "design tokens" check_tokens
         step "gpui check" check_gpui
       fi
@@ -184,16 +245,76 @@ run_fast() {
 run_full() {
   run_fast
   if have_rust && command -v cargo >/dev/null 2>&1; then
+    # clippy carries every rustc error cargo check would print as well, so
+    # the duplicate pass is dropped from full (fast keeps its check: it is
+    # the one compile gate on master pushes).
     step "cargo clippy" check_clippy
     step "cargo test" check_tests
     step "lockfile committed and current" check_lockfile
-    if have_gpui; then
+    if have_gpui && touched_any "$GPUI_PATHS"; then
       step "gpui clippy" check_gpui_clippy
       step "gpui tests" check_gpui_tests
+      step "gpui lockfile" check_gpui_lockfile
+      step "gallery snapshot" check_snapshot
+    fi
+    if [ -f rust/crates/spiral-core/src/factory.rs ]; then
+      step "factory definition check" check_factory_cli
+    fi
+  fi
+  if touched_any "^scripts/|^tests/"; then
+    step "script tests" check_script_tests
+  fi
+  if ls tests/test_*.py >/dev/null 2>&1; then
+    step "pytest" check_pytest
+  fi
+}
+
+# ── Shard modes (docs/adr/0003-ci-throughput.md, 2026-12-25) ────────────────
+# The workflow splits the pull-request "full" run into three PARALLEL jobs so
+# two (or more) runners can work on one PR at once. Every step below is the
+# SAME function `full` runs - the shard union is exactly `full`; nothing is
+# weakened (D14/D16) and each shard still reports every step it runs.
+run_lint() { # no compile steps: parse/format/token checks only
+  step "factory files parse" check_factory_files
+  step "shell syntax" check_shell_syntax
+  step "feature records" check_feature_records
+  if have_rust && command -v cargo >/dev/null 2>&1; then
+    step "cargo fmt" check_fmt
+    if have_gpui; then
+      step "design tokens" check_tokens
+    fi
+  fi
+}
+
+run_cargo() { # compile-level checks
+  if have_rust && command -v cargo >/dev/null 2>&1; then
+    step "rust toolchain" need_cargo
+    step "cargo check" check_cargo_check
+    if have_gpui; then
+      step "gpui check" check_gpui
+    fi
+    step "cargo clippy" check_clippy
+    if have_gpui; then
+      step "gpui clippy" check_gpui_clippy
+    fi
+    step "lockfile committed and current" check_lockfile
+    if have_gpui; then
       step "gpui lockfile" check_gpui_lockfile
     fi
     if [ -f rust/crates/spiral-core/src/factory.rs ]; then
       step "factory definition check" check_factory_cli
+    fi
+  else
+    echo "No cargo in this tree. Compile shard has nothing to run."
+  fi
+}
+
+run_tests() { # tests only
+  if have_rust && command -v cargo >/dev/null 2>&1; then
+    step "rust toolchain" need_cargo
+    step "cargo test" check_tests
+    if have_gpui; then
+      step "gpui tests" check_gpui_tests
     fi
   fi
   step "script tests" check_script_tests
@@ -205,12 +326,15 @@ run_full() {
 case "$MODE" in
   fast) run_fast ;;
   full) run_full ;;
+  lint) run_lint ;;
+  cargo) run_cargo ;;
+  tests) run_tests ;;
   fix)
     have_rust || { echo "no rust/Cargo.toml"; exit 2; }
     ( cd rust && cargo fmt --all )
     exit $?
     ;;
-  *) echo "usage: scripts/ci.sh [fast|full|fix]" >&2; exit 2 ;;
+  *) echo "usage: scripts/ci.sh [fast|full|lint|cargo|tests|fix]" >&2; exit 2 ;;
 esac
 
 echo

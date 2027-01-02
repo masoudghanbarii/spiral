@@ -1,4 +1,4 @@
-//! spiral_core::defects — escaped-defect linking (ADR-0001 D8.7, issue
+//! spiral_core::defects - escaped-defect linking (ADR-0001 D8.7, issue
 //! #35). The only honest grade for the verifier is what happens after
 //! shipping: a reopened issue, a revert PR, or a new issue that references
 //! a shipped one is linked back to the item that shipped it.
@@ -12,7 +12,7 @@
 //!   - [`escaped_defect_span`], the span one link becomes on its cause
 //!     item, stamped by the caller like any core span.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2).
 
 use crate::span::{span_id, ItemRef, Span, Stage};
@@ -20,18 +20,18 @@ use crate::state::ItemView;
 use std::collections::{BTreeMap, HashSet};
 
 /// One escaped-defect link (ADR-0001 D8.7, issue #35): later evidence of
-/// a defect (`evidence`, a GitHub number — the reopened issue's own
+/// a defect (`evidence`, a GitHub number - the reopened issue's own
 /// number, the follow-up issue's number, or the revert PR's number) tied
 /// back to the item that shipped it (`cause`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefectLink {
     /// The item whose run shipped the defect.
     pub cause: ItemRef,
-    /// The later evidence: its GitHub number on `cause.repo` — a
+    /// The later evidence: its GitHub number on `cause.repo` - a
     /// follow-up issue, a revert PR, or, for [`LinkKind::Reopened`], the
     /// cause issue's own number.
     pub evidence: u64,
-    /// How the defect escaped — see [`LinkKind`].
+    /// How the defect escaped - see [`LinkKind`].
     pub kind: LinkKind,
 }
 
@@ -115,14 +115,14 @@ pub fn issue_refs(text: &str) -> Vec<u64> {
 /// have no spans and make no links.
 ///
 /// The rules:
-/// 1. `reopened` — an item has `issue_reopened` after `pr_merged`; the
+/// 1. `reopened` - an item has `issue_reopened` after `pr_merged`; the
 ///    cause is the item itself.
-/// 2. `follow_up` — an `issue_seen` span on another item of the same
+/// 2. `follow_up` - an `issue_seen` span on another item of the same
 ///    repo references a shipped item's number, and its title or body
 ///    names the regression (`regression`, `regressed`, `broke`,
 ///    `broken`, `bug`, `revert`, case-insensitive); the cause is the
 ///    referenced item.
-/// 3. `reverted` — a `revert_merged` span references a shipped item's
+/// 3. `reverted` - a `revert_merged` span references a shipped item's
 ///    issue number or its pull request number; the cause is that item.
 pub fn link_defects(
     views: &[(ItemRef, ItemView)],
@@ -185,7 +185,7 @@ pub fn link_defects(
         }
     }
 
-    // Rule 3: a merged revert that references the shipped item — by
+    // Rule 3: a merged revert that references the shipped item - by
     // issue number, or by the pull request number of its merge.
     for span in fleet_spans {
         if span.kind != "revert_merged" {
@@ -230,7 +230,7 @@ fn push(
     }
 }
 
-/// The item's newest `pr_merged` span: `(ts, attrs.pr)` — the facts the
+/// The item's newest `pr_merged` span: `(ts, attrs.pr)` - the facts the
 /// revert rule reads against. `None` when the item never merged.
 fn latest_merge(spans: &[Span]) -> Option<(&Span, Option<u64>)> {
     spans
@@ -359,7 +359,7 @@ pub fn merged_sha(spans: &[Span]) -> Option<String> {
 }
 
 /// The acceptance-criteria body of an item: `attrs.body` of its newest
-/// `issue_seen` span — the issue's own body, as the ingest cut it
+/// `issue_seen` span - the issue's own body, as the ingest cut it
 /// (issue #35).
 pub fn issue_body(spans: &[Span]) -> Option<String> {
     spans

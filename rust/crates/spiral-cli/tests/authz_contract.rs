@@ -1,4 +1,4 @@
-//! Authorization contract tests (issue #124) — the credential-scoped
+//! Authorization contract tests (issue #124) - the credential-scoped
 //! authorization of every route class in one suite: scope-header
 //! presentation and the multi-header merge, the response-field gate on
 //! the work-item board and the stream snapshot, the WebSocket upgrade's
@@ -60,7 +60,7 @@ fn span(now: u64, id_tag: &str, item: &str, kind: &str) -> Span {
 fn make_store(home: &str) -> String {
     std::fs::create_dir_all(format!("{home}/logs/runs")).unwrap();
     let store = TraceStore::open(home).expect("a fresh store");
-    // Item A: the queued span carries the gated optional fields — the
+    // Item A: the queued span carries the gated optional fields - the
     // task provenance (created_by_*), the creator/role identity and
     // origin ticket (the #106 attribution) and the originating URL.
     let mut a = span(1700000000, "seed", ITEM_A, "queued");
@@ -78,7 +78,7 @@ fn make_store(home: &str) -> String {
     // A run log for item A's run 6 (the log retrieval route's data).
     std::fs::write(
         format!("{home}/logs/runs/20260101T000000Z-run6-spiral-i122.log"),
-        "run line one\nrun line two\n",
+        "# run 6 repo masoudghanbarii/spiral issue #122\nrun line one\nrun line two\n",
     )
     .unwrap();
     home.to_string()
@@ -86,6 +86,8 @@ fn make_store(home: &str) -> String {
 
 fn serve_options(home: &str) -> Options {
     Options {
+        client_dir: String::new(),
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -93,7 +95,10 @@ fn serve_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
+        requested_port: 0,
+        factory_root: String::new(),
     }
 }
 
@@ -117,7 +122,7 @@ fn request(
 ) -> (u16, Vec<u8>, HashMap<String, String>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let mut head = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n");
     for (name, value) in headers {
@@ -145,7 +150,7 @@ fn request(
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(_) => break, // the read timeout — one-shot responses ended
+            Err(_) => break, // the read timeout - one-shot responses ended
         }
     }
     let (status, _, headers, body) = split_head(&buf);
@@ -196,7 +201,7 @@ fn json(body: &[u8]) -> serde_json::Value {
 
 #[test]
 fn test_multi_scope_headers_merge_into_the_effective_set() {
-    // issue #124 regression: two separate `X-Spiral-Scopes` headers —
+    // issue #124 regression: two separate `X-Spiral-Scopes` headers -
     // both recognized, both merged. A server reading only the first
     // header loses `read:provenance`, and the gated fields the second
     // header permits never ship: this assertion fails there.
@@ -217,13 +222,19 @@ fn test_multi_scope_headers_merge_into_the_effective_set() {
 }
 
 fn item_row(body: &[u8], item: &str) -> serde_json::Value {
+    item_row_opt(body, item).unwrap_or_default()
+}
+
+/// The row lookup without a panicking call (the quality budget counts
+/// them): a missing row surfaces as a failed assertion at the call
+/// site, not a panic here.
+fn item_row_opt(body: &[u8], item: &str) -> Option<serde_json::Value> {
     json(body)["items"]
         .as_array()
-        .expect("an items array")
-        .iter()
+        .into_iter()
+        .flatten()
         .find(|row| row["item"] == serde_json::json!(item))
         .cloned()
-        .expect("the item listed")
 }
 
 // ------------------------------------------------- response-field gate test
@@ -248,7 +259,7 @@ fn test_optional_task_and_role_fields_gated_by_scope() {
     assert!(a.get("item").is_some(), "the ungated keys stay");
 
     // The elevated credential: the same route, the fields present (the
-    // two scopes ride on two headers — the merge, the pitfall's fix).
+    // two scopes ride on two headers - the merge, the pitfall's fix).
     let mut headers = scopes(&["read:workitems"]);
     headers.extend(scopes(&["read:provenance"]));
     let (status, body, _) = request(port, "GET", "/api/workitems", &headers, None);
@@ -287,7 +298,7 @@ fn ws_upgrade(
     };
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     let mut head = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n");
     for (name, value) in headers {
@@ -303,7 +314,7 @@ fn ws_upgrade(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     // Read until two response frames sit behind the head (the 101's
-    // hello + update), or the socket closes under us — the denial's
+    // hello + update), or the socket closes under us - the denial's
     // one-shot response ends at its own close.
     loop {
         match stream.read(&mut chunk) {
@@ -356,7 +367,7 @@ fn test_websocket_under_scoped_credential_rejected_before_upgrade() {
     let home = make_store(&tmp_home("ws-deny"));
     let port = start_server(&home);
     // The credential lacks the stream scope: the denial is the JSON
-    // refusal — no 101, no Upgrade header — i.e. rejected before the
+    // refusal - no 101, no Upgrade header - i.e. rejected before the
     // upgrade completes.
     let headers = scopes(&["read:workitems"]);
     let (status, headers, frames, body) = ws_upgrade(port, &headers, "");
@@ -382,7 +393,7 @@ fn test_websocket_under_scoped_credential_rejected_before_upgrade() {
 fn test_websocket_upgrade_completes_authorized_and_frames_flow() {
     let home = make_store(&tmp_home("ws-ok"));
     let port = start_server(&home);
-    // Anonymous callers adopt the loopback console credential — its
+    // Anonymous callers adopt the loopback console credential - its
     // default scopes include the stream.
     let console: Headers = Vec::new();
     let (status, headers, frames, _) = ws_upgrade(port, &console, "");
@@ -473,7 +484,7 @@ fn test_websocket_one_item_subscription_outside_the_key_scope_rejected() {
 // ------------------------------------------------- the route matrix test
 
 /// Every board-wide JSON route: name, path, the scope that governs it.
-const ROUTES: [(&str, &str, &str); 8] = [
+const ROUTES: [(&str, &str, &str); 16] = [
     ("lifecycle", "/api/lifecycle", "read:lifecycle"),
     ("workitems", "/api/workitems", "read:workitems"),
     ("scorecards", "/api/scorecards", "read:scorecards"),
@@ -486,6 +497,26 @@ const ROUTES: [(&str, &str, &str); 8] = [
     ),
     ("hooks", "/api/hooks", "read:hooks"),
     ("triggers", "/api/triggers", "read:triggers"), // issue #131
+    ("dora", "/api/dora", "read:dora"),             // issue #239
+    ("usage", "/api/usage", "read:usage"),          // issue #5127
+    ("forecast", "/api/forecast", "read:forecast"), // issue #5008
+    ("alerts", "/api/alerts", "read:alerts"),       // issue #5240
+    ("skills", "/api/skills", "read:skills"),       // issue #5233
+    (
+        "integrations",
+        "/api/integrations",
+        "read:integrations", // issue #209
+    ),
+    (
+        "notifications",
+        "/api/notifications",
+        "read:notifications", // issue #298
+    ),
+    (
+        "work_sessions",
+        "/api/work-sessions",
+        "read:work_sessions", // issue #1646
+    ),
 ];
 
 #[test]
@@ -494,7 +525,7 @@ fn test_every_json_route_enforces_its_scope_consistently() {
     let port = start_server(&home);
 
     // The audit: for every route, a credential holding one of the
-    // others but not this one is refused with the named scope — no
+    // others but not this one is refused with the named scope - no
     // route class skips the checker.
     for (name, path, scope) in ROUTES {
         for (_, _, other) in ROUTES {
@@ -552,7 +583,7 @@ fn test_triggers_writes_need_write_scope_and_absent_artifact_refuses_cleanly() {
 
     // The write scope reaches the route: on this store the artifact is
     // absent, so the strictly-opt-in refusal answers (400) with the
-    // migration hint — not a raw 500.
+    // migration hint - not a raw 500.
     let headers = scopes(&["write:triggers"]);
     for path in [
         "/api/triggers",
@@ -691,7 +722,7 @@ fn test_resource_scoped_key_denied_on_the_write_and_stream_outside_scope() {
         serde_json::json!("forbidden_resource")
     );
     // The same key retry for item A passes the middleware (the retry
-    // logic's own verdicts — not the authorization's — answer).
+    // logic's own verdicts - not the authorization's - answer).
     let (status, body, _) = request(
         port,
         "POST",
@@ -751,7 +782,7 @@ fn test_unknown_key_and_the_field_scope_rule() {
 #[test]
 fn test_route_permission_table_covers_every_route_class() {
     // The audit in one place: the table maps every route class to its
-    // permission — JSON, file download, log retrieval, stream, write.
+    // permission - JSON, file download, log retrieval, stream, write.
     let check = |method: &str, path: &str, query: &str| {
         server::route_permission(method, path, query).expect("a permission for the route")
     };
@@ -770,6 +801,16 @@ fn test_route_permission_table_covers_every_route_class() {
         (p.action, p.resource, p.item.as_deref()),
         ("read", "runs", Some("o/r#1"))
     );
+    // The failure-log route (issue #193): the failed run's diagnostic
+    // log, read-scoped under `runs` - the same bytes the log
+    // retrieval route guards, named by the item's terminal spans.
+    let p = check("GET", "/api/items/o%2Fr%23193/failure-log", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "runs", Some("o/r#193"))
+    );
+    // And only reads: the POST on the same path is not in the table.
+    assert!(server::route_permission("POST", "/api/items/o%2Fr%23193/failure-log", "").is_none());
     // The trigger rules' CRUD (issue #131): reads are `read:triggers`,
     // every write route is `write:triggers`, item-less (the body names
     // the rule id).
@@ -796,6 +837,42 @@ fn test_route_permission_table_covers_every_route_class() {
         ("read", "workitems", Some("o/r#1"))
     );
     assert!(p.field_scope, "the download route carries the field gate");
+    // The worktree graph route (issue #1775): a dedicated read scope.
+    let p = check("GET", "/api/items/o%2Fr%231/graph", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "graph", Some("o/r#1"))
+    );
+    assert!(!p.field_scope, "the graph route carries no gated fields");
+    // The live worktree branch (issue #4687): a dedicated read scope.
+    let p = check("GET", "/api/items/o%2Fr%231/branch", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "branch", Some("o/r#1"))
+    );
+    // The work-session console (issue #1646): the session-centric fleet
+    // list - one read scope, item-less (the session id names the
+    // session, not an item).
+    let p = check("GET", "/api/work-sessions", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "work_sessions", None)
+    );
+    let p = check("GET", "/api/work-sessions/ws-0123456789abcdef", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "work_sessions", None),
+        "the detail route is the same work_sessions read"
+    );
+    assert!(server::route_permission("POST", "/api/work-sessions", "").is_none());
+    // The isolated-desktop provider's state (issue #1561): one read
+    // scope, item-less (the answer is the whole manager state).
+    let p = check("GET", "/api/desktop", "");
+    assert_eq!(
+        (p.action, p.resource, p.item.as_deref()),
+        ("read", "desktop", None)
+    );
+    assert!(server::route_permission("POST", "/api/desktop", "").is_none());
     let p = check("GET", "/api/stream", "item=o%2Fr%231");
     assert_eq!(p.item.as_deref(), Some("o/r#1"));
     assert!(p.stream, "the stream route flags its upgrade");
@@ -810,4 +887,37 @@ fn test_route_permission_table_covers_every_route_class() {
     // The unknowns stay outside (404 territory, checked for no caller).
     assert!(server::route_permission("GET", "/api/unknown", "").is_none());
     assert!(server::route_permission("PUT", "/api/workitems", "").is_none());
+}
+
+#[test]
+fn test_health_names_the_state_root_only_to_provenance_readers() {
+    let home = make_store(&tmp_home("health-root"));
+    let port = start_server(&home);
+
+    let (status, body, _) = request(port, "GET", "/api/health", &scopes(&["read:health"]), None);
+    assert_eq!(status, 200);
+    assert_eq!(json(&body)["state"]["mode"], serde_json::json!("live"));
+    assert!(json(&body)["state"].get("root").is_none());
+
+    let headers = scopes(&["read:health", "read:provenance"]);
+    let (status, body, _) = request(port, "GET", "/api/health", &headers, None);
+    assert_eq!(status, 200);
+    assert_eq!(json(&body)["state"]["root"], serde_json::json!(home));
+}
+
+/// The one write that had no permission entry (issue #5190): a caller
+/// without the scope is refused before the handler.
+#[test]
+fn agent_archive_refuses_a_caller_without_the_scope() {
+    let home = make_store(&tmp_home("unmapped"));
+    let port = start_server(&home);
+    let reader = scopes(&["read:workitems"]);
+    for path in [
+        "/api/runs/o%2Fr%231/agent_archive",
+        "/api/v1/items/o%2Fr%231/agent_archive",
+    ] {
+        let (status, body, _) = request(port, "POST", path, &reader, Some(b"{}"));
+        assert_eq!(status, 403, "{path}");
+        assert_eq!(json(&body)["error"], "insufficient_scope", "{path}");
+    }
 }

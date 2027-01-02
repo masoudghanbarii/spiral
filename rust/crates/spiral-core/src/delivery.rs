@@ -1,4 +1,4 @@
-//! spiral_core::delivery — the Delivery Quality Score (DQS) policy
+//! spiral_core::delivery - the Delivery Quality Score (DQS) policy
 //! (spiral #91): per closed issue, two points per verified delivery gate
 //! and a named gap for every failed one.
 //!
@@ -7,15 +7,15 @@
 //!   - D2 released: some release's target commit descends from the merge
 //!     commit (compare `ahead` or identical);
 //!   - D3 deployed: the repo's `deployed` marker (when the target ships a
-//!     deploy step — `cd = true`) descends from the merge commit;
+//!     deploy step - `cd = true`) descends from the merge commit;
 //!     targets without a deploy step scale the maximum by two points;
 //!   - D4 verified at ship: a green FULL `ci` run exists on the released
 //!     tree (incl. the landed-commit proof run);
 //!   - D5 runtime-asserted: the issue's surface probe returned 200
-//!     (optional — `None` skips the check and its points, scaling the
+//!     (optional - `None` skips the check and its points, scaling the
 //!     maximum like D3).
 //!
-//! Pure: facts in, score and gaps out — the GitHub reads and probes live
+//! Pure: facts in, score and gaps out - the GitHub reads and probes live
 //! in spiral-exec::deliveries (issue #91).
 
 use crate::span::{Span, Stage};
@@ -54,14 +54,14 @@ pub struct DeliveryGap {
 }
 
 /// The collected facts for one closed issue. `None` facts are gates the
-/// sweep could not observe (e.g. no deploy step, no probe URL) — they
+/// sweep could not observe (e.g. no deploy step, no probe URL) - they
 /// scale the maximum instead of failing the issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryFact {
     pub repo: String,
     pub issue: u64,
     /// The squashed/merge commit resolved for the issue (`None` = the
-    /// issue never landed a merge on master — the worst gap).
+    /// issue never landed a merge on master - the worst gap).
     pub merge_sha: Option<String>,
     pub master_tip_sha: String,
     /// `true` when the merge commit is contained in the master tip
@@ -208,7 +208,7 @@ fn attrs(extra: &[(&str, serde_json::Value)]) -> Map<String, serde_json::Value> 
     map
 }
 
-/// `delivery_verified` — a closed issue passed every applied gate at the
+/// `delivery_verified` - a closed issue passed every applied gate at the
 /// observed DQS.
 pub fn delivery_verified_span(
     ts: &str,
@@ -232,7 +232,7 @@ pub fn delivery_verified_span(
     )
 }
 
-/// `delivery_gap` — one or more gates failed; the gaps list names them.
+/// `delivery_gap` - one or more gates failed; the gaps list names them.
 pub fn delivery_gap_span(
     ts: &str,
     factory_version: &str,
@@ -270,7 +270,7 @@ pub fn delivery_gap_span(
 
 /// The per-issue delivery-quality rows, folded from the delivery spans
 /// the sweep appended (kind `delivery_verified` / `delivery_gap`):
-/// `[{item, dqs, max, gaps}]` — the lifecycle API's
+/// `[{item, dqs, max, gaps}]` - the lifecycle API's
 /// `delivery_quality` section and the metrics distribution both read
 /// this shape (issue #93).
 pub fn delivery_quality_rows(spans: &[Span]) -> Vec<serde_json::Value> {
