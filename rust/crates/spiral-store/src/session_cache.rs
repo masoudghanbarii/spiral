@@ -185,9 +185,28 @@ impl SessionCache {
     /// session's items is the store's answer); the reaper only holds
     /// the budget.
     pub fn reap_settled(&self, settled: &[String], budget: usize) -> usize {
+        self.reap_settled_exempt(settled, budget, &std::collections::BTreeSet::new())
+    }
+
+    /// The hold-aware reaper (issue #5965): identical to [`Self::reap_settled`],
+    /// but never evicts a session (or work item) named in `exempt` - the
+    /// active operator holds (`parked` or `snoozed`). Exempt entries do
+    /// not consume `budget`: the budget counts only non-exempt evictions,
+    /// and held entries survive even when `budget` is smaller than the
+    /// settled list.
+    pub fn reap_settled_exempt(
+        &self,
+        settled: &[String],
+        budget: usize,
+        exempt: &std::collections::BTreeSet<String>,
+    ) -> usize {
         let mut inner = self.lock();
         let mut evicted = 0usize;
-        for session in settled.iter().take(budget) {
+        for session in settled
+            .iter()
+            .filter(|session| !exempt.contains(*session))
+            .take(budget)
+        {
             let had = inner.entries.keys().any(|(s, _)| s == session);
             inner.entries.retain(|(s, _), _| s != session);
             if had {

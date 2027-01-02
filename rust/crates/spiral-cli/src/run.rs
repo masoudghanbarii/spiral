@@ -232,6 +232,19 @@ pub fn run(flags: &[String]) -> i32 {
             eprintln!("spiral run: trace maintenance: {e}");
         }
 
+        // Snooze expiry (issue #5965): sweep the durable hold store on
+        // every daemon pass (startup pass included), before the fold
+        // feeds ingest, reconcile and decide. Iterates held records, not
+        // listed items, so a snooze on an unlisted item still emits its
+        // transition span and re-lists the item.
+        let sweep_now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        if let Err(e) = spiral_store::operator_hold_store::sweep_snooze_expiry(&store, sweep_now_ms)
+        {
+            eprintln!("spiral run: snooze expiry sweep: {e}");
+        }
+
         let gh = GhCli::new();
         if let Ok(views) = views_from_store(&store) {
             let report = ingest_github(
