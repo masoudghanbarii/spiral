@@ -103,82 +103,134 @@ impl StoreHealth {
 /// Compute a store's health from the file on disk (issue #6073). Pure
 /// read: never creates, opens for write, truncates or modifies `path`.
 pub fn classify_store(path: &Path) -> StoreHealth {
+    classify_inner(path, None).0
+}
+
+/// One-pass health classification and span-id dedup lookup for the append
+/// path (issue #6073): reads and parses the file only once per append so
+/// dedup and validation never double the scan cost on long histories.
+pub(crate) fn classify_for_append(path: &Path, span_id: &str) -> (StoreHealth, bool) {
+    classify_inner(path, Some(span_id))
+}
+
+fn classify_inner(path: &Path, dedup_id: Option<&str>) -> (StoreHealth, bool) {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return StoreHealth::Absent,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (StoreHealth::Absent, false),
         Err(e) => {
-            return StoreHealth::Unreadable {
-                reason: format!("could not stat {}: {e}", path.display()),
-            };
+            return (
+                StoreHealth::Unreadable {
+                    reason: format!("could not stat {}: {e}", path.display()),
+                },
+                false,
+            );
         }
     };
     if !meta.is_file() {
-        return StoreHealth::Corrupt {
-            reason: "store path is not a regular file".to_string(),
-        };
+        return (
+            StoreHealth::Corrupt {
+                reason: "store path is not a regular file".to_string(),
+            },
+            false,
+        );
     }
     // No read bits set means no ordinary reader can open it; check before
     // reading so even a privileged process reports the truth.
     if meta.permissions().mode() & 0o444 == 0 {
-        return StoreHealth::Unreadable {
-            reason: "store file has no read permission bits".to_string(),
-        };
+        return (
+            StoreHealth::Unreadable {
+                reason: "store file has no read permission bits".to_string(),
+            },
+            false,
+        );
     }
     let size = meta.len();
     if size == 0 {
-        return StoreHealth::Corrupt {
-            reason: "zero-byte store file (empty or truncated, not a fresh store)".to_string(),
-        };
+        return (
+            StoreHealth::Corrupt {
+                reason: "zero-byte store file (empty or truncated, not a fresh store)".to_string(),
+            },
+            false,
+        );
     }
     if size > MAX_STORE_BYTES {
-        return StoreHealth::Corrupt {
-            reason: format!("store file is {size} bytes, over the {MAX_STORE_BYTES}-byte limit"),
-        };
+        return (
+            StoreHealth::Corrupt {
+                reason: format!(
+                    "store file is {size} bytes, over the {MAX_STORE_BYTES}-byte limit"
+                ),
+            },
+            false,
+        );
     }
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) => {
-            return StoreHealth::Unreadable {
-                reason: format!("could not read {}: {e}", path.display()),
-            };
+            return (
+                StoreHealth::Unreadable {
+                    reason: format!("could not read {}: {e}", path.display()),
+                },
+                false,
+            );
         }
     };
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) => text,
         Err(e) => {
-            return StoreHealth::Corrupt {
-                reason: format!("store is not valid UTF-8: {e}"),
-            };
+            return (
+                StoreHealth::Corrupt {
+                    reason: format!("store is not valid UTF-8: {e}"),
+                },
+                false,
+            );
         }
     };
     if !text.ends_with('\n') {
-        return StoreHealth::Corrupt {
-            reason: "store does not end with a newline (truncated mid-line)".to_string(),
-        };
+        return (
+            StoreHealth::Corrupt {
+                reason: "store does not end with a newline (truncated mid-line)".to_string(),
+            },
+            false,
+        );
     }
     let mut span_count = 0usize;
+    let mut found_id = false;
     for (idx, line) in text.lines().enumerate() {
         if line.is_empty() {
             continue;
         }
         match parse_line(line) {
-            Ok(_) => span_count += 1,
+            Ok(span) => {
+                if dedup_id.is_some_and(|want| span.id == want) {
+                    found_id = true;
+                }
+                span_count += 1;
+            }
             Err(e) => {
-                return StoreHealth::Corrupt {
-                    reason: format!("line {} is not a valid span: {e}", idx + 1),
-                };
+                return (
+                    StoreHealth::Corrupt {
+                        reason: format!("line {} is not a valid span: {e}", idx + 1),
+                    },
+                    false,
+                );
             }
         }
     }
     if span_count == 0 {
-        return StoreHealth::Corrupt {
-            reason: "store holds no span records".to_string(),
-        };
+        return (
+            StoreHealth::Corrupt {
+                reason: "store holds no span records".to_string(),
+            },
+            false,
+        );
     }
-    StoreHealth::Readable {
-        size_bytes: size,
-        span_count,
-    }
+    (
+        StoreHealth::Readable {
+            size_bytes: size,
+            span_count,
+        },
+        found_id,
+    )
 }
 
 /// Typed refusal returned when an append targets an unreadable or corrupt

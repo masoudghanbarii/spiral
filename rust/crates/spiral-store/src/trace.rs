@@ -24,7 +24,8 @@
 
 use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};
 use crate::trace_health::{
-    classify_store, delete_store_path, quarantine_store, reset_store_path, QUARANTINE_DIR,
+    classify_for_append, classify_store, delete_store_path, quarantine_store, reset_store_path,
+    QUARANTINE_DIR,
 };
 pub use crate::trace_health::{
     QuarantineError, QuarantineReport, ResetStoreReport, StoreHealth, StoreWriteRefusal,
@@ -290,7 +291,7 @@ impl TraceStore {
         // Unreadable or corrupt stores (including zero-byte and oversized
         // files) refuse the write with a typed error and keep their bytes
         // untouched; only `absent` or `readable` stores may be written.
-        let health = classify_store(&path);
+        let (health, duplicate) = classify_for_append(&path, &span.id);
         if health.is_blocked() {
             let reason = health
                 .reason()
@@ -302,7 +303,7 @@ impl TraceStore {
                 reason,
             }));
         }
-        if self.has_id(&path, &span.id)? {
+        if duplicate {
             return Ok(AppendStatus::Duplicate);
         }
         // `mode` applies only when the file is created here (ADR-0001 D12).
@@ -418,28 +419,6 @@ impl TraceStore {
             Some(ownership) => Ok(ownership.epoch == stamped),
             None => Ok(true),
         }
-    }
-
-    /// Whether a parsed span in the file already carries this id. Lines
-    /// that do not parse cannot match: they are malformed, and their id -
-    /// if any - is not schema-valid enough to read.
-    fn has_id(&self, path: &Path, id: &str) -> io::Result<bool> {
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io::Error::new(e.kind(), e.to_string())),
-        };
-        for line in content.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(other) = parse_line(line) {
-                if other.id == id {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
     }
 
     /// Everything about one work item. An item never seen returns an empty
