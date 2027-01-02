@@ -7,8 +7,9 @@
 //!
 //! The load effects from the core run on one [`shell`] background reader
 //! thread, which reads the trace store through `spiral-store` and answers
-//! with messages. It never writes anything (the app never writes to the
-//! trace store, ADR-0001 D15): a store whose `traces/` directory does not
+//! with messages. Outside append-only startup phase spans on a background
+//! thread (issue #5165, see `startup`), it never writes to the trace
+//! store (ADR-0001 D15): a store whose `traces/` directory does not
 //! exist yet is simply read as an empty fleet, and the central panel
 //! shows "No traces yet. Run `spiral ingest`."
 //!
@@ -28,6 +29,7 @@ pub mod onboarding;
 /// The app's own settings file (issue #50): `settings.json` under the
 /// Spiral home, the one file onboarding ever writes.
 pub mod settings;
+pub mod startup;
 pub mod theme;
 pub mod ui;
 

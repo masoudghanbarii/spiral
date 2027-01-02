@@ -8,12 +8,14 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{OpenUrl, ViewportBuilder};
 
 use spiral_core::app::{update, AppState, Effect, Msg};
 
+use crate::startup;
 use crate::theme;
 use crate::ui;
 use crate::worker;
@@ -38,10 +40,16 @@ struct Shell {
     /// onboarding ever writes, written on this thread so the reader
     /// stays read-only (ADR-0001 D15).
     home: PathBuf,
+    /// Startup sequence and secret-store probe state (issue #5165). The
+    /// window and fleet view never wait on it; probes run on workers.
+    startup: startup::StartupController,
+    window_marked: bool,
+    first_paint_marked: bool,
 }
 
 /// Open the window: run the [`Shell`] until it is closed.
 pub fn run() -> eframe::Result {
+    let process_started = Instant::now();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Spiral")
@@ -51,13 +59,13 @@ pub fn run() -> eframe::Result {
     eframe::run_native(
         "Spiral",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             // Dark theme, whatever the operating system's taste.
             cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
             // The design-system theme (issue #47): fonts, surfaces,
             // tokens — applied once, right here, at startup.
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(Shell::new()))
+            Ok(Box::new(Shell::new(process_started)))
         }),
     )
 }
@@ -71,10 +79,26 @@ impl Shell {
     /// here, once, before anything paints: `Msg::SettingsLoaded` decides
     /// through the fold whether a first launch opens on onboarding
     /// (issue #50) and asks for the shells read right away.
-    fn new() -> Shell {
+    fn new(process_started: Instant) -> Shell {
         let (effects, effects_rx) = mpsc::channel();
         let (msgs_tx, msgs) = mpsc::channel();
         let home = spiral_store::trace::spiral_home();
+
+        // Startup cleanup and the launch-loop check are local file ops;
+        // NO secret access happens here — before window creation and
+        // first paint (issue #5165). The probe starts from `ui` after
+        // the first paint has completed, on background workers.
+        let startup = startup::StartupController::boot(
+            &home,
+            process_started,
+            startup::StartupConfig::from_env(),
+            Arc::new(startup::SystemSecretBackend::default()),
+            startup::DEFAULT_SECRET_KEYS
+                .iter()
+                .map(|k| (*k).to_owned())
+                .collect(),
+            Arc::new(startup::TraceSpanSink::new(&home)),
+        );
 
         let reader_home = home.clone();
         std::thread::Builder::new()
@@ -100,6 +124,9 @@ impl Shell {
             effects,
             msgs,
             home,
+            startup,
+            window_marked: false,
+            first_paint_marked: false,
         }
     }
 
@@ -146,6 +173,11 @@ impl eframe::App for Shell {
     /// The bookkeeping pass: one tick, the reader thread's answers, the
     /// new effects they release to the reader thread. No painting here.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.window_marked {
+            self.window_marked = true;
+            self.startup.on_window_created();
+        }
+        self.startup.poll();
         for effect in update(&mut self.state, Msg::Tick(now_secs())) {
             self.carry(effect, ctx);
         }
@@ -163,11 +195,30 @@ impl eframe::App for Shell {
     /// does outside the screens.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         theme::paint_focus_ring(ui.ctx());
+        if let Some(diagnostic) = self.startup.diagnostic() {
+            if startup::paint_diagnostic(ui, &diagnostic) {
+                self.startup.retry_probe();
+            }
+        }
         for msg in ui::paint(&self.state, ui) {
             for effect in update(&mut self.state, msg) {
                 self.carry(effect, ui.ctx());
             }
         }
+        // ORDERING INVARIANT (#5165): window creation and first paint
+        // complete before any secret-store access. The probe is kicked
+        // off only here, after the fleet view has painted; the window
+        // thread never awaits a secret worker.
+        if !self.first_paint_marked {
+            self.first_paint_marked = true;
+            self.startup.on_first_paint();
+        }
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        self.startup.mark_clean_exit();
     }
 }
 

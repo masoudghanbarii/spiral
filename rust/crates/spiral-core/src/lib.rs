@@ -41,6 +41,7 @@ pub mod scorecard;
 pub mod signatures;
 pub mod span;
 pub mod stage_history;
+pub mod startup;
 pub mod state;
 pub mod stdout_sanitizer;
 pub mod stuck;

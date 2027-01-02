@@ -799,6 +799,7 @@ pub struct AgentDashboard {
 impl AgentDashboard {
     /// Binds (bind, port) after refusing foreign binds (exit 2).
     pub fn new(bind: &str, port: i64, options: Options) -> Result<AgentDashboard, StartError> {
+        let started = std::time::Instant::now();
         let bind =
             resolve_bind_result(bind).map_err(|_| StartError::ForeignBind(bind.to_string()))?;
         if !(0..=65535).contains(&port) {
@@ -811,6 +812,7 @@ impl AgentDashboard {
         bound_opts.bind = bind.clone();
         let listener = TcpListener::bind((bind.as_str(), port as u16))
             .map_err(|e| StartError::OSError(format!("{}", e)))?;
+        emit_serve_startup_spans(&bound_opts, started);
         Ok(AgentDashboard {
             listener,
             options: Arc::new(bound_opts),
@@ -1067,6 +1069,155 @@ fn api_lifecycle(options: &Options) -> Vec<u8> {
         payload.to_string().as_bytes(),
         "application/json; charset=utf-8",
     )
+}
+
+/// GET /api/startup (issue #5165) — startup readiness and the startup
+/// phase spans recorded in the trace store, readable from the loopback
+/// dashboard. Never crash the server on bad data.
+fn api_startup(options: &Options) -> Vec<u8> {
+    let payload = startup_payload(&options.home);
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
+
+/// The JSON body behind `GET /api/startup`: every `startup_phase` span in
+/// the fleet trace files (capped to the newest 64), whether a secret-store
+/// probe step is still pending without a resolution, and which named
+/// phases have reported.
+pub fn startup_payload(home: &str) -> Value {
+    let home = if home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(home)
+    };
+    let store = match TraceStore::open(&home) {
+        Ok(store) => store,
+        Err(e) => {
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("trace store: {e}"),
+                "pending": false,
+                "spans": [],
+            });
+        }
+    };
+    let mut startup_spans: Vec<Span> = store
+        .fleet_spans()
+        .into_iter()
+        .filter(|s| s.kind == "startup_phase")
+        .collect();
+    startup_spans.sort_by(|a, b| {
+        ts_key(&a.ts)
+            .cmp(&ts_key(&b.ts))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let total = startup_spans.len();
+    let kept: Vec<Span> = startup_spans
+        .into_iter()
+        .skip(total.saturating_sub(64))
+        .collect();
+
+    let mut phases = Vec::new();
+    let mut last_probe_outcome: Option<String> = None;
+    let mut last_resolved_outcome: Option<String> = None;
+    for span in &kept {
+        if let Some(phase) = span.attrs.get("phase").and_then(Value::as_str) {
+            if !phases.iter().any(|p| p == phase) {
+                phases.push(phase.to_owned());
+            }
+            if phase == "secret_store_probe" {
+                last_probe_outcome = span
+                    .attrs
+                    .get("outcome")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            } else if phase == "secret_store_resolved" {
+                last_resolved_outcome = span
+                    .attrs
+                    .get("outcome")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+        }
+    }
+    let pending = last_probe_outcome.as_deref() == Some("pending")
+        && last_resolved_outcome.as_deref() != Some("ok");
+
+    let spans: Vec<Value> = kept
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "ts": s.ts,
+                "id": s.id,
+                "phase": s.attrs.get("phase"),
+                "outcome": s.attrs.get("outcome"),
+                "duration_ms": s.attrs.get("duration_ms"),
+                "attempt": s.attrs.get("attempt"),
+                "pending": s.attrs.get("pending"),
+                "reason": s.attrs.get("reason"),
+                "factory_version": s.factory,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "ok": true,
+        "pending": pending,
+        "phases_seen": phases,
+        "spans": spans,
+    })
+}
+
+/// Emit the serve dashboard's own startup phase spans into the trace
+/// store (engine side of startup, ADR-0001 D15; issue #5165). Headless
+/// mapping: `ProcessStart` at bind start, `FirstPaint` when the HTTP
+/// listener is bound and ready to serve — never blocks or fails startup
+/// when the store cannot be written.
+fn emit_serve_startup_spans(options: &Options, started: std::time::Instant) {
+    use spiral_core::startup::{
+        format_epoch_ms_utc, startup_phase_span, PhaseOutcome, PhaseRecord, StartupPhase,
+    };
+    let home = if options.home.is_empty() {
+        spiral_home()
+    } else {
+        PathBuf::from(&options.home)
+    };
+    let Ok(store) = TraceStore::open(&home) else {
+        return;
+    };
+    let epoch_ms = (system_now_f64() * 1000.0).max(0.0) as u64;
+    let factory = std::env::var("SPIRAL_FACTORY_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| {
+            spiral_core::factory::factory_version(&[(
+                "serve".to_owned(),
+                env!("CARGO_PKG_VERSION").to_owned(),
+            )])
+        });
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    for phase in [StartupPhase::ProcessStart, StartupPhase::FirstPaint] {
+        let record = PhaseRecord {
+            phase,
+            outcome: PhaseOutcome::Ok,
+            duration_ms,
+            attempt: 0,
+        };
+        let mut span = startup_phase_span(
+            &format!("serve-{epoch_ms}-{}", std::process::id()),
+            format_epoch_ms_utc(epoch_ms),
+            &factory,
+            &record,
+        );
+        span.attrs.insert(
+            "surface".to_owned(),
+            Value::String("serve_dashboard".to_owned()),
+        );
+        let _ = store.append(&span);
+    }
 }
 
 /// GET /api/workitems (ADR-0001 F4) — never crash the server on bad data.
@@ -2827,6 +2978,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
     };
     match (method, path) {
         ("GET", "/api/lifecycle") => resource_route("lifecycle"),
+        ("GET", "/api/startup") => resource_route("lifecycle"),
         ("GET", "/api/workitems") => resource_route("workitems"),
         ("GET", "/api/scorecards") => resource_route("scorecards"),
         ("GET", "/api/experiments") => resource_route("experiments"),
@@ -3427,6 +3579,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         }
     } else if path == "/api/lifecycle" {
         api_lifecycle(options)
+    } else if path == "/api/startup" {
+        api_startup(options)
     } else if path == "/api/workitems" {
         // The field gate rides the caller's credential (issue #124):
         // every permission-mapped route computed one above, so the None
