@@ -2687,6 +2687,12 @@ pub struct AppState {
     /// The agent sheet's lifecycle (issue #1709): closed, loading (the
     /// immediate empty frame), or populated from one snapshot.
     pub agent_sheet: AgentSheetState,
+    /// The guarded worktree removal confirmation dialog's lifecycle
+    /// (issue #3546): closed, inspecting, awaiting confirmation over the
+    /// listed losses/warning, or showing a removal failure. Removal of a
+    /// dirty or unknown worktree is impossible without passing through
+    /// `Confirm` and `Msg::ConfirmWorktreeRemoval`.
+    pub worktree_removal: crate::worktree_guard::WorktreeRemovalDialog,
     /// The newest `now` this session saw (unix seconds, from `Msg::Tick`).
     pub now: u64,
     /// The per-stream async request supersession counters (issue #353):
@@ -2884,6 +2890,30 @@ pub enum Msg {
     /// teardown - a late [`Msg::RunningLoaded`] lands on a closed sheet
     /// and is ignored, never mounted (pitfall 4).
     CloseAgentSheet,
+    /// The operator requested removal of a worktree from the desktop
+    /// monitoring UI (issue #3546). Always inspects first off the serial
+    /// worker queue; clean worktrees then delete silently, dirty or
+    /// unknown worktrees block and open the confirmation dialog.
+    RequestWorktreeRemoval(PathBuf),
+    /// `Effect::InspectWorktreeRemoval` answered (issue #3546). Ignored
+    /// unless the dialog is still inspecting that same path (a late
+    /// answer after cancel never re-opens a dialog or removes anything).
+    WorktreeRemovalInspected {
+        path: PathBuf,
+        inspection: crate::worktree_guard::WorktreeInspection,
+    },
+    /// The operator explicitly confirmed removal of the listed losses or
+    /// unknown warning shown in the dialog (issue #3546).
+    ConfirmWorktreeRemoval,
+    /// The operator cancelled the worktree removal confirmation dialog
+    /// (issue #3546). No removal effect is ever emitted.
+    CancelWorktreeRemoval,
+    /// `Effect::RemoveWorktree` answered (issue #3546): removed, re-blocked
+    /// on fresh losses/warning, or failed to delete.
+    WorktreeRemovalFinished {
+        path: PathBuf,
+        outcome: crate::worktree_guard::WorktreeRemovalOutcome,
+    },
     /// The operator selected (clicked) a work item.
     Select(ItemRef),
     /// The operator closed the inspector.
@@ -3356,6 +3386,18 @@ pub enum Effect {
     /// Delete one trigger rule by id (issue #131), answered with
     /// `Msg::TriggersWritten`.
     DeleteTrigger(String),
+    /// Run the local-only pre-removal inspection of a worktree off the
+    /// worker's serial loop (issue #3546), answered with
+    /// `Msg::WorktreeRemovalInspected`. Never waits on remote refreshes.
+    InspectWorktreeRemoval(PathBuf),
+    /// Perform a guarded worktree removal off the worker's serial loop
+    /// (issue #3546). Passes `confirm_token` only after the operator
+    /// explicitly confirmed; the guard rechecks inspection freshness and
+    /// answers with `Msg::WorktreeRemovalFinished`.
+    RemoveWorktree {
+        path: PathBuf,
+        confirm_token: Option<String>,
+    },
     /// Read the pipelines view (issue #206): the `pipelines/`
     /// artifact's definitions plus the trace store's live loop folds,
     /// answered with `Msg::PipelinesLoaded`.
@@ -4221,6 +4263,82 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             // `RunningLoaded` finds it Closed and is dropped, never
             // mounted (issue #1709, pitfall 4).
             state.agent_sheet = AgentSheetState::Closed;
+            Vec::new()
+        }
+        Msg::RequestWorktreeRemoval(path) => {
+            use crate::worktree_guard::WorktreeRemovalDialog;
+            if matches!(
+                &state.worktree_removal,
+                WorktreeRemovalDialog::Inspecting { path: current } if current == &path
+            ) {
+                return Vec::new();
+            }
+            state.worktree_removal = WorktreeRemovalDialog::Inspecting { path: path.clone() };
+            vec![Effect::InspectWorktreeRemoval(path)]
+        }
+        Msg::WorktreeRemovalInspected { path, inspection } => {
+            use crate::worktree_guard::{guard_worktree_removal, WorktreeRemovalDialog};
+            if !matches!(
+                &state.worktree_removal,
+                WorktreeRemovalDialog::Inspecting { path: current } if current == &path
+            ) {
+                // Late answer after cancel (or for a different worktree):
+                // dropped without side effect, just like the agent sheet.
+                return Vec::new();
+            }
+            match guard_worktree_removal(&path, &inspection, None) {
+                Ok(()) => {
+                    // Verifiably clean: proceed silently to forced removal.
+                    vec![Effect::RemoveWorktree {
+                        path,
+                        confirm_token: None,
+                    }]
+                }
+                Err(conf) => {
+                    // Dirty or unknown: block and present the confirmation
+                    // payload listing exact paths/kinds or the warning.
+                    state.worktree_removal = WorktreeRemovalDialog::Confirm(conf);
+                    Vec::new()
+                }
+            }
+        }
+        Msg::ConfirmWorktreeRemoval => {
+            use crate::worktree_guard::WorktreeRemovalDialog;
+            if let WorktreeRemovalDialog::Confirm(conf) = &state.worktree_removal {
+                let path = conf.worktree.clone();
+                let token = conf.confirm_token.clone();
+                state.worktree_removal = WorktreeRemovalDialog::Inspecting { path: path.clone() };
+                vec![Effect::RemoveWorktree {
+                    path,
+                    confirm_token: Some(token),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        Msg::CancelWorktreeRemoval => {
+            state.worktree_removal = crate::worktree_guard::WorktreeRemovalDialog::Closed;
+            Vec::new()
+        }
+        Msg::WorktreeRemovalFinished { path, outcome } => {
+            use crate::worktree_guard::{WorktreeRemovalDialog, WorktreeRemovalOutcome};
+            if !matches!(
+                &state.worktree_removal,
+                WorktreeRemovalDialog::Inspecting { path: current } if current == &path
+            ) {
+                return Vec::new();
+            }
+            match outcome {
+                WorktreeRemovalOutcome::Removed => {
+                    state.worktree_removal = WorktreeRemovalDialog::Closed;
+                }
+                WorktreeRemovalOutcome::Blocked(conf) => {
+                    state.worktree_removal = WorktreeRemovalDialog::Confirm(conf);
+                }
+                WorktreeRemovalOutcome::Failed(message) => {
+                    state.worktree_removal = WorktreeRemovalDialog::Failed { path, message };
+                }
+            }
             Vec::new()
         }
         Msg::Select(item) => {
@@ -11414,5 +11532,148 @@ mod tests {
         // stays. (The stale entry never made it into a walk target.)
         update(&mut state, Msg::SelectNextTab);
         assert_eq!(state.screen, Screen::Triggers);
+    }
+}
+#[cfg(test)]
+mod worktree_removal_fold_tests {
+    use super::{update, AppState, Effect, Msg};
+    use crate::worktree_guard::{
+        InspectionState, LostChange, WorktreeChangeKind, WorktreeInspection, WorktreeRemovalDialog,
+        WorktreeRemovalOutcome,
+    };
+    use std::path::PathBuf;
+
+    fn dirty_inspection() -> WorktreeInspection {
+        WorktreeInspection {
+            state: InspectionState::Dirty,
+            changes: vec![LostChange {
+                path: PathBuf::from("vendor/sub/edit.rs"),
+                kind: WorktreeChangeKind::Modified,
+                submodule: Some(PathBuf::from("vendor/sub")),
+            }],
+            submodules: vec![PathBuf::from("vendor/sub")],
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn dirty_worktree_from_desktop_blocks_with_enumerated_confirmation() {
+        let wt = PathBuf::from("/pool/wt-1");
+        let mut state = AppState::default();
+        assert_eq!(
+            update(&mut state, Msg::RequestWorktreeRemoval(wt.clone())),
+            vec![Effect::InspectWorktreeRemoval(wt.clone())]
+        );
+        let effects = update(
+            &mut state,
+            Msg::WorktreeRemovalInspected {
+                path: wt.clone(),
+                inspection: dirty_inspection(),
+            },
+        );
+        assert!(
+            effects.is_empty(),
+            "dirty worktree must never emit RemoveWorktree"
+        );
+        let WorktreeRemovalDialog::Confirm(conf) = &state.worktree_removal else {
+            panic!("expected Confirm dialog, got {:?}", state.worktree_removal);
+        };
+        assert_eq!(conf.state, InspectionState::Dirty);
+        assert_eq!(conf.changes.len(), 1);
+        assert!(conf.lines()[0].contains("vendor/sub/edit.rs"));
+        assert!(conf.lines()[0].contains("modified (unstaged)"));
+        let expected_token = conf.confirm_token.clone();
+
+        let confirm_effects = update(&mut state, Msg::ConfirmWorktreeRemoval);
+        assert_eq!(
+            confirm_effects,
+            vec![Effect::RemoveWorktree {
+                path: wt.clone(),
+                confirm_token: Some(expected_token),
+            }]
+        );
+
+        // Removal answer from the worker closes the dialog on Removed.
+        update(
+            &mut state,
+            Msg::WorktreeRemovalFinished {
+                path: wt.clone(),
+                outcome: WorktreeRemovalOutcome::Removed,
+            },
+        );
+        assert_eq!(state.worktree_removal, WorktreeRemovalDialog::Closed);
+    }
+
+    #[test]
+    fn unknown_inspection_from_desktop_warns_and_never_proceeds_silently() {
+        let wt = PathBuf::from("/pool/wt-2");
+        let mut state = AppState::default();
+        update(&mut state, Msg::RequestWorktreeRemoval(wt.clone()));
+        let effects = update(
+            &mut state,
+            Msg::WorktreeRemovalInspected {
+                path: wt,
+                inspection: WorktreeInspection {
+                    state: InspectionState::Unknown,
+                    warnings: vec!["status read failed: corrupt index".into()],
+                    ..WorktreeInspection::default()
+                },
+            },
+        );
+        assert!(effects.is_empty(), "unknown inspection never auto-removes");
+        let WorktreeRemovalDialog::Confirm(conf) = &state.worktree_removal else {
+            panic!("expected Confirm warning dialog");
+        };
+        assert!(conf.is_unknown());
+        assert!(conf
+            .warning
+            .contains("cleanliness could not be established"));
+        assert!(conf.warning.contains("corrupt index"));
+    }
+
+    #[test]
+    fn clean_worktree_from_desktop_proceeds_silently_without_confirmation() {
+        let wt = PathBuf::from("/pool/wt-clean");
+        let mut state = AppState::default();
+        update(&mut state, Msg::RequestWorktreeRemoval(wt.clone()));
+        let effects = update(
+            &mut state,
+            Msg::WorktreeRemovalInspected {
+                path: wt.clone(),
+                inspection: WorktreeInspection {
+                    state: InspectionState::Clean,
+                    ..WorktreeInspection::default()
+                },
+            },
+        );
+        assert_eq!(
+            effects,
+            vec![Effect::RemoveWorktree {
+                path: wt,
+                confirm_token: None,
+            }]
+        );
+        assert!(matches!(
+            state.worktree_removal,
+            WorktreeRemovalDialog::Inspecting { .. }
+        ));
+    }
+
+    #[test]
+    fn late_inspection_after_cancel_is_ignored() {
+        let wt = PathBuf::from("/pool/wt-late");
+        let mut state = AppState::default();
+        update(&mut state, Msg::RequestWorktreeRemoval(wt.clone()));
+        assert!(update(&mut state, Msg::CancelWorktreeRemoval).is_empty());
+        assert_eq!(state.worktree_removal, WorktreeRemovalDialog::Closed);
+        let effects = update(
+            &mut state,
+            Msg::WorktreeRemovalInspected {
+                path: wt,
+                inspection: dirty_inspection(),
+            },
+        );
+        assert!(effects.is_empty());
+        assert_eq!(state.worktree_removal, WorktreeRemovalDialog::Closed);
     }
 }

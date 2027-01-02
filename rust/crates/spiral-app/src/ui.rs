@@ -95,7 +95,98 @@ pub fn paint(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
     // #1709) sits over the palette - it is the more specific surface.
     msgs.extend(palette_overlay(state, ui));
     msgs.extend(agent_sheet_overlay(state, ui));
+    msgs.extend(worktree_removal_overlay(state, ui));
 
+    msgs
+}
+
+/// The guarded worktree-removal confirmation dialog (issue #3546). Sits
+/// over every other surface because it is the most specific, destructive
+/// decision on screen. Paint only: renders the core's
+/// `WorktreeRemovalDialog` state — including every affected path and its
+/// change nature from `WorktreeConfirmation::lines()` and the unknown
+/// warning — and returns the operator's messages without deciding
+/// anything here.
+fn worktree_removal_overlay(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
+    use spiral_core::worktree_guard::WorktreeRemovalDialog;
+
+    let mut msgs = Vec::new();
+    match &state.worktree_removal {
+        WorktreeRemovalDialog::Closed => return msgs,
+        WorktreeRemovalDialog::Inspecting { path } => {
+            let mut open = true;
+            egui::Window::new("Checking worktree")
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .resizable(false)
+                .collapsible(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!(
+                        "Checking {} for uncommitted, staged, untracked and submodule changes…",
+                        path.display()
+                    ));
+                    if ui.button("Cancel").clicked() {
+                        msgs.push(Msg::CancelWorktreeRemoval);
+                    }
+                });
+            if !open {
+                msgs.push(Msg::CancelWorktreeRemoval);
+            }
+        }
+        WorktreeRemovalDialog::Confirm(conf) => {
+            let mut open = true;
+            egui::Window::new(conf.title.as_str())
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .resizable(true)
+                .collapsible(false)
+                .default_width(560.0)
+                .show(ui.ctx(), |ui| {
+                    ui.label(conf.warning.as_str());
+                    if !conf.changes.is_empty() {
+                        ui.add_space(6.0);
+                        ui.strong(format!("What will be lost ({} paths):", conf.changes.len()));
+                        ScrollArea::vertical()
+                            .id_salt("worktree_removal_loss_paths")
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                for line in conf.lines() {
+                                    ui.label(line);
+                                }
+                            });
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Confirm removal").clicked() {
+                            msgs.push(Msg::ConfirmWorktreeRemoval);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            msgs.push(Msg::CancelWorktreeRemoval);
+                        }
+                    });
+                });
+            if !open {
+                msgs.push(Msg::CancelWorktreeRemoval);
+            }
+        }
+        WorktreeRemovalDialog::Failed { path, message } => {
+            let mut open = true;
+            egui::Window::new("Worktree removal failed")
+                .open(&mut open)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .resizable(true)
+                .collapsible(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("Could not remove {}: {message}", path.display()));
+                    if ui.button("Close").clicked() {
+                        msgs.push(Msg::CancelWorktreeRemoval);
+                    }
+                });
+            if !open {
+                msgs.push(Msg::CancelWorktreeRemoval);
+            }
+        }
+    }
     msgs
 }
 

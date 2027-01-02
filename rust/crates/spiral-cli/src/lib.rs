@@ -71,3 +71,4 @@ pub mod triggers;
 pub mod update;
 pub mod verify;
 pub mod watchouts;
+pub mod worktree;
