@@ -19,6 +19,7 @@ pub mod crash;
 pub mod credentials;
 pub mod credentials_secure;
 pub mod credit_ledger;
+pub mod custody;
 pub mod device_pairing;
 pub mod factory_files;
 pub mod factory_specs;
