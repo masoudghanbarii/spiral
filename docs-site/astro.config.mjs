@@ -4,16 +4,20 @@ import starlight from "@astrojs/starlight";
 // Navigation is config and a test guards it (methodology principle 5):
 // docs-guards.mjs fails when a page file is missing from this sidebar.
 export default defineConfig({
-  // Served privately on the owner's machine — no canonical site URL, so the
+  // Served privately on the owner's machine - no canonical site URL, so the
   base: "/spiral",
   integrations: [
     starlight({
       title: "Spiral",
-      description: "The loop engine's mission control — the software factory's documentation",
+      favicon: "/favicon.png",
+      description: "The loop engine's mission control - the software factory's documentation",
       social: {
         github: "https://github.com/masoudghanbarii/spiral",
       },
       sidebar: [
+        "features",
+        "board",
+        "jira",
         {
           label: "Factory",
           items: [

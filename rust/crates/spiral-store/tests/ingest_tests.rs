@@ -5,14 +5,14 @@
 
 use serde_json::Value;
 use spiral_core::span::{ItemRef, Stage};
-use spiral_store::ingest::{ingest_daemon, IngestReport, CURSOR_SCHEMA};
+use spiral_store::ingest::{ingest_daemon, ingest_daemon_capped, IngestReport, CURSOR_SCHEMA};
 use spiral_store::run_logs::snapshot_for_run;
 use spiral_store::trace::TraceStore;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A temporary store home, unique per construction, removed on drop —
+/// A temporary store home, unique per construction, removed on drop -
 /// even when the test body panics.
 struct TempHome {
     path: PathBuf,
@@ -26,6 +26,8 @@ impl TempHome {
             "spiral-ingest-test-{}-{label}-{id}",
             std::process::id() as u64 + id * 1_000_000,
         ));
+        // The system uses process ids again: an old run may have left this one.
+        let _ = std::fs::remove_dir_all(&path);
         TempHome { path }
     }
 
@@ -55,6 +57,8 @@ impl TempDaemonDir {
             "spiral-ingest-daemon-{}-{label}-{id}",
             std::process::id() as u64 + id * 1_000_000,
         ));
+        // The system uses process ids again: an old run may have left this one.
+        let _ = std::fs::remove_dir_all(&path);
         fs::create_dir_all(path.join("logs")).expect("logs dir");
         fs::create_dir_all(path.join("state")).expect("state dir");
         TempDaemonDir { path }
@@ -100,7 +104,7 @@ fn setup(rotated: &str, live: &str, ledger: &str) -> (TempHome, TempDaemonDir) {
 }
 
 fn pass(store: &TraceStore, dir: &Path) -> IngestReport {
-    ingest_daemon(store, dir, "unversioned").expect("ingest pass succeeds")
+    ingest_daemon(store, dir, "unversioned", None).expect("ingest pass succeeds")
 }
 
 #[test]
@@ -123,6 +127,7 @@ fn first_pass_counts_every_record_and_appends_the_good_ones() {
             appended: 4,
             duplicates: 0,
             parse_errors: 1,
+            corrupted_items: 1,
         }
     );
 
@@ -158,11 +163,8 @@ fn a_second_pass_over_the_same_files_appends_zero_spans() {
 
     let second = pass(&store, &daemon.path);
     assert_eq!(second.appended, 0, "nothing new to append");
-    assert_eq!(second.read, 2, "only the ledger rows are re-read");
-    assert_eq!(
-        second.duplicates, 1,
-        "the re-read ledger row is a duplicate"
-    );
+    assert_eq!(second.read, 0, "no log grew and the ledger is unchanged");
+    assert_eq!(second.duplicates, 0);
     assert_eq!(second.parse_errors, 0);
 }
 
@@ -182,9 +184,9 @@ fn newly_appended_lines_are_the_only_new_spans_of_the_next_pass() {
         &format!("{SMEE_OPEN}\n{RUN_STARTED_NEW}\n"),
     );
     let second = pass(&store, &daemon.path);
-    assert_eq!(second.read, 1 + 2, "one new log line + the ledger rows");
+    assert_eq!(second.read, 1, "one new log line; the ledger is unchanged");
     assert_eq!(second.appended, 1, "only the new line was appended");
-    assert_eq!(second.duplicates, 1);
+    assert_eq!(second.duplicates, 0);
     assert_eq!(second.parse_errors, 0);
 }
 
@@ -206,12 +208,9 @@ fn a_replaced_shorter_log_is_read_from_the_start_without_duplicates() {
         &format!("{RUN_STARTED_NEW}\n{RUN_STARTED_NEWER}\n"),
     );
     let report = pass(&store, &daemon.path);
-    assert_eq!(report.read, 2 + 2, "the replaced log was read from 0");
+    assert_eq!(report.read, 2, "the replaced log was read from 0");
     assert_eq!(report.appended, 1, "only the brand-new line was appended");
-    assert_eq!(
-        report.duplicates, 2,
-        "the re-read old line and the ledger row are duplicates"
-    );
+    assert_eq!(report.duplicates, 1, "the re-read old line is a duplicate");
     assert_eq!(report.parse_errors, 0, "the garbage line is gone");
 }
 
@@ -220,8 +219,8 @@ fn a_missing_daemon_directory_yields_an_all_zero_report() {
     let home = TempHome::new("missing");
     let store = home.store();
     let nowhere = home.path.join("does-not-exist");
-    let report =
-        ingest_daemon(&store, &nowhere, "unversioned").expect("a missing dir is not an error");
+    let report = ingest_daemon(&store, &nowhere, "unversioned", None)
+        .expect("a missing dir is not an error");
     assert_eq!(
         report,
         IngestReport {
@@ -229,6 +228,7 @@ fn a_missing_daemon_directory_yields_an_all_zero_report() {
             appended: 0,
             duplicates: 0,
             parse_errors: 0,
+            corrupted_items: 0,
         }
     );
 }
@@ -240,7 +240,7 @@ fn every_file_missing_counts_zero_but_the_pass_still_succeeds() {
         TempDaemonDir::new("empty-files"),
     );
     // The logs/ and state/ dirs exist but hold no files. An empty ledger
-    // document would parse to an object without `runs` — zero rows.
+    // document would parse to an object without `runs` - zero rows.
     let store = home.store();
     let report = pass(&store, &daemon.path);
     assert_eq!(
@@ -250,6 +250,7 @@ fn every_file_missing_counts_zero_but_the_pass_still_succeeds() {
             appended: 0,
             duplicates: 0,
             parse_errors: 0,
+            corrupted_items: 0,
         }
     );
 }
@@ -270,7 +271,7 @@ fn a_partial_final_line_is_left_for_the_next_pass() {
         &format!("{SMEE_OPEN}\n{{\"ts\":\"2026-12-08T22:50:00+00:00\",\"kind\":\"smee_ready\"}}\n"),
     );
     let report = pass(&store, &daemon.path);
-    assert_eq!(report.read, 1 + 2, "only the completed line was new");
+    assert_eq!(report.read, 1, "only the completed line was new");
     assert_eq!(report.appended, 1);
     assert_eq!(report.parse_errors, 0);
 }
@@ -288,7 +289,11 @@ fn the_cursor_file_records_one_offset_per_file() {
         fs::read_to_string(home.path.join("cursors").join("daemon.json")).expect("cursor file");
     let cursors: Value = serde_json::from_str(&text).expect("cursor JSON");
     let cursors = cursors.as_object().expect("cursor object");
-    assert_eq!(cursors.len(), 4, "three file cursors + the schema marker");
+    assert_eq!(
+        cursors.len(),
+        7,
+        "three offsets, two log inodes, the ledger fingerprint and the schema marker"
+    );
     assert_eq!(
         cursors.get("logs/daemon.jsonl.1").and_then(Value::as_u64),
         Some((RUN_STARTED_OLD.len() + 1) as u64)
@@ -303,11 +308,67 @@ fn the_cursor_file_records_one_offset_per_file() {
         cursors.get("schema").and_then(Value::as_u64),
         Some(CURSOR_SCHEMA)
     );
-    // The ledger is re-read every pass: its cursor stays at the restart.
+    // Byte offsets cannot resume a rewritten document: it stays at 0.
     assert_eq!(
         cursors.get("state/ledger.json").and_then(Value::as_u64),
         Some(0)
     );
+}
+
+#[test]
+fn the_ledger_is_read_only_when_it_changed() -> std::io::Result<()> {
+    let (home, daemon) = setup("", "", LEDGER_DOC);
+    let store = home.store();
+    let first = pass(&store, &daemon.path);
+    assert!(first.read > 0);
+    assert_eq!(pass(&store, &daemon.path), IngestReport::default());
+
+    // The daemon rewrites it by rename: same bytes and time, a new file.
+    let path = daemon.path.join("state/ledger.json");
+    let modified = fs::metadata(&path)?.modified()?;
+    let next = daemon.path.join("state/ledger.tmp");
+    fs::write(&next, LEDGER_DOC)?;
+    fs::File::options()
+        .write(true)
+        .open(&next)?
+        .set_modified(modified)?;
+    fs::rename(&next, &path)?;
+    let third = pass(&store, &daemon.path);
+    assert_eq!(third.read, first.read, "a replaced ledger is read again");
+    assert_eq!(third.appended, 0);
+    Ok(())
+}
+
+#[test]
+fn lines_written_between_a_pass_and_a_rotation_are_not_lost() -> std::io::Result<()> {
+    // The rotated file of the generation before is no longer than the one
+    // that replaces it, so its position says nothing about the new one.
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    let store = home.store();
+    assert_eq!(pass(&store, &daemon.path).appended, 2);
+
+    // One more line lands, then the daemon renames the live log over the
+    // rotated one and starts a new, longer live log.
+    let logs = daemon.path.join("logs");
+    daemon.write(
+        "logs/daemon.jsonl",
+        &format!("{SMEE_OPEN}\n{RUN_STARTED_NEW}\n"),
+    );
+    fs::rename(logs.join("daemon.jsonl"), logs.join("daemon.jsonl.1"))?;
+    let fresh: String = (10..14)
+        .map(|s| format!("{{\"ts\":\"2026-12-08T23:00:{s}+00:00\",\"kind\":\"smee_ready\"}}\n"))
+        .collect();
+    daemon.write("logs/daemon.jsonl", &fresh);
+
+    let report = pass(&store, &daemon.path);
+    assert_eq!(report.appended, 1 + 4, "the tail and every new line");
+    assert_eq!(report.duplicates, 0, "the consumed prefix is not re-read");
+    assert_eq!(report.parse_errors, 0);
+    Ok(())
 }
 
 #[test]
@@ -322,6 +383,7 @@ fn a_missing_live_log_with_only_a_rotated_one_still_ingests() {
             appended: 1,
             duplicates: 0,
             parse_errors: 0,
+            corrupted_items: 0,
         }
     );
 }
@@ -360,7 +422,7 @@ fn an_ingest_pass_mirrors_the_daemon_run_logs_into_the_store() {
 
     // The mirror keeps what it already holds: a second pass over an
     // unchanged daemon copies nothing again.
-    let second = ingest_daemon(&store, &daemon.path, "unversioned").expect("second pass");
+    let second = ingest_daemon(&store, &daemon.path, "unversioned", None).expect("second pass");
     assert_eq!(second.read + second.appended, 0);
 }
 
@@ -395,7 +457,7 @@ fn a_newer_run_log_is_re_mirrored_by_the_next_pass() {
 fn the_mirror_pass_stamps_how_far_each_run_log_landed() {
     // The snapshot stamp (issue #117): every pass writes, beside the
     // traces, how many bytes of each mirrored run log have landed
-    // against the source's — the consumption truth the dashboard and
+    // against the source's - the consumption truth the dashboard and
     // the app read for the finished-run gate.
     let (home, daemon) = setup("", "", "");
     let source = daemon
@@ -430,12 +492,20 @@ fn the_mirror_pass_stamps_how_far_each_run_log_landed() {
 fn the_passes_verdict_ask_the_stamp_for_the_run_log_gate() {
     // End to end (issue #117): after a pass that landed the whole log,
     // the run's archived snapshot reads complete; before any pass, the
-    // same question reads unavailable — no mirror, nothing consumed.
+    // same question reads unavailable - no mirror, nothing consumed.
     let (home, daemon) = setup("", "", "");
-    daemon.write("logs/runs/2026-12-08-224000-run7-slug-i13.log", "whole\n");
+    daemon.write(
+        "logs/runs/2026-12-08-224000-run7-slug-i13.log",
+        "# run 7 repo o/slug issue #13\n",
+    );
     let store = home.store();
+    let item = ItemRef {
+        owner: "o".into(),
+        repo: "slug".into(),
+        issue: 13,
+    };
 
-    let before = snapshot_for_run(&home.path, 7, 13);
+    let before = snapshot_for_run(&home.path, 7, &item);
     assert_eq!(before, spiral_core::run_summary::Snapshot::absent());
     assert_eq!(
         spiral_core::run_summary::snapshot_status(true, before),
@@ -444,7 +514,7 @@ fn the_passes_verdict_ask_the_stamp_for_the_run_log_gate() {
     );
 
     pass(&store, &daemon.path);
-    let after = snapshot_for_run(&home.path, 7, 13);
+    let after = snapshot_for_run(&home.path, 7, &item);
     assert_eq!(
         after,
         spiral_core::run_summary::Snapshot::observed(true, true),
@@ -467,5 +537,224 @@ fn a_daemon_without_run_logs_mirrors_nothing() {
                 .map(|entries| entries.count() == 0)
                 .unwrap_or(true),
         "no run logs, no mirror rows"
+    );
+}
+
+// -----------------------------------------------------------------------
+// Issue #220: bounded log reads, atomic cursor writes and cursor-read
+// error differentiation.
+// -----------------------------------------------------------------------
+
+/// One distinct, fixed-width record per `i`: equal-length lines make the
+/// byte-cap arithmetic exact (the counter rides the URL string, never a
+/// bare JSON number - `000051` is not a legal JSON integer).
+fn bounded_record(i: usize) -> String {
+    format!(
+        r#"{{"ts":"2026-12-08T22:{:02}:{:02}+00:00","kind":"smee_stream_open","url":"https://smee.io/x{:03}","pid":7671}}"#,
+        (i / 60) % 60,
+        i % 60,
+        i
+    )
+}
+
+#[test]
+fn a_log_bigger_than_the_pass_cap_reads_bounded_and_resumes() {
+    let total = 51; // 3 caps of 17 lines each, with one remainder batch
+    let one = bounded_record(0);
+    let lines: Vec<String> = (0..total).map(bounded_record).collect();
+    let line_len = one.len() + 1; // + the newline
+    let cap = (line_len * 17) as u64;
+
+    let (home, daemon) = setup("", "", "");
+    let store = home.store();
+    let mut whole = String::new();
+    for line in &lines {
+        whole.push_str(line);
+        whole.push('\n');
+    }
+    daemon.write("logs/daemon.jsonl", &whole);
+
+    // A cap of exactly 17 lines reads exactly 17 complete lines per pass;
+    // the window never holds more than the cap.
+    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
+        .expect("a bounded pass succeeds");
+    assert_eq!(first.read, 17, "the cap bound the pass");
+    assert_eq!(first.appended, 17);
+    assert_eq!(first.parse_errors, 0);
+
+    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
+        .expect("the resume pass succeeds");
+    assert_eq!(second.read, 17, "the next window starts at the cursor");
+    assert_eq!(second.appended, 17);
+
+    // The rest of the log (17 more lines) plus a final empty pass: the
+    // store ends up holding every record exactly once.
+    let third = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
+        .expect("the tail pass succeeds");
+    assert_eq!(third.read, total - 34);
+    let final_pass = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
+        .expect("the settled pass succeeds");
+    assert_eq!(final_pass.read, 0, "cursor consumed the whole log");
+    assert_eq!(final_pass.appended, 0, "idempotent across the windows");
+
+    // The kind carries no issue: every record lands in the fleet file.
+    let trace = store.read_fleet("2026-12-08");
+    assert_eq!(trace.spans.len(), total, "no record lost to the cap");
+    assert_eq!(trace.parse_errors, 0);
+}
+
+#[test]
+fn the_cap_cut_inside_one_line_skips_it_and_the_pass_recovers() {
+    // A pathological log whose single line is far bigger than the cap:
+    // two capped passes skip the oversized head (one counted error per
+    // bounded window), then the remainder parses and the cursor lands at
+    // the end of the file - progress never stalls, memory stays bounded.
+    let (home, daemon) = setup("", "", "");
+    let store = home.store();
+    let giant = format!("{}x\n", "x".repeat(600));
+    let record = format!("{}\n", SMEE_OPEN);
+    daemon.write("logs/daemon.jsonl", &format!("{giant}{record}"));
+
+    let cap = 500u64;
+    let first = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
+        .expect("the skip pass succeeds");
+    assert_eq!(
+        first.parse_errors, 1,
+        "the oversized window is one lost record"
+    );
+    assert_eq!(first.appended, 0);
+
+    let second = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
+        .expect("the recovery pass succeeds");
+    assert_eq!(
+        second.parse_errors, 1,
+        "the line's remainder is one further error, then the record"
+    );
+    assert_eq!(second.appended, 1, "the valid record still appends");
+
+    let settled = ingest_daemon_capped(&store, &daemon.path, "unversioned", cap, None)
+        .expect("the settled pass succeeds");
+    assert_eq!(settled.read, 0, "the cursor reached the end of the file");
+
+    let text =
+        fs::read_to_string(home.path.join("cursors").join("daemon.json")).expect("cursor file");
+    let cursor = (text.trim().parse::<serde_json::Value>()).expect("cursor JSON");
+    assert_eq!(
+        cursor.get("logs/daemon.jsonl").and_then(Value::as_u64),
+        Some((giant.len() + record.len()) as u64),
+        "the cursor sits exactly at the end of the file"
+    );
+}
+
+/// Issue #220's crash-during-write regression: a pass that cannot write
+/// its cursors (a read-only cursors directory stands in for the crash)
+/// must surface the error and leave the previous cursors whole - no
+/// truncated document, no stray temporary file.
+#[test]
+fn a_failed_cursor_write_leaves_the_previous_cursors_whole() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    let store = home.store();
+    pass(&store, &daemon.path);
+    let cursor_path = home.path.join("cursors").join("daemon.json");
+    let before = fs::read_to_string(&cursor_path).expect("cursor written by the first pass");
+
+    // The crash stand-in: the directory refuses every new file, so the
+    // atomic write cannot land its temporary file.
+    let dir = home.path.join("cursors");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).expect("chmod the cursors dir");
+    let err = ingest_daemon(&store, &daemon.path, "unversioned", None)
+        .expect_err("the pass must surface the write error, not swallow it");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+
+    // Original file intact, no partial file at the target path, no
+    // temporary residue.
+    let after = fs::read_to_string(&cursor_path).expect("the old cursor survives");
+    assert_eq!(after, before, "the previous cursors are untouched");
+    let residue: Vec<String> = fs::read_dir(&dir)
+        .expect("the dir is readable")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        residue.iter().all(|name| !name.contains(".tmp")),
+        "no temporary file remains: {residue:?}"
+    );
+
+    // Recovered: the directory writable again, the next pass writes a
+    // fresh cursor and stays atomic (mode 0600, whole JSON).
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod back");
+    pass(&store, &daemon.path);
+    let recovered: Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_path).expect("recovered cursor"))
+            .expect("the recovered cursor is whole JSON");
+    assert!(recovered.get("schema").is_some());
+    let mode = fs::metadata(&cursor_path)
+        .expect("cursor metadata")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "the cursor file stays owner-only");
+}
+
+/// Issue #220's error-differentiation regression: an unreadable cursor
+/// file is surfaced (permission denied) and never resets the positions.
+#[test]
+fn an_unreadable_cursor_file_is_surfaced_not_reset() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    let store = home.store();
+    pass(&store, &daemon.path);
+    let cursor_path = home.path.join("cursors").join("daemon.json");
+    let before = fs::read_to_string(&cursor_path).expect("cursor written by the first pass");
+
+    fs::set_permissions(&cursor_path, fs::Permissions::from_mode(0o000))
+        .expect("unwrite the cursor for the test");
+    let err = ingest_daemon(&store, &daemon.path, "unversioned", None)
+        .expect_err("a permission-denied cursor read must surface, not reset");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+    fs::set_permissions(&cursor_path, fs::Permissions::from_mode(0o600))
+        .expect("restore the cursor for cleanup");
+
+    let after = fs::read_to_string(&cursor_path).expect("the cursor survives the failed pass");
+    assert_eq!(after, before, "the failed pass did not reset the cursor");
+
+    // The stored spans survived unchanged: nothing was re-ingested from
+    // a blank cursor, the pass only refused to guess.
+    let trace = store.read_item(&"masoudghanbarii/spiral#13".parse().unwrap());
+    assert_eq!(trace.spans.len(), 1, "no duplicate re-ingest happened");
+}
+
+/// A malformed cursor document is an `InvalidData` error, never a silent
+/// blanking (issue #220): only a *missing* cursor file is the reset
+/// condition.
+#[test]
+fn a_corrupt_cursor_file_is_an_error_that_does_not_reset() {
+    let (home, daemon) = setup(
+        &format!("{RUN_STARTED_OLD}\n"),
+        &format!("{SMEE_OPEN}\n"),
+        "",
+    );
+    fs::create_dir_all(home.path.join("cursors")).expect("cursors dir");
+    fs::write(home.path.join("cursors").join("daemon.json"), "{not json").expect("corrupt write");
+    let store = home.store();
+
+    let err = ingest_daemon(&store, &daemon.path, "unversioned", None)
+        .expect_err("a corrupt cursor must surface");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    assert_eq!(
+        fs::read_to_string(home.path.join("cursors").join("daemon.json"))
+            .expect("the file survives"),
+        "{not json",
+        "the corrupt cursor was not silently blanked or rewritten"
     );
 }

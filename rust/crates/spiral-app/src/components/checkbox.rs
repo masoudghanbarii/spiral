@@ -1,4 +1,4 @@
-//! spiral-app::components::checkbox — the square check (issue #48):
+//! spiral-app::components::checkbox - the square check (issue #48):
 //! checked is a gold box with an `onGold` tick (drawn as two line
 //! segments, so the tick never depends on a font's glyphs), unchecked is
 //! surface2 with a border stroke, radius sm, the label to the right at
@@ -14,7 +14,7 @@ use egui::{
 };
 
 /// The issue's exact component: the checkbox for `checked`, labelled
-/// `label`. The flip happens inside — the response is the caller's
+/// `label`. The flip happens inside - the response is the caller's
 /// layout handle, not the action.
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response {
     let enabled = ui.is_enabled();
@@ -22,7 +22,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response 
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), t::TEXT);
-    // The box: 18px — a size no token carries; hugging a 12px label.
+    // The box: 18px - a size no token carries; hugging a 12px label.
     let (box_side, box_gap) = (18.0, t::SPACE_2);
     let size = vec2(
         box_side + box_gap + galley.size().x,
@@ -38,7 +38,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> egui::Response 
     let box_rect = Rect::from_min_size(rect.left_top(), vec2(box_side, box_side));
     let hovered = response.hovered();
     let (fill, stroke) = if !enabled {
-        // Disabled: surface2, no gold, muted label below — the kit rule.
+        // Disabled: surface2, no gold, muted label below - the kit rule.
         (t::SURFACE_2, None)
     } else if *checked {
         // Checked: gold (hover gold300, the primary ramp), no border.

@@ -1,9 +1,9 @@
-//! spiral_core::release — the pure release decision (ADR-0001 D7, issue
+//! spiral_core::release - the pure release decision (ADR-0001 D7, issue
 //! #33, R1). Releasing is a policy decision made by the factory:
 //!
-//! [`release_decision`] takes one [`ReleaseInput`] — the target, the
+//! [`release_decision`] takes one [`ReleaseInput`] - the target, the
 //! folded work items, the default branch's CI, the last rollback, the
-//! changed files, the soaked items, the published tags and `now` — and
+//! changed files, the soaked items, the published tags and `now` - and
 //! answers [`ReleaseDecision::Ship`] (tag, items, notes) or
 //! [`ReleaseDecision::Hold`] (every unmet reason, together). The six
 //! conditions are the D7 release policy:
@@ -21,7 +21,7 @@
 //! [`next_tag`] is the next release tag (highest `vMAJOR.MINOR.PATCH`
 //! with its patch bumped, `v0.1.0` when there is none).
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The GitHub and store reads that gather the inputs
 //! live in spiral-cli (issue #33).
 
@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 
 /// The span kind that marks one item as soaked enough to ship (issue
 /// #33, ADR-0001 D7). Target-specific: nothing in the factory produces
-/// it — the target's tooling does, and the release decision only reads
+/// it - the target's tooling does, and the release decision only reads
 /// that an item carries one.
 pub const SOAK_PASSED: &str = "soak_passed";
 
@@ -154,7 +154,7 @@ pub fn next_tag(existing_tags: &[String]) -> String {
     }
 }
 
-/// A `vMAJOR.MINOR.PATCH` tag as its version triple — exactly three
+/// A `vMAJOR.MINOR.PATCH` tag as its version triple - exactly three
 /// numeric parts after a lowercase `v`, nothing more.
 fn parse_tag(tag: &str) -> Option<(u64, u64, u64)> {
     let rest = tag.strip_prefix('v')?;
@@ -199,7 +199,7 @@ pub struct ReleaseInput {
 /// needs to ship, or every reason it must hold.
 ///
 /// A `Ship` lists the shipped items (`owner/repo#issue`, in item order),
-/// the next tag, and the release body — the shipped items, one per line
+/// the next tag, and the release body - the shipped items, one per line
 /// as `- owner/repo#n`. A `Hold` reports every unmet condition's reason
 /// together, so one pass answers the whole state at once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,7 +236,7 @@ pub fn release_decision(input: &ReleaseInput, factory: &Factory) -> ReleaseDecis
     }
 
     // The candidates: `Merged`, unreleased, of this target's repo,
-    // item order (sorted: owner, repo, issue — the same order
+    // item order (sorted: owner, repo, issue - the same order
     // `ItemRef`'s `Ord` gives, so the trace anchor of the publisher's
     // action is stable).
     let mut items: Vec<&ItemRef> = input
@@ -283,7 +283,7 @@ pub fn release_decision(input: &ReleaseInput, factory: &Factory) -> ReleaseDecis
     // 5. No rollback within `release.quiet_minutes` before now. A
     // timestamp without a usable sort key is skipped (ADR-0001 D4: the
     // readers carry on over what they cannot read; the store never
-    // holds one — a stored ts is validated on append).
+    // holds one - a stored ts is validated on append).
     let quiet_minutes = factory.release.quiet_minutes;
     if let Some(rollback) = input
         .last_rollback_ts

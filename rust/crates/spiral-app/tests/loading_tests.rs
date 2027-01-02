@@ -5,7 +5,7 @@
 //! is labelled exactly "Loading" as a progress indicator, the animated
 //! ones keep the frame loop alive with a 16 ms repaint, and the
 //! reduced-motion preference paints the static mark and asks for no
-//! repaint — the acceptance's rule that `run()` must settle.
+//! repaint - the acceptance's rule that `run()` must settle.
 
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use egui_kittest::Harness;
 use spiral_app::components::{gallery_ui, loading, GalleryState};
 
 /// The soonest repaint the output asks for: the minimum delay across the
-/// viewports — who is keeping the frame loop alive.
+/// viewports - who is keeping the frame loop alive.
 fn soonest_repaint<State>(harness: &Harness<'static, State>) -> Duration {
     harness
         .output()
@@ -29,7 +29,7 @@ fn soonest_repaint<State>(harness: &Harness<'static, State>) -> Duration {
 
 /// Paint the gallery exactly the way `--gallery` does, on a canvas tall
 /// enough for the whole page (the page scrolls nothing, so everything
-/// must fit — anything below the fold would be culled from the tree).
+/// must fit - anything below the fold would be culled from the tree).
 fn gallery(state: GalleryState) -> Harness<'static, GalleryState> {
     Harness::builder()
         .with_size(egui::vec2(1100.0, 2400.0))

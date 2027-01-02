@@ -1,4 +1,6 @@
 # ADR-0001 D14: rust-toolchain.toml pins the toolchain.
 [toolchain]
-channel = "stable"
+# An exact version, so a new Rust release never changes a build by itself.
+# Raise it in its own pull request.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]

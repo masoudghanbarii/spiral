@@ -408,6 +408,8 @@ fn spans_record_mode_grant_and_relay_alongside_factory_version() {
         None,
         None,
         None,
+        None,
+        None,
     );
     let grant = build_grant_with_nonce(
         PermissionMode::FullAccess,
@@ -443,6 +445,8 @@ fn spans_record_mode_grant_and_relay_alongside_factory_version() {
         "run2.log",
         "2027-01-02T00:01:00Z",
         VERSION,
+        None,
+        None,
         None,
         None,
         None,

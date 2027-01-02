@@ -1,4 +1,4 @@
-//! spiral_core::signatures — the engine analysis's failure signatures
+//! spiral_core::signatures - the engine analysis's failure signatures
 //! (ADR-0001 D8, issue #37). The hill-climbing loop's analysis step: an
 //! agent reads the recurring failures in the traces and proposes the
 //! smallest durable fix, which lands as a labelled improvement issue the
@@ -19,9 +19,9 @@
 //!   - [`analysis_run_span`], the `analysis_run` fact, and
 //!     [`analysis_due`], the at-most-once-per-`every_hours` throttle;
 //!   - [`window_spans`], the spans of the last `improve.window_items`
-//!     items — the analysis window.
+//!     items - the analysis window.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The GitHub reads (`open_issues_with_label`), the agent
 //! call and the effect live in spiral-exec and spiral-cli.
 
@@ -41,10 +41,10 @@ pub const IMPROVE_LABEL: &str = "factory-improvement";
 
 /// The span kind of one analysis pass (issue #37): the counts of the
 /// window, the candidates and what became of them. Its ts is what
-/// [`analysis_due`] reads — the at-most-once-per-`every_hours` mark.
+/// [`analysis_due`] reads - the at-most-once-per-`every_hours` mark.
 pub const ANALYSIS_RUN: &str = "analysis_run";
 
-/// The marker line's prefix, `<!-- spiral:signature:` — the last line of
+/// The marker line's prefix, `<!-- spiral:signature:` - the last line of
 /// an improvement issue's body (issue #37), parsed back by
 /// [`marker_hash`].
 pub const MARKER_PREFIX: &str = "<!-- spiral:signature:";
@@ -62,18 +62,29 @@ const DETAIL_LIMIT: usize = 120;
 const SAMPLE_LIMIT: usize = 5;
 
 /// The `<stage>/<kind>/<detail>` signature of one failure span (issue
-/// #37): `None` for every span that is not a failure —
+/// #37): `None` for every span that is not a failure -
 ///
 ///   - `run_finished` with a `status` other than `success`,
 ///   - `ci_completed` with `conclusion == "failure"`,
 ///   - `verdict` with `overall` of `fail` or `error`,
 ///   - `action_failed`, `parked`, `rolled_back`, `escaped_defect`,
 ///   - `empty_run` (issue #177), the empty-run gate's no-commits
-///     verdict, signing on its `reason` alone.
+///     verdict, signing on its `reason` alone,
+///   - `anti_churn` (issue #180), the anti-churn gate's rejected-diff
+///     verdict, its detail the class's reason the `note` spells,
+///   - `run_denied` (issue #208), the dispatch-time refusal - the
+///     mid-queue owner re-validation or the fleet's access check -
+///     signing on its stable `reason` code alone,
+///   - `diff_size_exceeded` (issue #243), the diff-size guardrail's
+///     oversized-changeset verdict, signing on its `reason` alone,
+///   - `commit_attribution_violation` (issue #203), the commit
+///     authorship policy's reject, signing on its `reason` alone,
+///   - `delivery_decode_failure` (issue #175), the worker delivery's
+///     over-bound refusal, signing on its `reason` alone.
 ///
 /// The detail is the first of `attrs.error`, `attrs.status`,
 /// `attrs.note`, `attrs.reason` that exists, normalised (digits, hashes
-/// and paths collapsed, whitespace squeezed, cut — see [`normalize`]) so
+/// and paths collapsed, whitespace squeezed, cut - see [`normalize`]) so
 /// two errors that differ only in numbers, hashes or paths share the
 /// signature. A failure span with none of those attributes signs with an
 /// empty detail.
@@ -92,11 +103,32 @@ pub fn signature(span: &Span) -> Option<String> {
         ),
         "action_failed" | "parked" | "rolled_back" | "escaped_defect" => true,
         "empty_run" => true,
+        "anti_churn" => true,
+        // The dispatch-time denial (issue #208): the run was refused
+        // before it started, on the reason alone - the same refusal
+        // always carries the same signature.
+        "run_denied" => true,
+        "diff_size_exceeded" => true,
+        // The commit-attribution policy's reject (issue #203): the
+        // run's commits carry an author nothing approved, on the
+        // reason alone.
+        "commit_attribution_violation" => true,
+        // The worker delivery's refusal (issue #175): the attempt's
+        // payload the bound measured over, on the reason alone.
+        "delivery_decode_failure" => true,
         _ => false,
     };
     if !failing {
         return None;
     }
+    // A failed action groups by its cause (issue #4988), not by the word
+    // `failed`. Signatures travel to improvement issues, so the cause goes
+    // as its hash and its words stay with the run.
+    let cause = (span.kind == "action_failed")
+        .then(|| span.attrs.get("reason").and_then(Value::as_str))
+        .flatten()
+        .and_then(crate::failure_cause::cause_line)
+        .map(|words| format!("cause {}", signature_hash(&normalize(&words))));
     let detail = span
         .attrs
         .get("error")
@@ -106,6 +138,7 @@ pub fn signature(span: &Span) -> Option<String> {
         .and_then(Value::as_str)
         .map(normalize)
         .unwrap_or_default();
+    let detail = cause.unwrap_or(detail);
     Some(format!(
         "{}/{}/{}",
         stage_name(span.stage),
@@ -139,7 +172,7 @@ fn stage_name(stage: Stage) -> &'static str {
 /// halves look like.
 ///
 /// Two errors that differ only in numbers, hashes or paths normalise to
-/// the same detail — the recurrence the analysis reads.
+/// the same detail - the recurrence the analysis reads.
 pub fn normalize(detail: &str) -> String {
     let mut out = String::new();
     for (n, token) in detail.to_lowercase().split_whitespace().enumerate() {
@@ -319,7 +352,7 @@ pub struct Proposal {
     /// Why this fix would stop the failures, from the signature's
     /// evidence.
     pub hypothesis: String,
-    /// One of `test`, `tool`, `prompt`, `prose` — the preference order
+    /// One of `test`, `tool`, `prompt`, `prose` - the preference order
     /// the prompt states.
     pub fix_kind: String,
     /// The repository the change belongs to, `owner/name`.
@@ -335,7 +368,7 @@ pub struct Proposal {
 /// Whether the proposal may become an improvement issue (issue #37):
 /// `target_repo` is a factory target, `fix_kind` is one of `test`,
 /// `tool`, `prompt`, `prose`, at least one acceptance criterion, and no
-/// entry of `paths` matches a frozen path (ADR-0001 D11 — the glob
+/// entry of `paths` matches a frozen path (ADR-0001 D11 - the glob
 /// match, `**` any number of segments, `*` one).
 pub fn validate_proposal(
     proposal: &Proposal,
@@ -362,16 +395,105 @@ pub fn validate_proposal(
             proposal.title
         ));
     }
-    for path in &proposal.paths {
-        for frozen in &factory.frozen.paths {
-            if glob_match(frozen, path) {
-                return Err(format!(
-                    "path {path} is under the frozen path {frozen} (ADR-0001 D11)"
-                ));
-            }
-        }
+    if let Some((path, frozen)) = frozen_match(proposal, factory) {
+        return Err(format!(
+            "path {path} is under the frozen path {frozen} (ADR-0001 D11)"
+        ));
     }
     Ok(())
+}
+
+/// The first path of `proposal` under a frozen one - the boundary no
+/// proposal may cross.
+pub fn frozen_path<'a>(
+    proposal: &'a Proposal,
+    factory: &crate::factory::Factory,
+) -> Option<&'a str> {
+    frozen_match(proposal, factory).map(|(path, _)| path)
+}
+
+/// A frozen path of `proposal` and the rule it is under. The paths are a
+/// model's words, so the match errs toward refusing: case, spaces,
+/// backticks, backslashes and a line number do not count, nor does what
+/// stands before the frozen part. A wildcard, and a folder that holds a
+/// frozen file, are refused too.
+fn frozen_match<'a, 'f>(
+    proposal: &'a Proposal,
+    factory: &'f crate::factory::Factory,
+) -> Option<(&'a str, &'f str)> {
+    proposal.paths.iter().find_map(|path| {
+        let named = named(path);
+        let wild = named.iter().any(|part| part.contains(['*', '?', '{', '[']));
+        let frozen = factory.frozen.paths.iter().find(|frozen| {
+            let rule = frozen.to_lowercase();
+            wild || (0..named.len()).any(|from| {
+                let tail = named[from..].join("/");
+                glob_match(&rule, &tail) || rule.starts_with(&format!("{tail}/"))
+            })
+        })?;
+        Some((path.as_str(), frozen.as_str()))
+    })
+}
+
+/// The segments of the file a proposal's words name, in lower case.
+fn named(path: &str) -> Vec<String> {
+    let plain = path.replace(['`', '"', '\''], "").replace('\\', "/");
+    let plain = plain.to_lowercase();
+    let mut plain = plain.trim();
+    // What follows the file is not part of its name: `file (edit)`,
+    // `file#L12`, `file:12`, `file:12-20`.
+    for mark in [" (", "#l"] {
+        if let Some((file, _)) = plain.split_once(mark) {
+            plain = file;
+        }
+    }
+    while let Some((file, line)) = plain.rsplit_once(':') {
+        let numbers = |c: char| c.is_ascii_digit() || c == '-';
+        if line.is_empty() || !line.chars().all(numbers) {
+            break;
+        }
+        plain = file;
+    }
+    let mut named: Vec<String> = Vec::new();
+    for part in plain.split('/') {
+        match part.trim() {
+            "" | "." => {}
+            ".." => {
+                named.pop();
+            }
+            part => named.push(part.to_string()),
+        }
+    }
+    named
+}
+
+/// The fact that a proposal was stopped at the boundary (matrix W84): a
+/// fleet span with the target repository, the title and the path.
+pub fn proposal_blocked_span(
+    proposal: &Proposal,
+    path: &str,
+    now: &str,
+    factory_version: &str,
+) -> Span {
+    let mut attrs = Map::new();
+    attrs.insert("repo".into(), Value::from(proposal.target_repo.clone()));
+    attrs.insert(
+        "title".into(),
+        Value::from(crate::redact::redact(&proposal.title)),
+    );
+    attrs.insert("path".into(), Value::from(crate::redact::redact(path)));
+    let kind = crate::dashboard::PROPOSAL_BLOCKED;
+    Span::new(
+        crate::span::span_id("spiral", &format!("{kind}:{now}:{}", proposal.title)),
+        now.to_string(),
+        None,
+        None,
+        Stage::Improve,
+        kind,
+        "spiral",
+        factory_version,
+        attrs,
+    )
 }
 
 /// The improvement issue's body (issue #37): the `## Context` section
@@ -510,7 +632,7 @@ fn cut(text: &str) -> String {
 }
 
 /// The counts of one analysis pass (issue #37), as the `analysis_run`
-/// span's `attrs` carry them — flat, in the report order.
+/// span's `attrs` carry them - flat, in the report order.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct AnalysisCounts {
     /// The window's work items.
@@ -536,8 +658,8 @@ pub struct AnalysisCounts {
 }
 
 /// The `analysis_run` span of one analysis pass (issue #37): kind
-/// [`ANALYSIS_RUN`], stage `improve`, source `spiral`, no item — a fleet
-/// span — and the [`AnalysisCounts`] flattened into `attrs`. The id is
+/// [`ANALYSIS_RUN`], stage `improve`, source `spiral`, no item - a fleet
+/// span - and the [`AnalysisCounts`] flattened into `attrs`. The id is
 /// unique per pass moment, so an explicit second run appends.
 pub fn analysis_run_span(counts: &AnalysisCounts, now: &str, factory_version: &str) -> Span {
     let value = serde_json::to_value(counts).unwrap_or_default();
@@ -560,7 +682,7 @@ pub fn analysis_run_span(counts: &AnalysisCounts, now: &str, factory_version: &s
 
 /// Whether an analysis pass is due (issue #37): `spiral run` starts the
 /// analysis at most once per `every_hours`, read from the newest
-/// [`ANALYSIS_RUN`] span of `spans` — the pass is due when there is none,
+/// [`ANALYSIS_RUN`] span of `spans` - the pass is due when there is none,
 /// or when `now` sits `every_hours` hours or more after it. An unreadable
 /// `now` disarms the throttle (never due): a broken clock must not start
 /// a loop that cannot place when it last ran.
@@ -583,7 +705,7 @@ pub fn analysis_due(spans: &[Span], now: &str, every_hours: u64) -> bool {
 /// The spans of the last `window_items` work items (issue #37): an
 /// item's recency is the newest ts of its own spans; every span of a
 /// selected item is kept, in the input order. Spans that belong to no
-/// item — the fleet file's — are not selectable and not kept: the
+/// item - the fleet file's - are not selectable and not kept: the
 /// window is the spans of the last items, the same shape the metrics
 /// The chronological sort key [`Span::ts_key`] hands out, named so the
 /// window's ranking tables stay readable.
@@ -592,7 +714,7 @@ type TsKey = (u64, u64, u64, u64, u64, u64, u64);
 /// The spans of the last `window_items` work items (issue #37): an
 /// item's recency is the newest ts of its own spans; every span of a
 /// selected item is kept, in the input order. Spans that belong to no
-/// item — the fleet file's — are not selectable and not kept: the
+/// item - the fleet file's - are not selectable and not kept: the
 /// window is the spans of the last items, the same shape the metrics
 /// window reads (issue #36). `window_items` 0 gives none.
 pub fn window_spans(spans: &[Span], window_items: usize) -> Vec<Span> {

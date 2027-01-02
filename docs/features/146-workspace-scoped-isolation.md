@@ -8,7 +8,7 @@ date: 2026-12-14
 # Workspace-scoped run isolation, provenance and the merge confidence gate
 
 Every agent run acquires a unique workspace scope through a registry whose
-teardown is bounded to its own id — a failed run's teardown cannot touch a
+teardown is bounded to its own id - a failed run's teardown cannot touch a
 sibling. Retries after a focused fix are refused while the prior scope
 still holds work, then run in a fresh scope carrying the parent link, so
 prior state never re-triggers side effects. Scopes record per-run

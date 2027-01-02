@@ -1,4 +1,4 @@
-//! spiral-app::components::loading::progress — the determinate work bar
+//! spiral-app::components::loading::progress - the determinate work bar
 //! (issue #49): the component kit's [`crate::components::progress_bar`] with
 //! a 24 px spinner riding its leading edge and the percentage beside it in
 //! mono (`font.mono` through the theme). Reduced motion rides the static
@@ -28,7 +28,7 @@ pub fn spiral_progress_bar(ui: &mut Ui, fraction: f32) -> egui::Response {
     let (row, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), RIDER_SIZE), Sense::hover());
 
-    // Not-a-number would poison the paint — a NaN fraction reads as 0,
+    // Not-a-number would poison the paint - a NaN fraction reads as 0,
     // like the kit's bar does.
     let fraction = match fraction.is_finite() {
         true => fraction.clamp(0.0, 1.0),
@@ -51,7 +51,7 @@ pub fn spiral_progress_bar(ui: &mut Ui, fraction: f32) -> egui::Response {
         ),
     );
 
-    // The kit's own bar, laid out inside the track — the issue says the
+    // The kit's own bar, laid out inside the track - the issue says the
     // component kit's bar, not a lookalike.
     let mut child = ui.new_child(UiBuilder::new().max_rect(track));
     crate::components::progress_bar(&mut child, Some(fraction));

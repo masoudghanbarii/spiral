@@ -1,4 +1,4 @@
-# Intake rules — behavioral contract (snapshot of the Python `issue-agent` daemon)
+# Intake rules - behavioral contract (snapshot of the Python `issue-agent` daemon)
 
 Pipeline order, verbatim from `agent_daemon.py::EventHandler.handle()`. A
 webhook event passes ALL gates in this order; any gate skips the event with a
@@ -19,8 +19,8 @@ logged reason (never silently drops it).
 - Header `x-hub-signature-256` (`sha256=<hex>`), HMAC-SHA256 over the body
   bytes with the configured `hook_secret`.
 - smee relays a parsed body, so the original bytes are gone: the check tries
-  four canonical re-serializations — `json.dumps(body, separators=(",", ":"))`
-  for `ensure_ascii ∈ {False, True}` × `sort_keys ∈ {False, True}` — and
+  four canonical re-serializations - `json.dumps(body, separators=(",", ":"))`
+  for `ensure_ascii ∈ {False, True}` × `sort_keys ∈ {False, True}` - and
   accepts only an `hmac.compare_digest` match.
 - Missing secret in config → signature check disabled (dev mode). Missing
   header → rejected.
@@ -42,7 +42,7 @@ logged reason (never silently drops it).
 
 - Per event type: `issues` ⊇
   `(opened, edited, closed, reopened, assigned, labeled, status_changed)`;
-  `issue_comment` ⊇ `(created, edited)` — configured keys; unknown event
+  `issue_comment` ⊇ `(created, edited)` - configured keys; unknown event
   types allowed with an empty list (no actions pass unless configured).
 - Action not in the allowlist → skipped (`action_not_subscribed`).
 
@@ -69,7 +69,7 @@ logged reason (never silently drops it).
 
 - Count of ledger runs (all repos) whose `ts_epoch` ≥ `now - 3600`
   (type-coercing: float values, ISO-string fallback parsed, malformed rows
-  skipped — the 2026-12-09 repair of the string-vs-float crash).
+  skipped - the 2026-12-09 repair of the string-vs-float crash).
 - Effective `max_runs_per_hour = 10`. Cap reached → skipped
   (`hourly_cap`).
 
@@ -77,7 +77,7 @@ logged reason (never silently drops it).
 
 - FIFO, capacity `max_pending_queue = 40`. Full → drop NEW
   (`queue_full_drop`).
-- One consumer thread (runner) picks jobs serially — exactly one headless
+- One consumer thread (runner) picks jobs serially - exactly one headless
   OpenCode run at a time, no concurrency.
 
 ## 10. Runner (post-queue, for D2's contract)
@@ -87,7 +87,7 @@ logged reason (never silently drops it).
   triggering comment (≤ `ISSUE_AGENT_PROMPT_MAX` 60 000 chars).
 - Model chain with fallback: `ollama-cloud/glm-5.3-flash:cloud` →
   `llamacpp/qwen4` (first green entry wins; each attempt logged).
-- Timeout: `agent_timeout_minutes = 60` — process-group SIGTERM at the
+- Timeout: `agent_timeout_minutes = 60` - process-group SIGTERM at the
   deadline, then SIGKILL after 3 s. Run record records exit code 124.
 - Reporter: progress comments via `agent-report.sh` (max 3 `progress`, one
   mandatory `summary`), every comment carrying the anti-loop marker;

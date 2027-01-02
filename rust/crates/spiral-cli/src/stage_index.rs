@@ -1,4 +1,4 @@
-//! spiral_cli::stage_index — the trace store's stage-context migration
+//! spiral_cli::stage_index - the trace store's stage-context migration
 //! command (issue #103):
 //!
 //! ```text
@@ -7,7 +7,7 @@
 //! ```
 //!
 //! `up` creates (or refreshes, in place) the `stage_index/` artifact of
-//! the store home — the schema declaration and one index file per
+//! the store home - the schema declaration and one index file per
 //! pipeline stage. `down` removes the artifact whole: no orphaned schema
 //! after a rollback (the migration contract, issue #103). Both print one
 //! JSON line and exit 0; a bad invocation prints usage and exits 2, an
@@ -95,6 +95,6 @@ const USAGE_STAGE_INDEX: &str = "usage: spiral stage-index up|down [--home <dir>
 
 the stage-context migration of the trace store (issue #103): up creates
 or refreshes the stage_index artifact (schema + one index file per
-pipeline stage), down removes it whole — no orphaned schema after a
+pipeline stage), down removes it whole - no orphaned schema after a
 rollback; both print one JSON line
 ";

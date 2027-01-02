@@ -1,6 +1,6 @@
 //! `spiral verify quality` end-to-end (issue #116): the real binary
 //! drives capture / check / propose against a fixture checkout, and
-//! `spiral factory check` enforces the captured budget — the CI gate.
+//! `spiral factory check` enforces the captured budget - the CI gate.
 //! One consistent measurement method serves capture and check
 //! ([`spiral_cli::quality::measure`]), so locally-captured baselines and
 //! CI enforcement compare like against like; the pure half is
@@ -19,10 +19,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp path; each test cleans its own dirs up.
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-quality-cli-{label}-{}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// The checkout fixture: the proven factory pair of `intake_tests.rs`,
@@ -83,7 +86,7 @@ paths = ["scripts/ci.sh"]
 "#;
 
 /// The fixture code: one of every counter pattern except `#[expect(`
-/// and `unimplemented!(` — lint 1, panicking 3, unsafe 2, todo 1.
+/// and `unimplemented!(` - lint 1, panicking 3, unsafe 2, todo 1.
 const FIXTURE_RS: &str = r#"fn main() {
     #[allow(dead_code)]
     let one = Some(1).unwrap();
@@ -296,6 +299,45 @@ fn the_capture_lowes_the_stale_baseline_without_ceremony() {
 }
 
 #[test]
+fn the_capture_routes_writes_through_the_guarded_store_save(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Issue #5987: `quality capture` is a writer of `factory/factory.toml`
+    // and must go through `save_factory_file` — never overwriting a store
+    // that fails to load, and leaving corrupt or zero-byte bytes untouched.
+    for corrupt_bytes in [
+        &b""[..],
+        &b"schema = [broken\n"[..],
+        &b"\xff\xfe\x00not utf8"[..],
+    ] {
+        let root = temp_dir("capture-guarded");
+        let home = temp_dir("capture-guarded-home");
+        write_checkout(&root, Some(&flat_budget_section(9)));
+        let target = root.join("factory/factory.toml");
+        fs::write(&target, corrupt_bytes)?;
+
+        let output = spiral(
+            &[
+                "verify",
+                "quality",
+                "capture",
+                "--root",
+                root.to_str().ok_or("utf-8 root")?,
+            ],
+            Some(&home),
+        );
+        assert_ne!(
+            output.status.code(),
+            Some(0),
+            "corrupt store refuses capture"
+        );
+        assert_eq!(fs::read(&target)?, corrupt_bytes, "byte-identical");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&home);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_capture_declines_a_raise_without_the_override() {
     let root = temp_dir("capture-raise");
     let home = temp_dir("capture-raise-home");
@@ -420,7 +462,7 @@ fn the_check_passes_the_baseline_and_fails_a_regression() {
         .expect("proposals")
         .is_empty());
 
-    // A regression: one more panicking call breaks exactly that metric —
+    // A regression: one more panicking call breaks exactly that metric -
     // exit 1, `ok` false, the value, the budget and the delta +1.
     write_source(
         &root,
@@ -450,7 +492,7 @@ fn the_check_passes_the_baseline_and_fails_a_regression() {
     assert_eq!(panicking["delta"], serde_json::json!(1));
 
     // The regression is also a proposal: strip the marks below the fresh
-    // baseline's limits and the drift guard names every lowering — here
+    // baseline's limits and the drift guard names every lowering - here
     // the whole fixture reduced to one panicking call.
     write_source(&root, "fn main() {\n    let one = Some(1).unwrap();\n}\n");
     let (code, improved) = json_of(&spiral(

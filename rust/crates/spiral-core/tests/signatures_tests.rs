@@ -174,7 +174,7 @@ fn every_failure_kind_carries_its_signature() {
         Some("run/escaped_defect/revert landed")
     );
     // The empty-run gate's verdict (issue #177): a build-stage fact
-    // whose `note` is the detail — the worktree's no-commits read is
+    // whose `note` is the detail - the worktree's no-commits read is
     // the same failure whatever the item or run number.
     assert_eq!(
         signature(&span(
@@ -198,6 +198,39 @@ fn every_failure_kind_carries_its_signature() {
         ))
         .as_deref(),
         Some("build/empty_run/empty-run"),
+        "a bare gate marker signs with its reason alone"
+    );
+    // The anti-churn gate's verdict (issue #180): a build-stage fact
+    // whose detail is the class's reason - the rejection reads the
+    // same whatever the item or run number.
+    assert_eq!(
+        signature(&span(
+            Stage::Build,
+            "anti_churn",
+            Some("octo/sp#7"),
+            &[
+                ("reason", "anti-churn"),
+                ("class", "coverage-padding"),
+                (
+                    "note",
+                    "the diff weakens the tests: assertions deleted, or test bodies with none"
+                )
+            ]
+        ))
+        .as_deref(),
+        Some(
+            "build/anti_churn/the diff weakens the tests: assertions deleted, or test bodies with none"
+        )
+    );
+    assert_eq!(
+        signature(&span(
+            Stage::Build,
+            "anti_churn",
+            Some("octo/sp#8"),
+            &[("reason", "anti-churn")]
+        ))
+        .as_deref(),
+        Some("build/anti_churn/anti-churn"),
         "a bare gate marker signs with its reason alone"
     );
 }
@@ -447,7 +480,7 @@ fn factory() -> spiral_core::factory::Factory {
          [release]\nquiet_minutes = 60\n\
          [watch]\nminutes = 10\n\
          [improve]\nmax_open = 3\ntrial_items = 10\nmin_count = 3\nwindow_items = 30\nevery_hours = 24\n\
-         [frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\"]\n\
+         [frozen]\npaths = [\".github/workflows/**\", \"factory/invariants.toml\", \"scripts/ci.sh\"]\n\
          [[target]]\nrepo = \"owner/name\"\ndefault_branch = \"main\"\nrelease = \"tag\"\ncd = false\n",
     )
     .expect("the test factory parses")
@@ -481,6 +514,42 @@ fn validate_proposal_rejects_the_violations() {
         &factory
     )
     .is_err());
+    // However it is spelled, a frozen file is the same file.
+    for spelled in [
+        "./factory/invariants.toml",
+        "factory//invariants.toml",
+        "/factory/invariants.toml",
+        "docs/../factory/invariants.toml",
+        "./.github/workflows/ci.yml",
+        "Factory/Invariants.toml",
+        ".GitHub/workflows/ci.yml",
+        "spiral/factory/invariants.toml",
+        "a/scripts/ci.sh",
+        "/Users/x/spiral/scripts/ci.sh",
+        "../spiral/scripts/ci.sh",
+        " scripts/ci.sh ",
+        "`scripts/ci.sh`",
+        "factory\\invariants.toml",
+        "scripts/ci.sh:12",
+        "scripts/ci.sh:12-20",
+        "scripts/ci.sh#L12",
+        "\"scripts/ci.sh\"",
+        "scripts/ci.sh (edit)",
+        "scripts/*.sh",
+        "factory/",
+        ".github",
+    ] {
+        let tried = proposal("owner/name", "test", &[spelled]);
+        assert!(validate_proposal(&tried, &factory).is_err(), "{spelled}");
+        assert_eq!(
+            spiral_core::signatures::frozen_path(&tried, &factory),
+            Some(spelled)
+        );
+    }
+    for free in ["scripts/ci.sh.md", "docs/factory/notes.md"] {
+        let tried = proposal("owner/name", "tool", &[free]);
+        assert!(validate_proposal(&tried, &factory).is_ok(), "{free}");
+    }
     // An unfrozen path is fine.
     assert!(validate_proposal(
         &proposal("owner/name", "tool", &["docs/guide.md"]),
@@ -626,7 +695,7 @@ fn analysis_runs_are_throttled_by_every_hours() {
     assert!(!analysis_due(&history, "2026-12-10T09:00:00Z", 24));
     // Exactly 24 hours later: due again.
     assert!(analysis_due(&history, "2026-12-10T11:00:00Z", 24));
-    // The newest of several runs reads — an earlier run does not.
+    // The newest of several runs reads - an earlier run does not.
     let two_runs: Vec<Span> = vec![
         analysis_run_span(&Default::default(), "2026-12-05T00:00:00Z", "fac0"),
         analysis_run_span(&Default::default(), "2026-12-10T01:00:00Z", "fac0"),

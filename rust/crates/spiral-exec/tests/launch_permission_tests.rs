@@ -2,7 +2,7 @@
 //! kept-process handshake verification and runner end-to-end grant tests.
 
 use serde_json::json;
-use spiral_core::factory::{Mode, PermissionMode};
+use spiral_core::factory::{Mode, Mode as FactoryMode, PermissionMode};
 use spiral_core::intake::IntakeJob;
 use spiral_core::permission::{
     apply_grant_to_command, build_grant_with_nonce, lookup_env_ci, stamp_span_attestation,
@@ -55,6 +55,8 @@ fn runner_home() -> RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
@@ -62,21 +64,52 @@ fn runner_config(intake: &str) -> RunnerConfig {
     let mut capability_modes = BTreeMap::new();
     capability_modes.insert("intake".to_string(), intake.to_string());
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: runner_home(),
+        paused_models: Vec::new(),
         chain: vec!["alpha".into()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        quota_retries: 3,
+        hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: VERSION.into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: spiral_core::context::ContextPropagationConfig {
-            override_spec: None,
-            frozen_paths: Vec::new(),
             capability_modes,
+            ..Default::default()
         },
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: FactoryMode::Off,
+        credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
@@ -84,12 +117,16 @@ fn job_with_payload(payload: serde_json::Value) -> IntakeJob {
     IntakeJob {
         item: item(),
         event: "issues".into(),
-        action: "labeled".into(),
+        action: "opened".into(),
         delivery: "del-2200".into(),
         queued_epoch: 1000.0,
         payload: Some(payload),
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: None,
     }
 }
 
@@ -322,7 +359,14 @@ fn unknown_launch_note_aborts_live_session_before_any_spawn() {
         launch_notes: vec!["surprise-note".to_string()],
         ..Default::default()
     });
-    let outcome = runner.run_build(&dir, "wt", "model", "prompt", 5);
+    let outcome = runner.run_build(
+        &dir,
+        "wt",
+        "model",
+        "prompt",
+        5,
+        spiral_exec::agent::StepTuning::default(),
+    );
     assert!(outcome.is_err(), "unknown launch note must fail closed");
     assert!(runner.last_launch_attestation().is_none());
     assert!(!dir.join("SHOULD_NOT_EXIST").exists());
@@ -551,7 +595,14 @@ fn end_to_end_real_process_grant_restart_and_span_attestation() {
     // Ambient differently-cased permission leak to scrub out:
     std::env::set_var("Spiral_Full_Access", "0");
     let exit = runner
-        .run_build(&dir, "wt", "", "prompt", 30)
+        .run_build(
+            &dir,
+            "wt",
+            "",
+            "prompt",
+            30,
+            spiral_exec::agent::StepTuning::default(),
+        )
         .expect("spawn ok");
     std::env::remove_var("Spiral_Full_Access");
     assert_eq!(exit.code, 0);
@@ -580,6 +631,7 @@ fn end_to_end_real_process_grant_restart_and_span_attestation() {
         "model",
         0,
         0.1,
+        None,
         None,
         None,
         None,
