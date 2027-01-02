@@ -2392,7 +2392,15 @@ fn redact_body_with(
                 Some(s) => s.scrub(&redacted),
                 None => spiral_core::filled_values::scrub_live(&redacted),
             };
-            clean.into_bytes()
+            // Issue #4735: assignment-style secret guard on the response
+            // boundary. JSON bodies are scrubbed inside string values only
+            // so structured credential fields (`token_id`, `secret` on a
+            // session mint) are never parsed as key=value assignments.
+            if is_json {
+                spiral_core::secret_guard::redact_json_assignments(&clean).into_bytes()
+            } else {
+                spiral_core::secret_guard::redact_assignments(&clean).into_bytes()
+            }
         }
         Err(_) => body.to_vec(),
     }
@@ -15690,7 +15698,8 @@ impl Transport for SocketTransport {
                 Some(s) => s.scrub(&redacted),
                 None => spiral_core::filled_values::scrub_live(&redacted),
             };
-            let frame = ws_text_frame(&clean);
+            let guarded = spiral_core::secret_guard::redact_json_assignments(&clean);
+            let frame = ws_text_frame(&guarded);
             socket.write_all(&frame)?;
         }
         Ok(())
@@ -17078,6 +17087,85 @@ mod run_owner_tests {
 /// Issue #1641: streamed WebSocket events (including error/failure payloads
 /// and replay frames sharing `SocketTransport`) pass the scrubber before
 /// framing, keeping valid JSON inside each frame.
+/// Issue #4735: the HTTP send boundary (shared by dashboard data APIs,
+/// text log surfaces and error payloads) scrubs assignment-style secrets
+/// via the shared guard and still emits valid JSON and correct lengths.
+#[cfg(test)]
+mod secret_guard_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn json_api_and_dashboard_text_pass_through_assignment_guard() {
+        let json_body = serde_json::json!({
+            "error": "upstream failed token=Abcd1234Efgh56",
+            "title": "Password reset policy overview",
+        })
+        .to_string();
+        let resp = send(200, json_body.as_bytes(), "application/json; charset=utf-8");
+        let resp_text =
+            String::from_utf8(resp.clone()).unwrap_or_else(|e| panic!("utf8 response: {e}"));
+        assert!(!resp_text.contains("Abcd1234Efgh56"), "leak: {resp_text}");
+        let split = resp_text
+            .find("\r\n\r\n")
+            .unwrap_or_else(|| panic!("header boundary"));
+        let (head, body) = (&resp_text[..split], &resp_text[split + 4..]);
+        assert!(body.contains("token=<redacted:14>"), "scrubbed: {body}");
+        assert!(
+            body.contains("Password reset policy overview"),
+            "ordinary title untouched: {body}"
+        );
+        let parsed: Value = serde_json::from_str(body)
+            .unwrap_or_else(|e| panic!("redacted body is valid JSON: {e}"));
+        assert_eq!(
+            parsed.get("title").and_then(Value::as_str),
+            Some("Password reset policy overview")
+        );
+        let len_line = head
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("content-length:"))
+            .unwrap_or_else(|| panic!("content-length header"));
+        let declared: usize = len_line
+            .split(':')
+            .nth(1)
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or_else(|| panic!("content-length number"));
+        assert_eq!(declared, body.len(), "content-length matches scrubbed body");
+        assert_eq!(resp[resp.len() - body.len()..], *body.as_bytes());
+
+        let log_line = b"retry hint: run deploy --vault-token Zz9y8x7w6v now\n";
+        let text_resp = send(200, log_line, "text/plain; charset=utf-8");
+        let text_str = String::from_utf8(text_resp).unwrap_or_else(|e| panic!("utf8 text: {e}"));
+        assert!(!text_str.contains("Zz9y8x7w6v"), "log leak: {text_str}");
+        assert!(
+            text_str.contains("--vault-token <redacted:10>"),
+            "{text_str}"
+        );
+        assert!(text_str.contains("retry hint: run deploy "), "{text_str}");
+    }
+
+    #[test]
+    fn session_mint_credential_fields_are_never_rewritten() {
+        let mint = serde_json::json!({
+            "token_id": "sess-abcd1234ef567890",
+            "secret": "Abcd1234Efgh5678",
+            "ttl_seconds": 90,
+        })
+        .to_string();
+        let out = redact_body(mint.as_bytes(), "application/json; charset=utf-8");
+        let out_str = String::from_utf8(out).unwrap_or_else(|e| panic!("utf8 mint body: {e}"));
+        let parsed: Value =
+            serde_json::from_str(&out_str).unwrap_or_else(|e| panic!("mint body stays JSON: {e}"));
+        assert_eq!(
+            parsed.get("token_id").and_then(Value::as_str),
+            Some("sess-abcd1234ef567890")
+        );
+        assert_eq!(
+            parsed.get("secret").and_then(Value::as_str),
+            Some("Abcd1234Efgh5678")
+        );
+    }
+}
+
 #[cfg(test)]
 mod filled_values_stream_tests {
     use super::*;
