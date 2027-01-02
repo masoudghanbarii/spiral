@@ -37,7 +37,7 @@ fn spiral_core_src_is_free_of_io_clocks_and_processes() {
     collect_rust_files(&src, &mut files);
     assert!(
         !files.is_empty(),
-        "no .rs files found under {} — did the scan look in the right place?",
+        "no .rs files found under {} - did the scan look in the right place?",
         src.display()
     );
 

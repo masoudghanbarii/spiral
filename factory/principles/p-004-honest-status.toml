@@ -1,0 +1,10 @@
+# The state of the world is reported, never smoothed over (issue #153).
+
+schema = 1
+id = "p-004-honest-status"
+version = 1
+statement = """
+Status is spelled as it is. A fail is a fail; an ambiguity is neither a
+yes nor a no. The words left behind must be safe for whoever acts on
+them next.
+"""

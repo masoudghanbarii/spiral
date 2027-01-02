@@ -3,7 +3,7 @@ name = "spiral-core"
 version.workspace = true
 edition.workspace = true
 license = "MIT"
-description = "Pure lifecycle domain logic — no I/O, no clock, no process spawning (ADR-0001 D2)"
+description = "Pure lifecycle domain logic - no I/O, no clock, no process spawning (ADR-0001 D2)"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -1,20 +1,20 @@
-//! spiral_store::provenance — the task-to-run provenance index (issue
+//! spiral_store::provenance - the task-to-run provenance index (issue
 //! #113). A lightweight in-memory map from work item to creating run,
-//! populated the moment a stamp observably lands — the intake's
+//! populated the moment a stamp observably lands - the intake's
 //! task-creation path calls [`ProvenanceIndex::observe`] with the
-//! stamped first span — and read per task in constant time.
+//! stamped first span - and read per task in constant time.
 //!
 //! The spans stay the source of truth; the index is a cache. A lookup
 //! miss reads the task's own span file once through the store and
 //! caches only what a first-carried stamp actually says (issue
 //! #113's `first_run`), so a cold index warms on the tasks it is asked
-//! about rather than scanning all spans, and a miss is never cached —
+//! about rather than scanning all spans, and a miss is never cached -
 //! a stamp that lands after a lookup (in this process or in another,
 //! through the store's files) is still seen on the next.
 //!
 //! Keep-first everywhere: a task's creation is a fact of its first
-//! stamped span, so a later observation — a re-queued job, a stray
-//! stamp on a span that is not the first — never overwrites the
+//! stamped span, so a later observation - a re-queued job, a stray
+//! stamp on a span that is not the first - never overwrites the
 //! recorded link, and one run's stamp never erases another's (the
 //! many-tasks-one-run pitfall of issue #113). Threads share one index
 //! through its cheap clone, the same way the intake and runner threads
@@ -41,7 +41,7 @@ impl ProvenanceIndex {
         Self::default()
     }
 
-    /// Observe one span — the stamp's landing. The first-carried
+    /// Observe one span - the stamp's landing. The first-carried
     /// provenance of the span's item becomes the index entry, filled
     /// per field, and a later observation never overwrites what the
     /// first-carrying span recorded (issue #113). Spans that carry no
@@ -91,7 +91,7 @@ impl ProvenanceIndex {
 
     /// The tasks a run created (the reverse mapping, issue #113): every
     /// item whose recorded provenance names `run`. The index answers
-    /// only what it holds — warm it over the store first when this
+    /// only what it holds - warm it over the store first when this
     /// process has not observed the stamps itself.
     pub fn tasks_of(&self, run: u64) -> Vec<ItemRef> {
         self.lock()

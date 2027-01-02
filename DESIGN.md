@@ -1,20 +1,24 @@
-# Spiral design system — DESIGN.md
+# Spiral design system - DESIGN.md
 
 This file and [`design/tokens.json`](design/tokens.json) are the single source
 of truth for Spiral's look (ADR-0001 D15, egui). Every design-system change
 reads from the token file; `scripts/validate_design_tokens.py` (part of
 `scripts/ci.sh`) keeps the file and this document in step. The look: dark,
-fast, "gold means moving" — surfaces step up in lightness, never in hue, and
+fast, "gold means moving" - surfaces step up in lightness, never in hue, and
 gold is the only chroma, so wherever it appears, something is happening or
 needs attention.
 
 ## Rules
 
 **One gold primary per view.** Gold marks the primary action, focus, selection,
-progress and the live cursor — nothing decorative.
+progress and the live cursor - nothing decorative.
 
 **Focus is always visible.** Every focusable control shows a gold border
 (`elevation.focus.border` = `gold400`) plus a 3px ring at 25% alpha.
+
+**Window chrome is not status.** The three title-bar dots are macOS window
+controls taken from the frame; they are the only place `chromeClose`,
+`chromeMinimize` and `chromeZoom` appear and they never indicate work state.
 
 **Status color is never alone.** `success`, `warning`, `error`, `info` always
 appear with a glyph or label (from `glyph()` in `spiral-core::app`); color is
@@ -28,7 +32,7 @@ primary buttons and touch targets, so nothing small and precious.
 **Voice.** Short, verbs first: "Run build". Errors say what happened and what
 to do next. No exclamation marks, no emoji. **Motion.** Nothing bounces;
 durations and easing come from the tokens. Loading uses the spiral mark itself
-(see the motion issue); reduced motion shows the static mark — nothing loops.
+(see the motion issue); reduced motion shows the static mark - nothing loops.
 **Contrast.** Body text at least 4.5:1 against its surface. Gold400 on ground
 is about 12:1; text on gold uses `onGold`.
 
@@ -52,8 +56,13 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | Failed     | ⚡     | error     |
 | RolledBack | ⚡     | error     |
 | Cancelled  | ⚡     | warning   |
+| Interrupted | ⚡    | warning   |
+| Partial    | ○     | info      |
+| Stopped    | ⚡    | warning   |
+| Resuming   | ○     | info      |
+| Continued  | ○     | info      |
 
-## Token reference — every token in `design/tokens.json` with its use
+## Token reference - every token in `design/tokens.json` with its use
 
 ### color
 
@@ -76,10 +85,13 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | gold700 | `#8F5F00` | Quiet gold outlines, large fills |
 | gold900 | `#3A2800` | Washes and shadows behind gold |
 | onGold | `#1A1200` | Text on top of any gold fill |
-| success | `#4ADE80` | Positive, running-late states (with glyph) |
-| warning | `#FB923C` | Parked attention (with glyph) |
-| error | `#F87171` | Failure and rollback (with glyph) |
-| info | `#7DD3FC` | Verifying and review-pending states (with glyph) |
+| success | `#86A98F` | Positive, running-late states (with glyph) |
+| warning | `#C9904F` | Parked attention (with glyph) |
+| error | `#C96F63` | Failure and rollback (with glyph) |
+| info | `#8B95A7` | Verifying and review-pending states (with glyph) |
+| chromeClose | `#F87171` | macOS window control, close (chrome only) |
+| chromeMinimize | `#FFC21A` | macOS window control, minimize (chrome only) |
+| chromeZoom | `#4ADE80` | macOS window control, zoom (chrome only) |
 
 ### alpha
 
@@ -88,6 +100,7 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | goldSelection | 0.14 | Selected row and node gold tint |
 | goldFocusRing | 0.25 | Alpha of the 3px focus ring |
 | goldWash | 0.08 | Hover and progress gold washes |
+| disabled | 0.5 | Opacity of a control that cannot act yet |
 
 ### font
 
@@ -108,6 +121,9 @@ Every `ItemState` variant (`spiral-core::state`) and its color:
 | label | 12/16 | 500 | ui | Labels, badges, toggles |
 | code | 13/20 | 400 | mono | Code spans, ids, logs |
 | caption | 11/14 | 500 | ui | Captions, timestamps |
+| micro | 10/14 | 400 | mono | Shortcuts |
+| badge | 10/14 | 700 | ui | Count badges |
+| sidebarTitle | 15/20 | 700 | display | Fleet and sidebar titles |
 
 ### space, radius and control
 

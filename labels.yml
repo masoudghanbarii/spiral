@@ -1,4 +1,4 @@
-# Standard label set — single source of truth for this repo's GitHub labels.
+# Standard label set - single source of truth for this repo's GitHub labels.
 # Apply with:  just labels            (or: python3 scripts/sync_labels.py)
 # Check only:  python3 scripts/sync_labels.py --validate
 # Shipped by masoudghanbarii/copier-template; refresh with `copier update`.

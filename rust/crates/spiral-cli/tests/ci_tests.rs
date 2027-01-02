@@ -18,10 +18,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// conventions (no cross-test shared state; each test has its own).
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-ci-cli-{label}-{}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// The committed checkout: three levels above this crate.
@@ -148,7 +151,7 @@ fn plan_records_the_decision_spans_into_the_store() {
     // The store holds the two kinds, stamped with the item, the run and
     // the factory version of this checkout. The spans live under the
     // item they carry; `spiral ci plan` with no item would stamp them
-    // into the fleet files instead — this CLI pins the item shape.
+    // into the fleet files instead - this CLI pins the item shape.
     let item =
         spiral_core::span::ItemRef::parse("masoudghanbarii/spiral#118").expect("the item parses");
     let store = TraceStore::open(&store_dir).expect("the store opens");
@@ -172,7 +175,7 @@ fn plan_records_the_decision_spans_into_the_store() {
     assert_ne!(classified.factory, "");
 
     // A second run in the same second appends nothing (the ids are
-    // stable); a later run may append again — the shape is what this
+    // stable); a later run may append again - the shape is what this
     // test pins, the single-second dedupe is the store's ADR-0001 D4
     // property, covered by the core tests.
     let (code, report) = report_of(run_ci_rooted(
@@ -214,12 +217,13 @@ fn manifest_of_the_committed_tree_passes() {
         .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .unwrap_or_default();
     assert!(unresolved.is_empty(), "{report:?}");
-    // The declared count: the five workspace members plus the five
-    // frozen paths of the committed definition.
+    // The declared count: the eight workspace members plus the five
+    // frozen paths of the committed definition (the desktop crate,
+    // issue #3783, joined; the unused activity crate left, issue #5310).
     assert_eq!(
         report.get("declared").and_then(|v| v.as_u64()),
-        Some(10),
-        "5 members + 5 frozen paths: {report:?}"
+        Some(13),
+        "8 members + 5 frozen paths: {report:?}"
     );
 }
 
@@ -297,11 +301,11 @@ fn manifest_of_a_broken_fixture_catches_the_missing_member() {
         .get("unresolved")
         .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .unwrap_or_default();
-    // The member is named with its `rust/` anchor — the exact
+    // The member is named with its `rust/` anchor - the exact
     // resolvable-side name it failed to resolve against.
     assert_eq!(unresolved, vec!["rust/crates/spiral-gone".to_string()]);
 
-    // And with --item --record, the failed verdict is recorded — the
+    // And with --item --record, the failed verdict is recorded - the
     // fixture's optimize mode is "on" (the fixture above).
     let store_dir = temp_dir("postmerge-store");
     let (code, _) = report_of(run_ci_rooted(
@@ -384,4 +388,311 @@ fn a_bad_invocation_exits_2() {
         ],
     ));
     assert_eq!(code, 1);
+}
+
+// -------------------------------------------------------- `spiral ci poll`
+
+/// `spiral ci poll` gates usage before any gh read (issue #233): a
+/// missing PR number, a repo without an owner, an unknown flag and
+/// `--record` without `--item` all exit 2 with no stdout line and no
+/// network call.
+#[test]
+fn poll_rejects_usage_before_the_gh_read() {
+    for args in [
+        vec!["ci", "poll", "--repo", "owner/repo"],
+        vec!["ci", "poll", "--pr", "7"],
+        vec!["ci", "poll", "--repo", "noslash", "--pr", "7"],
+        // A slug that carries a slash but is not a repository (issue #225).
+        vec!["ci", "poll", "--repo", "octo/..", "--pr", "7"],
+        vec!["ci", "poll", "--repo", "octo/", "--pr", "7"],
+        vec![
+            "ci",
+            "poll",
+            "--repo",
+            "owner/repo",
+            "--pr",
+            "7",
+            "--nonsense",
+        ],
+        vec![
+            "ci",
+            "poll",
+            "--repo",
+            "owner/repo",
+            "--pr",
+            "7",
+            "--record",
+        ],
+        vec![
+            "ci",
+            "poll",
+            "--repo",
+            "owner/repo",
+            "--pr",
+            "7",
+            "--grace-s",
+            "abc",
+        ],
+    ] {
+        let output = run_ci(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.stdout.is_empty(), "{args:?} printed {stdout}");
+    }
+}
+
+/// The usage block names the poll face (issue #233): a bad `spiral ci`
+/// invocation prints the three subcommands including `poll`.
+#[test]
+fn the_ci_usage_names_the_poll_face() {
+    let output = run_ci(&["ci"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("usage: spiral ci poll --repo"),
+        "stderr was: {stderr}"
+    );
+}
+
+// --------------------------------------------- `spiral ci feedback` (#212)
+
+use spiral_core::ci_feedback::{KIND_EXHAUSTED, KIND_RETRIED};
+use spiral_core::span::{span_id, ItemRef, Span, Stage};
+use spiral_store::trace::AppendStatus;
+
+/// Seed one red CI fact of the test item into a fresh store, the way
+/// the ingest would have appended it.
+fn seed_red_fact(store_dir: &Path) {
+    let store = TraceStore::open(store_dir).expect("fresh store opens");
+    let item: ItemRef = "octo/sp#212".parse().expect("item ref");
+    let opened = Span::new(
+        span_id("daemon", "seed:opened"),
+        "2026-12-14T09:00:00Z".into(),
+        Some(item.clone()),
+        Some(11),
+        Stage::Verify,
+        "pr_opened",
+        "daemon",
+        "3fa9c1e2b7d0",
+        serde_json::json!({"pr": 7, "sha": "abc123"})
+            .as_object()
+            .cloned()
+            .expect("object attrs"),
+    );
+    let red = Span::new(
+        span_id("daemon", "seed:red"),
+        "2026-12-14T09:05:00Z".into(),
+        Some(item),
+        Some(11),
+        Stage::Verify,
+        "ci_completed",
+        "daemon",
+        "3fa9c1e2b7d0",
+        serde_json::json!({"pr": 7, "sha": "abc123", "conclusion": "failure"})
+            .as_object()
+            .cloned()
+            .expect("object attrs"),
+    );
+    assert_eq!(
+        store.append(&opened).expect("append"),
+        AppendStatus::Appended
+    );
+    assert_eq!(store.append(&red).expect("append"), AppendStatus::Appended);
+}
+
+/// The loop decides from the store's red fact: a first `--record` run
+/// prints `retried` with the round and writes the span; a second run on
+/// the same store is the in-flight lock (`in_flight`, no second span);
+/// past the round limit the decision is `exhausted`, its line written
+/// exactly once.
+#[test]
+fn the_feedback_loop_retries_locks_and_exhausts() {
+    let store_dir = temp_dir("feedback-loop");
+    fs::create_dir_all(&store_dir).unwrap();
+    seed_red_fact(&store_dir);
+    let store_path = store_dir.to_string_lossy().to_string();
+
+    // Round 1: retried, recorded.
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#212",
+        "--record",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0, "every decision reports");
+    assert_eq!(report["decision"], "retried");
+    assert_eq!(report["item"], "octo/sp#212");
+    assert_eq!(report["pr"], 7);
+    assert_eq!(report["sha"], "abc123");
+    assert_eq!(report["round"], 1);
+    assert_eq!(report["max_rounds"], 3);
+    assert_eq!(report["spans_recorded"], true);
+
+    // The store holds one retried span keyed to the SHA and the round.
+    let item: ItemRef = "octo/sp#212".parse().unwrap();
+    let store = TraceStore::open(&store_dir).unwrap();
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_RETRIED)
+            .count(),
+        1,
+    );
+
+    // Immediately again: a queued-and-unanswered round is the lock -
+    // `in_flight` and nothing appended.
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#212",
+        "--record",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0);
+    assert_eq!(report["decision"], "in_flight");
+    assert_eq!(report["retry_in_flight"], true);
+    assert_eq!(report["spans_recorded"], false);
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_RETRIED)
+            .count(),
+        1,
+        "never a duplicate round span",
+    );
+
+    // The limit at 1: the PR already spent it → exhausted, the line
+    // once - a repeated --record does not stack exhausted lines.
+    for expected_recorded in [true, false] {
+        let (code, report) = report_of(run_ci(&[
+            "ci",
+            "feedback",
+            "--item",
+            "octo/sp#212",
+            "--record",
+            "--max-rounds",
+            "1",
+            "--store",
+            &store_path,
+        ]));
+        assert_eq!(code, 0);
+        assert_eq!(report["decision"], "exhausted");
+        assert_eq!(report["spans_recorded"], expected_recorded);
+    }
+    let kinds: Vec<String> = store
+        .read_item(&item)
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_EXHAUSTED)
+            .count(),
+        1,
+        "the exhausted line is once per PR",
+    );
+}
+
+/// `--check` evaluates without touching the store; a fresh item with no
+/// red fact reads `no_failure`; an unreadable store is exit 1 with the
+/// error on stderr; usage errors are exit 2 before any read.
+#[test]
+fn feedback_edges_check_no_failure_and_usage() {
+    // --check: read-only.
+    let store_dir = temp_dir("feedback-check");
+    fs::create_dir_all(&store_dir).unwrap();
+    seed_red_fact(&store_dir);
+    let store_path = store_dir.to_string_lossy().to_string();
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#212",
+        "--check",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0);
+    assert_eq!(report["decision"], "retried");
+    assert_eq!(report["spans_recorded"], false);
+    let store = TraceStore::open(&store_dir).unwrap();
+    let kinds: Vec<String> = store
+        .read_item(&"octo/sp#212".parse().unwrap())
+        .spans
+        .iter()
+        .map(|span| span.kind.clone())
+        .collect();
+    assert_eq!(
+        kinds
+            .iter()
+            .filter(|kind| kind.as_str() == KIND_RETRIED)
+            .count(),
+        0,
+        "--check appended nothing",
+    );
+
+    // No red fact anywhere: `no_failure`, exit 0.
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#404",
+        "--store",
+        &store_path,
+    ]));
+    assert_eq!(code, 0);
+    assert_eq!(report["decision"], "no_failure");
+
+    // The strict read (issue #212): a failing store is exit 1, stderr
+    // says so.
+    let broken_dir = temp_dir("feedback-broken");
+    fs::create_dir_all(broken_dir.join("traces/octo__sp/5.jsonl")).unwrap();
+    let (code, report) = report_of(run_ci(&[
+        "ci",
+        "feedback",
+        "--item",
+        "octo/sp#5",
+        "--store",
+        &broken_dir.to_string_lossy(),
+    ]));
+    assert_eq!(code, 1);
+    assert_eq!(report, Value::Null, "no JSON line on a failed read");
+
+    // Usage: no item, an unknown flag, an out-of-range --max-rounds.
+    for argv in [
+        vec!["ci", "feedback"],
+        vec!["ci", "feedback", "--item", "octo/sp#212", "--nonsense"],
+        vec![
+            "ci",
+            "feedback",
+            "--item",
+            "octo/sp#212",
+            "--max-rounds",
+            "0",
+        ],
+        vec!["ci", "feedback", "--item", "not-a-ref"],
+    ] {
+        let output = run_ci(&argv);
+        assert_eq!(output.status.code(), Some(2), "{argv:?}");
+        assert!(output.stdout.is_empty(), "{argv:?} printed on stdout");
+    }
 }

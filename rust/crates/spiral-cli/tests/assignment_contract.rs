@@ -1,5 +1,5 @@
 //! `spiral assignment` end-to-end (issue #107): the operator verbs
-//! against the real binary over a temp home — show, add, reorder,
+//! against the real binary over a temp home - show, add, reorder,
 //! remove; validation refusals exit 2; a held rotation lock exits 1
 //! (the retryable class); the state document is owner-only. No test
 //! touches the network.
@@ -14,10 +14,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp home per test.
 fn temp_home(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-assignment-cli-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// Run `spiral assignment <args>` with `SPIRAL_HOME`/`HOME` at `home`.
@@ -111,7 +114,7 @@ fn validation_errors_exit_two_without_altering_the_roster() {
     spiral(&home, &["add", "agent-a", "--credential", "cred-a"]);
 
     // An unknown member, a partial reorder, a repeated name, an empty
-    // reorder — all exit 2 with the roster as it was.
+    // reorder - all exit 2 with the roster as it was.
     let cases: Vec<Vec<&str>> = vec![
         vec!["remove", "nobody"],
         vec!["reorder", "agent-a", "ghost"],
@@ -153,7 +156,7 @@ fn a_held_rotation_lock_exits_one_the_retryable_class() {
     std::fs::create_dir_all(home.join("assignment")).expect("the home shape");
     spiral(&home, &["add", "agent-a", "--credential", "cred-a"]);
 
-    // The TEST process holds the flock in another process's world —
+    // The TEST process holds the flock in another process's world -
     // the lock file's fd is kernel-held, exactly what a concurrent
     // daemon or CLI does. The subprocess answers Busy at once (it
     // never blocks) with exit 1, the retryable class.

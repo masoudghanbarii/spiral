@@ -1,8 +1,8 @@
-//! spiral-app::theme — the Spiral theme over egui (issue #47, ADR-0001 D15):
+//! spiral-app::theme - the Spiral theme over egui (issue #47, ADR-0001 D15):
 //! [`design/tokens.json`] as Rust constants ([`tokens`]), the bundled TTFs
 //! ([`fonts`]), and [`apply`], which installs the whole look on an
 //! `egui::Context` in one call, once, at startup. No screen ever touches
-//! colors, fonts or text styles by hand — they paint, and the theme decides
+//! colors, fonts or text styles by hand - they paint, and the theme decides
 //! how it looks (DESIGN.md is the source of truth).
 //!
 //! [`design/tokens.json`]: https://github.com/masoudghanbarii/spiral/blob/master/design/tokens.json
@@ -47,7 +47,7 @@ pub fn apply(ctx: &Context) {
 fn apply_visuals(visuals: &mut egui::Visuals) {
     // Fills (DESIGN.md: surfaces step up in lightness, never in hue):
     // surface1 for panels and windows, ground for the extreme background,
-    // surface2 for faint rows — and surface2 at rest for the widgets.
+    // surface2 for faint rows - and surface2 at rest for the widgets.
     visuals.panel_fill = tokens::SURFACE_1;
     visuals.window_fill = tokens::SURFACE_1;
     visuals.extreme_bg_color = tokens::GROUND;
@@ -135,7 +135,7 @@ fn apply_spacing(spacing: &mut egui::Spacing) {
 ///
 /// The `display`, `heading` entries stay for the screens of the later
 /// phases; the 16px `heading` token paints as `ui.strong`-sized panels'
-/// inner headers through `Body`/`Button` at `interact_size` — see the
+/// inner headers through `Body`/`Button` at `interact_size` - see the
 /// component-kit issue.
 fn text_styles() -> BTreeMap<TextStyle, FontId> {
     BTreeMap::from([
@@ -174,7 +174,7 @@ fn text_styles() -> BTreeMap<TextStyle, FontId> {
 // --------------------------------------------------------------- status ---
 
 /// The [`DESIGN.md`] state-to-color mapping: every [`ItemState`] variant and
-/// its color. The match is exhaustive on purpose — a new variant built here
+/// its color. The match is exhaustive on purpose - a new variant built here
 /// fails the compile instead of quietly losing its color.
 ///
 /// [`DESIGN.md`]: https://github.com/masoudghanbarii/spiral/blob/master/DESIGN.md
@@ -184,11 +184,12 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
     match state {
         // ○ waiting to start
         ItemState::Seen | ItemState::Queued => t::TEXT_SOFT,
-        // ● the gold: something is moving
+        // ● the gold: something is moving (planning, building, verifying)
+        ItemState::Planning => t::GOLD_400,
         ItemState::Building => t::GOLD_400,
         ItemState::Verifying => t::INFO,
         // The review gate (issue #129): verification-adjacent, waiting
-        // on a human — the verifying hue, read "held for review".
+        // on a human - the verifying hue, read "held for review".
         ItemState::ReviewPending => t::INFO,
         // ✓ landed
         ItemState::Merged | ItemState::Released | ItemState::Live => t::SUCCESS,
@@ -198,6 +199,40 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         ItemState::Parked => t::WARNING,
         ItemState::Failed | ItemState::RolledBack => t::ERROR,
         ItemState::Cancelled => t::WARNING,
+        // The non-failure stops (issue #217): an interrupted run needs
+        // the operator (the attention hue, never the error red); a
+        // split waits for the rest of its work (the waiting hue). The
+        // checkpoint pause (issue #160) waits the same hue - on the
+        // human's answer.
+        ItemState::Interrupted => t::WARNING,
+        ItemState::Partial | ItemState::AwaitingInput => t::INFO,
+        // An archived item (issue #189) is deliberately shelved: the
+        // muted done hue, never a warning or an error.
+        ItemState::Archived => t::TEXT_MUTED,
+        // The operator's run control (issue #4678): a stopped run needs
+        // the operator, an accepted release waits for the runner.
+        ItemState::Stopped => t::WARNING,
+        ItemState::Resuming | ItemState::Continued => t::INFO,
+        // An operational stop (issue #5188) waits on the outside world.
+        ItemState::Blocked => t::INFO,
+    }
+}
+
+/// The diff-file kind-to-color mapping (issue #1567): the worktree
+/// diff tab's glyph hue. The match is exhaustive on purpose - a new
+/// kind built here fails the compile instead of quietly losing its
+/// color. Lives here, next to [`state_color`], so the screens never
+/// name a raw color type (the theme gate, issue #47).
+#[must_use]
+pub fn kind_color(kind: &str) -> egui::Color32 {
+    use tokens as t;
+    match kind {
+        // + a file the run added
+        "added" => t::SUCCESS,
+        // - a file the run removed
+        "removed" => t::ERROR,
+        // ~ a file the run modified
+        _ => t::WARNING,
     }
 }
 
@@ -220,7 +255,7 @@ pub fn gold_glow(painter: &Painter, rect: Rect) -> egui::layers::ShapeIdx {
 
 /// Paint [`gold_glow`] around the widget that holds keyboard focus, if any,
 /// on a tooltip-order layer above the panels. One call per paint pass, from
-/// the shell — the one painter outside the screens (issue #47).
+/// the shell - the one painter outside the screens (issue #47).
 pub fn paint_focus_ring(ctx: &Context) {
     let focused = ctx.memory(|memory| memory.focused());
     let Some(id) = focused else { return };
@@ -267,8 +302,13 @@ mod tests {
             ItemState::Parked,
             ItemState::RolledBack,
             ItemState::Cancelled,
+            ItemState::Interrupted,
+            ItemState::Partial,
+            ItemState::Stopped,
+            ItemState::Resuming,
+            ItemState::Continued,
         ];
-        let expected: [(&str, Color32); 14] = [
+        let expected: [(&str, Color32); 19] = [
             ("Seen", t::TEXT_SOFT),
             ("Queued", t::TEXT_SOFT),
             ("Building", t::GOLD_400),
@@ -283,6 +323,11 @@ mod tests {
             ("Parked", t::WARNING),
             ("RolledBack", t::ERROR),
             ("Cancelled", t::WARNING),
+            ("Interrupted", t::WARNING),
+            ("Partial", t::INFO),
+            ("Stopped", t::WARNING),
+            ("Resuming", t::INFO),
+            ("Continued", t::INFO),
         ];
         assert_eq!(
             all_variants.len(),
@@ -305,6 +350,11 @@ mod tests {
                 "Parked" => ItemState::Parked,
                 "RolledBack" => ItemState::RolledBack,
                 "Cancelled" => ItemState::Cancelled,
+                "Interrupted" => ItemState::Interrupted,
+                "Partial" => ItemState::Partial,
+                "Stopped" => ItemState::Stopped,
+                "Resuming" => ItemState::Resuming,
+                "Continued" => ItemState::Continued,
                 other => unreachable!("{other} is not an ItemState"),
             };
             assert_eq!(
@@ -336,7 +386,7 @@ mod tests {
     }
 
     /// The focus ring is the token's ring: gold400 at the focus alpha,
-    /// ringWidth wide — the values [`super::gold_glow`] paints with.
+    /// ringWidth wide - the values [`super::gold_glow`] paints with.
     #[test]
     fn gold_glow_matches_the_focus_tokens() {
         let alpha = (t::ALPHA_GOLD_FOCUS_RING * 255.0).round() as u8;

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// A temporary store file, unique per construction, removed on drop —
+/// A temporary store file, unique per construction, removed on drop -
 /// even when the test body panics.
 struct TempStore {
     path: PathBuf,
@@ -24,10 +24,15 @@ impl TempStore {
     fn new(label: &str) -> TempStore {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        let dir = std::env::temp_dir().join(format!(
             "spiral-credentials-test-{}-{label}-{id}",
             std::process::id() as u64 + id * 1_000_000,
         ));
+        // The system uses process ids again: an old run may have left this one.
+        let _ = std::fs::remove_dir_all(&dir);
+        // `drop` removes the folder of the file, so the file has its own.
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("store");
         TempStore { path }
     }
 
@@ -49,7 +54,7 @@ const KEY: KeySource = KeySource::Key([7u8; 32]);
 // ------------------------------------------------------------- at rest
 
 /// #102 regression: a subscription token cannot be read in plaintext
-/// from the database — every byte of the sealed record is keyed, and
+/// from the database - every byte of the sealed record is keyed, and
 /// the master key nowhere in the store.
 #[test]
 fn token_is_never_plaintext_at_rest() {
@@ -93,7 +98,7 @@ fn token_is_never_plaintext_at_rest() {
 
 // ---------------------------------------------------------- migrations
 
-/// #102 regression: the down migration is neither empty nor missing —
+/// #102 regression: the down migration is neither empty nor missing -
 /// it is the exact reverse of the up migration.
 #[test]
 fn migrations_up_and_down_are_reversible() {
@@ -165,7 +170,7 @@ fn cancelling_a_run_reclaims_its_lease() {
     store.release_lease(&lease, 2.5).expect("idempotent");
 }
 
-/// #102 regression: a lease is never left orphaned — a run that
+/// #102 regression: a lease is never left orphaned - a run that
 /// finishes is released, and a lease whose TTL passes under a silent
 /// runner is reclaimed by the expiry sweep without touching other
 /// leases.
@@ -201,7 +206,7 @@ fn expired_leases_are_reclaimed_by_the_index_sweep() {
 // ---------------------------------------------------- version pinning
 
 /// #102 regression: bumping the credential version while a lease is
-/// active does not invalidate the lease — the pin is at reservation
+/// active does not invalidate the lease - the pin is at reservation
 /// time and version bumps only affect new lease requests.
 #[test]
 fn version_bumps_never_break_reserved_leases() {
@@ -226,7 +231,7 @@ fn version_bumps_never_break_reserved_leases() {
         "tok-v1"
     );
 
-    // New lease requests adopt the new version — and a new sign-in is
+    // New lease requests adopt the new version - and a new sign-in is
     // not invalidated by a stale version (the fresh lease opens the
     // latest token, not the stale one).
     let fresh = store.reserve_lease(&id, 6, 600, 4.0).expect("reserves");
@@ -243,7 +248,7 @@ fn version_bumps_never_break_reserved_leases() {
 // ------------------------------------------------- revocation/rotation
 
 /// #102 regression: revoking a credential mid-run drains every
-/// in-flight lease — the run is gracefully drained, never left proxying.
+/// in-flight lease - the run is gracefully drained, never left proxying.
 #[test]
 fn revocation_drains_in_flight_leases() {
     let mut store = CredentialStore::open_memory();
@@ -265,7 +270,7 @@ fn revocation_drains_in_flight_leases() {
         Err(CredError::Revoked)
     ));
 
-    // New leases are refused while revoked — the revalidate path
+    // New leases are refused while revoked - the revalidate path
     // cannot resurrect a revoked credential.
     assert_eq!(
         store.reserve_lease(&id, 13, 600, 6.0),
@@ -273,7 +278,7 @@ fn revocation_drains_in_flight_leases() {
     );
 }
 
-/// #102 regression: an owner rotation revalidates in-flight leases —
+/// #102 regression: an owner rotation revalidates in-flight leases -
 /// the ones the caller keeps continue, the others drain, through the
 /// revocation-pending index (never a full table scan).
 #[test]
@@ -302,7 +307,7 @@ fn owner_rotation_revalidates_through_the_pending_index() {
         Err(CredError::Revalidating)
     ));
 
-    // The sweep keeps the revalidated lease and drains the other —
+    // The sweep keeps the revalidated lease and drains the other -
     // and never resurrects a non-pending lease (the index view).
     let drained = store.revalidate_pending(std::slice::from_ref(&keep), 6.0);
     assert_eq!(drained, vec![drain.clone()]);
@@ -321,7 +326,7 @@ fn owner_rotation_revalidates_through_the_pending_index() {
 
 // -------------------------------------------------------------- usage
 
-/// #102 regression: usage recording runs in the store's record path —
+/// #102 regression: usage recording runs in the store's record path -
 /// every recorded response lands one usage row attributed to the run.
 #[test]
 fn usage_rows_are_recorded_per_proxied_request() {
@@ -349,10 +354,157 @@ fn usage_rows_are_recorded_per_proxied_request() {
     assert!(store.record_usage("lease-unknown", 1, "200", 4.0).is_err());
 }
 
+// ------------------------------------------------- token accounting
+
+/// #283 regression: the token accounting lands provider, normalization
+/// key and buckets on the usage row verbatim, and the fold reads the
+/// run's exact spend - disjoint buckets sum without double counting.
+#[test]
+fn token_buckets_record_and_fold_exactly() {
+    let mut store = CredentialStore::open_memory();
+    let openai = store
+        .add_credential("member-openai", "openai", "tok-o", &KEY, 0.0)
+        .expect("seals");
+    let anthropic = store
+        .add_credential("member-anthropic", "anthropic", "tok-a", &KEY, 0.0)
+        .expect("seals");
+    let lease_o = store
+        .reserve_lease(&openai, 41, 600, 1.0)
+        .expect("reserves");
+    let lease_a = store
+        .reserve_lease(&anthropic, 42, 600, 1.0)
+        .expect("reserves");
+
+    // The boundary normalized an OpenAI answer (details extracted from
+    // the totals) and an Anthropic answer (caches already disjoint);
+    // a pre-accounting row keeps its old shape.
+    store
+        .record_usage_tokens(
+            &lease_o,
+            0,
+            "status:200",
+            2.0,
+            store.lease_provider(&lease_o),
+            Some(spiral_core::usage::TokenBuckets {
+                input: 1_000,
+                cached_input: 500,
+                output: 500,
+                reasoning: 700,
+            }),
+        )
+        .expect("records the openai buckets");
+    store
+        .record_usage_tokens(
+            &lease_a,
+            0,
+            "status:200",
+            3.0,
+            store.lease_provider(&lease_a),
+            Some(spiral_core::usage::TokenBuckets {
+                input: 2_000,
+                cached_input: 3_400,
+                output: 900,
+                reasoning: 0,
+            }),
+        )
+        .expect("records the anthropic buckets");
+    store
+        .record_usage(&lease_o, 12, "rejected:redirect", 4.0)
+        .expect("records the legacy-row shape");
+
+    // The provider rides the row - the credential's own spelling.
+    assert_eq!(
+        store.lease_provider(&lease_o).as_deref(),
+        Some("openai"),
+        "the normalization key the boundary normalized against"
+    );
+    let rows_o = store.usage_for_run(41);
+    assert_eq!(rows_o[0]["provider"], serde_json::json!("openai"));
+    assert_eq!(
+        rows_o[0]["tokens"],
+        serde_json::json!({"input": 1000, "cached_input": 500, "output": 500, "reasoning": 700})
+    );
+    assert_eq!(store.lease_provider(&lease_a).as_deref(), Some("anthropic"));
+
+    // The fold is exact: the legacy row (no buckets) reads as nothing,
+    // the disjoint buckets sum to the run and store totals.
+    let folded_o = store.usage_buckets_for_run(41);
+    assert_eq!(
+        folded_o,
+        spiral_core::usage::TokenBuckets {
+            input: 1_000,
+            cached_input: 500,
+            output: 500,
+            reasoning: 700,
+        }
+    );
+    let store_total = store.usage_buckets();
+    assert_eq!(
+        store_total,
+        spiral_core::usage::TokenBuckets {
+            input: 3_000,
+            cached_input: 3_900,
+            output: 1_400,
+            reasoning: 700,
+        }
+    );
+    assert_eq!(store_total.total(), 9_000);
+    assert!(
+        store
+            .usage_for_run(41)
+            .iter()
+            .find(|row| row["status"] == serde_json::json!("rejected:redirect"))
+            .is_some_and(|row| row.get("tokens").is_none()),
+        "the legacy spelling stays bucket-free"
+    );
+
+    // A stray lease still refuses the token row like the plain row.
+    assert!(store
+        .record_usage_tokens(
+            "lease-unknown",
+            0,
+            "status:200",
+            5.0,
+            None,
+            Some(spiral_core::usage::TokenBuckets::default()),
+        )
+        .is_err());
+}
+
+/// #283 pitfall (the subscription blind spot): a credential whose
+/// provider the boundary could not spell still records - with the
+/// visible zero buckets, never a guessed sum.
+#[test]
+fn unknown_providers_record_visible_zero_buckets() {
+    let mut store = CredentialStore::open_memory();
+    let id = store
+        .add_credential("member-unknown", "some-subscription", "tok", &KEY, 0.0)
+        .expect("seals");
+    let lease = store.reserve_lease(&id, 51, 600, 1.0).expect("reserves");
+    store
+        .record_usage_tokens(
+            &lease,
+            0,
+            "status:200",
+            2.0,
+            store.lease_provider(&lease),
+            Some(spiral_core::usage::TokenBuckets::default()),
+        )
+        .expect("records");
+    let rows = store.usage_for_run(51);
+    assert_eq!(rows[0]["provider"], serde_json::json!("some-subscription"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 0, "cached_input": 0, "output": 0, "reasoning": 0})
+    );
+    assert!(store.usage_buckets_for_run(51).is_zero());
+    assert!(store.usage_buckets().is_zero());
+}
+
 // --------------------------------------------------------------- gate
 
 /// #102 regression: concurrent lease checks never produce
-/// service-unavailable errors or per-message shared locks — every check
+/// service-unavailable errors or per-message shared locks - every check
 /// answers from a published snapshot, the refreshes coalesce, and no
 /// lock contention poisons anything.
 #[test]
@@ -428,7 +580,7 @@ fn gate_denies_stale_and_reclaimed_leases() {
 }
 
 /// The hash primitive pins the FIPS 180-4 standard digests: the
-/// constants below are sha256("") and sha256("abc") from the spec —
+/// constants below are sha256("") and sha256("abc") from the spec -
 /// a typo in a K constant or the padding would show here, not just as
 /// an internal roundtrip.
 #[test]

@@ -5,7 +5,7 @@ description: The factory's vocabulary, one term per row.
 
 | Term | Definition |
 | --- | --- |
-| Work item | `owner/repo#issue` — the unit every span belongs to |
+| Work item | `owner/repo#issue` - the unit every span belongs to |
 | Span | One recorded fact (webhook, run, CI, verdict, release, probe), with a source and a timestamp |
 | Factory target | A watched repo with its default branch, release posture and CD flag |
 | Mode | The acting stage of a capability: `off` / `shadow` / `on` |
@@ -14,7 +14,7 @@ description: The factory's vocabulary, one term per row.
 | Hourly cap | The maximum agent runs per hour across the fleet |
 | Trusted author | A login allowed to start or steer work (ADR-0001 D13) |
 | Daemon marker | The anti-loop HTML comment in every agent's issue comment |
-| DQS | Delivery Quality Score — 0-10 over the five delivery gates |
+| DQS | Delivery Quality Score - 0-10 over the five delivery gates |
 | `deployed` marker | The tag the release pipeline moves after a verified delivery |
 | Factory version | The factory definition hash stamped on every span |
 

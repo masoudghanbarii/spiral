@@ -1,0 +1,2443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/masoudghanbarii/spiral/master/schemas/spiral.factory.v1.json",
+  "title": "Spiral factory line",
+  "description": "How a project ships software. Secrets are scopes, never values.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "name",
+    "trigger",
+    "steps"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "name": {
+      "$ref": "#/$defs/name"
+    },
+    "template": {
+      "type": "string",
+      "pattern": "^(own|shared/[a-z]([a-z0-9-]{0,62}[a-z0-9])?)$"
+    },
+    "trigger": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/trigger"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/trigger"
+          }
+        }
+      ]
+    },
+    "limits": {
+      "$ref": "#/$defs/limits"
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "layout": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "items": {
+          "type": "integer"
+        }
+      }
+    },
+    "done": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "criteria"
+      ],
+      "properties": {
+        "criteria": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/criterion"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+    },
+    "names": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/name"
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rounds"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "tokens"
+          ]
+        },
+        {
+          "required": [
+            "minutes"
+          ]
+        }
+      ],
+      "properties": {
+        "rounds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10080
+        }
+      }
+    },
+    "criterion": {
+      "anyOf": [
+        {
+          "enum": [
+            "ci-green",
+            "tests-green",
+            "changes-requested",
+            "review-approved",
+            "docs-updated",
+            "release-published",
+            "slack-notified"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "when"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/name"
+            },
+            "when": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "trigger": {
+      "oneOf": [
+        {
+          "title": "Prompt",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "prompt"
+            }
+          }
+        },
+        {
+          "title": "Issue",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "type"
+          ],
+          "properties": {
+            "source": {
+              "enum": [
+                "github",
+                "gitlab",
+                "jira",
+                "linear"
+              ]
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1
+            },
+            "every": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[smhd]$"
+            },
+            "type": {
+              "const": "issue"
+            }
+          }
+        },
+        {
+          "title": "Schedule",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cron",
+            "type"
+          ],
+          "properties": {
+            "cron": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": {
+              "const": "schedule"
+            }
+          }
+        },
+        {
+          "title": "Webhook",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "type"
+          ],
+          "properties": {
+            "event": {
+              "type": "string",
+              "minLength": 1
+            },
+            "every": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[smhd]$"
+            },
+            "type": {
+              "const": "webhook"
+            }
+          }
+        }
+      ]
+    },
+    "step": {
+      "oneOf": [
+        {
+          "title": "Coding agent",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string",
+              "minLength": 1
+            },
+            "output": {
+              "enum": [
+                "draft-pr",
+                "docs",
+                "release-notes"
+              ]
+            },
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "agent.coding"
+            }
+          },
+          "description": "Writes code, opens a draft PR"
+        },
+        {
+          "title": "Review agent",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string",
+              "minLength": 1
+            },
+            "output": {
+              "enum": [
+                "draft-pr",
+                "docs",
+                "release-notes"
+              ]
+            },
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "agent.review"
+            }
+          },
+          "description": "Reviews the draft"
+        },
+        {
+          "title": "Documentation agent",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string",
+              "minLength": 1
+            },
+            "output": {
+              "enum": [
+                "draft-pr",
+                "docs",
+                "release-notes"
+              ]
+            },
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "agent.docs"
+            }
+          },
+          "description": "Documents everything after merge"
+        },
+        {
+          "title": "GitHub / GitLab",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "action": {
+              "enum": [
+                "comment",
+                "label",
+                "close-issue"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.code"
+            }
+          },
+          "description": "Works with the code home"
+        },
+        {
+          "title": "Slack",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "channel",
+            "message",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "channel": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.slack"
+            }
+          },
+          "description": "Posts and reads messages"
+        },
+        {
+          "title": "Jira",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "comment",
+                "move"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.jira"
+            }
+          },
+          "description": "Updates the issue"
+        },
+        {
+          "title": "Condition",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "yes",
+            "no",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "when": {
+              "type": "string",
+              "minLength": 1
+            },
+            "yes": {
+              "$ref": "#/$defs/name"
+            },
+            "no": {
+              "$ref": "#/$defs/name"
+            },
+            "limits": {
+              "$ref": "#/$defs/limits"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.condition"
+            }
+          },
+          "description": "Yes and no each go their own way"
+        },
+        {
+          "title": "Switch",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "value",
+            "cases",
+            "otherwise",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "value": {
+              "type": "string",
+              "pattern": "^[a-z]([a-z0-9-]{0,62}[a-z0-9])?\\.[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+            },
+            "cases": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "$ref": "#/$defs/name"
+              }
+            },
+            "otherwise": {
+              "$ref": "#/$defs/name"
+            },
+            "limits": {
+              "$ref": "#/$defs/limits"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.switch"
+            }
+          },
+          "description": "One way out for each value"
+        },
+        {
+          "title": "Parallel",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "branches",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "branches": {
+              "$ref": "#/$defs/names"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.parallel"
+            }
+          },
+          "description": "Runs its branches side by side"
+        },
+        {
+          "title": "Join",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block",
+            "requires"
+          ],
+          "properties": {
+            "wait-for": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "all",
+                    "any"
+                  ]
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 64
+                }
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names",
+              "minItems": 2
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.join"
+            }
+          },
+          "description": "Waits for the branches"
+        },
+        {
+          "title": "Loop / retry",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "back-to",
+            "until",
+            "then",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "back-to": {
+              "$ref": "#/$defs/name"
+            },
+            "until": {
+              "type": "string",
+              "minLength": 1
+            },
+            "then": {
+              "$ref": "#/$defs/name"
+            },
+            "backoff": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[smhd]$"
+            },
+            "limits": {
+              "$ref": "#/$defs/limits"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.loop"
+            }
+          },
+          "description": "Goes back until it is done"
+        },
+        {
+          "title": "Wait",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "for": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[smhd]$"
+            },
+            "event": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timeout": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[smhd]$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.wait"
+            }
+          },
+          "description": "Waits for a time or an event",
+          "oneOf": [
+            {
+              "required": [
+                "for"
+              ],
+              "not": {
+                "required": [
+                  "event"
+                ]
+              }
+            },
+            {
+              "required": [
+                "event",
+                "timeout"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Human approval",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "who",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "who": {
+              "type": "string",
+              "minLength": 1
+            },
+            "timeout": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*[smhd]$"
+            },
+            "ask": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.approval"
+            }
+          },
+          "description": "A person decides"
+        },
+        {
+          "title": "Sub-line",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "line",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "line": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.sub-line"
+            }
+          },
+          "description": "Runs another line"
+        },
+        {
+          "title": "For each",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "items",
+            "line",
+            "at-most",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z]([a-z0-9-]{0,62}[a-z0-9])?\\.[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+            },
+            "line": {
+              "type": "string",
+              "minLength": 1
+            },
+            "at-most": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "together": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.for-each"
+            }
+          },
+          "description": "Runs another line for each item"
+        },
+        {
+          "title": "Error handler",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "catches",
+            "then",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "catches": {
+              "$ref": "#/$defs/names"
+            },
+            "then": {
+              "$ref": "#/$defs/name"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "flow.error-handler"
+            }
+          },
+          "description": "Takes over when a step fails"
+        },
+        {
+          "title": "CI / tests",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "gate.ci"
+            }
+          },
+          "description": "Checks are green"
+        },
+        {
+          "title": "Mark ready",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "gate.mark-ready"
+            }
+          },
+          "description": "Draft becomes ready for review"
+        },
+        {
+          "title": "Merge",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.merge"
+            }
+          },
+          "description": "CI green, then merge"
+        },
+        {
+          "title": "Draft PR",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "artifact.draft-pr"
+            }
+          },
+          "description": "GitHub or GitLab, your choice"
+        },
+        {
+          "title": "Docs",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "artifact.docs"
+            }
+          },
+          "description": "The documentation this run wrote"
+        },
+        {
+          "title": "Release notes",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "artifact.release-notes"
+            }
+          },
+          "description": "What changed, for people"
+        },
+        {
+          "title": "Release",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "block"
+          ],
+          "properties": {
+            "integration": {
+              "enum": [
+                "github",
+                "gitlab"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.release"
+            }
+          },
+          "description": "Versioned release with notes"
+        },
+        {
+          "title": "Slack notification",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "channel",
+            "message",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "channel": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "notify.slack"
+            }
+          },
+          "description": "Tells the company Slack"
+        },
+        {
+          "title": "Linear",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "comment",
+                "move"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.linear"
+            }
+          },
+          "description": "Updates the issue"
+        },
+        {
+          "title": "Shell command",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minutes": {
+              "type": "string",
+              "minLength": 1
+            },
+            "changes": {
+              "enum": [
+                "drop",
+                "keep"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.shell"
+            }
+          },
+          "description": "Runs a command on this computer"
+        },
+        {
+          "title": "Local tests",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minutes": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "gate.tests"
+            }
+          },
+          "description": "Runs the tests here, not the agent"
+        },
+        {
+          "title": "Docker",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "image",
+            "run",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1
+            },
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minutes": {
+              "type": "string",
+              "minLength": 1
+            },
+            "network": {
+              "enum": [
+                "none",
+                "open"
+              ]
+            },
+            "changes": {
+              "enum": [
+                "drop",
+                "keep"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.docker"
+            }
+          },
+          "description": "Runs a command in a container"
+        },
+        {
+          "title": "Folder",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "from",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "from": {
+              "type": "string",
+              "minLength": 1
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.folder"
+            }
+          },
+          "description": "Copies files to a folder you allow"
+        },
+        {
+          "title": "Local Git",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "merge",
+                "tag"
+              ]
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "local.git"
+            }
+          },
+          "description": "Merges or tags here, no remote"
+        },
+        {
+          "title": "MCP tool",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "server",
+            "tool",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "server": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tool": {
+              "type": "string",
+              "minLength": 1
+            },
+            "input": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.mcp"
+            }
+          },
+          "description": "Calls a tool of an MCP server"
+        },
+        {
+          "title": "REST request",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "method",
+            "path",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "method": {
+              "enum": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE"
+              ]
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "integration.rest"
+            }
+          },
+          "description": "Any API as a step"
+        },
+        {
+          "title": "Webhook",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "name",
+            "id",
+            "block"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "$ref": "#/$defs/name"
+            },
+            "requires": {
+              "$ref": "#/$defs/names"
+            },
+            "after": {
+              "$ref": "#/$defs/name"
+            },
+            "secrets": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^scope:[a-z]([a-z0-9-]{0,62}[a-z0-9])?$"
+              }
+            },
+            "on-error": {
+              "$ref": "#/$defs/name"
+            },
+            "undo": {
+              "$ref": "#/$defs/name"
+            },
+            "id": {
+              "$ref": "#/$defs/name",
+              "not": {
+                "const": "done"
+              }
+            },
+            "block": {
+              "const": "notify.webhook"
+            }
+          },
+          "description": "Sends JSON to your address"
+        }
+      ]
+    }
+  }
+}

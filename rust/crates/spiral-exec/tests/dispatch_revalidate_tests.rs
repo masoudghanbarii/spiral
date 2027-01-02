@@ -12,7 +12,6 @@ use spiral_core::intake::{
     admit, dispatch_revalidation_reason, sender_admission, Admit, IntakeJob, IntakeState,
     SenderAdmissionInput, SkipReason, WebhookEvent,
 };
-use spiral_core::runner::RunnerHome;
 use spiral_core::span::{span_id, Span, Stage};
 use spiral_core::state::{fold, ItemState};
 use spiral_exec::agent::FakeAgentRunner;
@@ -29,34 +28,75 @@ const REPO: &str = "masoudghanbarii/spiral";
 const NOW: f64 = 1_700_000_000.0;
 
 fn factory() -> Factory {
-    Factory {
+    let mut f = Factory {
+        instructions: Default::default(),
+        identity: None,
+        agent: spiral_core::factory::AgentSettings::default(),
+        providers: Vec::new(),
+        usage_windows: Vec::new(),
+        merge_policy: Default::default(),
+        pipeline: Default::default(),
+        switch: Default::default(),
         builder: Default::default(),
         loop_guard: spiral_core::factory::LoopGuardConfig::default(),
+        relay: Default::default(),
+        contention: spiral_core::factory::ContentionConfig::default(),
+        outbox: None,
+        alerting: None,
+        alert: Vec::new(),
         stuck: None,
+        holds: Default::default(),
+        merge_gate: Default::default(),
+        flags: None,
+        runbook: None,
+        confidence_gate: None,
+        ci_feedback: None,
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
-        trusted_authors: vec!["alice".into(), "bob".into()],
+        trusted_authors: vec!["masoudghanbarii".into()],
         modes: Modes {
-            optimize: Mode::Off,
-            delivery: Mode::Off,
+            script: Mode::Off,
+            optimize: spiral_core::factory::Mode::Off,
+            stage: spiral_core::factory::Mode::Off,
+            scan: spiral_core::factory::Mode::Off,
+            outbox: Mode::Off,
+            delivery: spiral_core::factory::Mode::Off,
             verify: Mode::On,
             release: Mode::Shadow,
             rollback: Mode::Off,
             improve: Mode::Shadow,
             intake: Mode::On,
+            result_delivery: Mode::Off,
+            agent_archive: Mode::Off,
+            subagent: Mode::Off,
+            desktop: Mode::Off,
         },
         promotion: Promotion { after: 5 },
         budgets: Budgets {
+            script_seconds: 30,
+            script_operations: 200,
+            command_deadline_seconds: 300,
             retries_per_item: 3,
             run_minutes: 60,
             runs_per_hour: 10,
             cooldown_seconds: 420,
             max_pending: 12,
+            max_artifact_inflated_bytes: 1_073_741_824,
+            max_desktops: 2,
+            desktop_disk_bytes: 21_474_836_480,
+            desktop_boot_seconds: 120,
         },
         models: Models {
-            chain: vec!["alpha".into()],
-            efforts: BTreeMap::new(),
+            paused: Vec::new(),
+            verify: Vec::new(),
+            chain: vec!["ollama-cloud/glm-5.3-flash:cloud".into()],
+            efforts: std::collections::BTreeMap::new(),
+            effort: None,
+            advisor: None,
+            advisors: std::collections::BTreeMap::new(),
+            routes: std::collections::BTreeMap::new(),
+            aliases: std::collections::BTreeMap::new(),
         },
         release: Release { quiet_minutes: 60 },
         watch: Watch {
@@ -74,22 +114,58 @@ fn factory() -> Factory {
             guard_delta: 0.1,
         },
         frozen: Frozen { paths: vec![] },
+        runner_fleets: Vec::new(),
+        commit_attribution: None,
+        credential_scopes: Default::default(),
+        delivery_limits: Default::default(),
+        governance_intake: None,
         target: vec![Target {
-            repo: REPO.into(),
+            plugins: Vec::new(),
+            identity: None,
+            agent: None,
+            repo: "masoudghanbarii/spiral".into(),
             default_branch: "master".into(),
+            max_diff_lines: None,
             release: "tag".into(),
             cd: false,
             soak_paths: vec![],
             deploy_workflow: None,
             rollback_input: None,
             owner: None,
+            runner: None,
             human_review: false,
             reviewers: vec![],
+            confidence_gate: None,
+            line_automation_id: None,
         }],
         quality_budget: None,
         paused_senders: Vec::new(),
         dispatch_revalidate: true,
-    }
+        image_variants: vec![],
+        // Issue #157: no manifest in the fixture - the permission
+        // layer is inert, the runs behave exactly as before.
+        permissions: Default::default(),
+        merge: None,
+        diff_guard: Default::default(),
+        scheduling: Default::default(),
+        max_simultaneous_runs: None,
+        review_thresholds: None,
+        backend: Default::default(),
+        tracker: Default::default(),
+    };
+    f.trusted_authors = vec!["alice".into(), "bob".into()];
+    f.modes.intake = Mode::On;
+    f.budgets.retries_per_item = 3;
+    f.budgets.run_minutes = 60;
+    f.budgets.runs_per_hour = 10;
+    f.budgets.cooldown_seconds = 420;
+    f.budgets.max_pending = 12;
+    f.models.chain = vec!["alpha".into()];
+    f.target[0].repo = REPO.into();
+    f.target[0].default_branch = "master".into();
+    f.paused_senders = Vec::new();
+    f.dispatch_revalidate = true;
+    f
 }
 
 fn event(
@@ -172,25 +248,70 @@ fn append_queued_span(store: &TraceStore, job: &IntakeJob) -> TestResult {
 fn runner_config() -> RunnerConfig {
     let mut repos = BTreeMap::new();
     repos.insert(REPO.to_string(), "/nonexistent/spiral-6191".to_string());
-    RunnerConfig {
-        home: RunnerHome {
-            repos,
-            login: "alice".into(),
-            label: "agent-run".into(),
-            marker: spiral_core::runner::DEFAULT_MARKER.into(),
-            opencode_path: String::new(),
-        },
+    let home = spiral_core::runner::RunnerHome {
+        repos,
+        login: "alice".into(),
+        label: "agent-run".into(),
+        marker: spiral_core::runner::DEFAULT_MARKER.into(),
+        opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
+    };
+    let mut c: RunnerConfig = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
+        home: home.clone(),
+        paused_models: Vec::new(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
+        hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
-    }
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        // The issue #287 scan is off in every existing test: the modes
+        // gate the feature, the base config never arms it.
+        scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
+    };
+    c.home = home;
+    c.chain = vec!["alpha".to_string()];
+    c.run_minutes = 40;
+    c.template = "Ship {{issue_title}}.".into();
+    c.factory_version = "test-factory".into();
+    c
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +509,10 @@ fn both_call_sites_invoke_the_identical_predicate_with_identical_inputs() -> Tes
                     payload: ev.body.clone(),
                     owner: None,
                     force_start: false,
+                    stage: String::new(),
+                    step: String::new(),
+                    model: None,
+                    runner: None,
                 };
                 // Now compare dispatch second look on identical inputs.
                 let from_job =

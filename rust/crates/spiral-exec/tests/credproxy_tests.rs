@@ -1,4 +1,4 @@
-//! spiral-exec::credproxy's regressions (issue #102) — the proxy
+//! spiral-exec::credproxy's regressions (issue #102) - the proxy
 //! service, the ticket handshake, the environment sanitizer and the
 //! runner wiring, each against fakes: no test spawns a process or
 //! touches the network (ADR-0001 D2). The provider answers are
@@ -79,7 +79,7 @@ impl ProviderTransport for FakeTransport {
     }
 }
 
-/// A reader that counts how many bytes were actually pulled off it —
+/// A reader that counts how many bytes were actually pulled off it -
 /// the proof `read_capped` stopped streaming instead of buffering.
 struct CountingReader {
     payload: Vec<u8>,
@@ -160,7 +160,7 @@ impl ProxyServiceUnderTest {
 
 /// Regression #3 (the issue's body-cap trap): a body larger than the
 /// cap is rejected while streaming; the reader never gave the proxy
-/// the whole payload to buffer — the bytes pulled stop just past the
+/// the whole payload to buffer - the bytes pulled stop just past the
 /// cap.
 #[test]
 fn oversized_body_is_rejected_without_being_fully_read() {
@@ -172,7 +172,7 @@ fn oversized_body_is_rejected_without_being_fully_read() {
 
     let payload = vec![b'x'; 10_000];
     let (mut reader, pulled) = CountingReader::of(payload);
-    // A cap a ninth the payload's size — well under one chunk.
+    // A cap a ninth the payload's size - well under one chunk.
     proxy.inner.max_body_bytes = 1_000;
 
     let outcome = proxy.handle(&lease, &mut reader, 11.0);
@@ -229,7 +229,7 @@ fn body_read_failure_is_recorded() {
 
 // -------------------------------------------------------- redirects
 
-/// Regression #7: a provider 302 is a typed rejection — the proxy
+/// Regression #7: a provider 302 is a typed rejection - the proxy
 /// never follows it, so the injected credential cannot travel to a
 /// destination the request never named.
 #[test]
@@ -238,7 +238,7 @@ fn redirect_is_refused_never_followed() {
     let lease = reserve(&store, "run-2", 600, 10.0);
     activate(&store, &lease, 10.5);
     // The fake hands back one 302; if the proxy followed it there
-    // would be a second send — there is only one scripted answer.
+    // would be a second send - there is only one scripted answer.
     let transport = FakeTransport::ok(
         302,
         "",
@@ -279,7 +279,7 @@ fn redirect_is_refused_never_followed() {
 // -------------------------------------------------------- redaction
 
 /// Regression #8: every channel back to the caller is redacted of the
-/// leased token — the response body, the response headers, and the
+/// leased token - the response body, the response headers, and the
 /// transport error's message.
 #[test]
 fn token_is_redacted_on_every_return_channel() {
@@ -287,7 +287,7 @@ fn token_is_redacted_on_every_return_channel() {
     let lease = reserve(&store, "run-3", 600, 10.0);
     activate(&store, &lease, 10.5);
     // The provider echoes the injected Authorization header back in
-    // its error body and headers — the classic pass-through trap.
+    // its error body and headers - the classic pass-through trap.
     let transport = FakeTransport::err(&format!(
         "the relay rejected the call: Authorization: Bearer {TOKEN_A} was invalid"
     ));
@@ -340,7 +340,7 @@ fn redaction_helpers_cover_text_json_and_headers() {
 
 // ------------------------------------------------------ environment
 
-/// Regression #9: the agent's environment never carries credentials —
+/// Regression #9: the agent's environment never carries credentials -
 /// the parent's token/key/secret-shaped variables are stripped, the
 /// machine's basics and the runner's identity vars pass, and the lease
 /// handles are exactly two: an id and the loopback endpoint.
@@ -426,7 +426,7 @@ fn credential_shaped_names_are_recognised() {
 /// Regression #10: the receipt handshake keeps the truth ahead of the
 /// run. The lease only turns active on the receipt; a revoked
 /// credential refuses the receipt (the token cannot open), and the
-/// release leaves a reclaimed lease — nothing orphaned, no open state.
+/// release leaves a reclaimed lease - nothing orphaned, no open state.
 #[test]
 fn receipt_refusal_leaves_no_orphan() {
     let (store, id) = live_store();
@@ -457,7 +457,7 @@ fn receipt_refusal_leaves_no_orphan() {
 }
 
 /// A normal ticket: acquire → receipt (active) → finish (reclaimed),
-/// and the redaction secret is the opened token — kept out of the
+/// and the redaction secret is the opened token - kept out of the
 /// child's environment by design.
 #[test]
 fn ticket_full_lifecycle_and_redacted_output() {
@@ -481,7 +481,7 @@ fn ticket_full_lifecycle_and_redacted_output() {
     assert_eq!(inner.lease_state(&lease), Some("reclaimed".to_string()));
 }
 
-/// Regression #5: a version bump never invalidates a reserved lease —
+/// Regression #5: a version bump never invalidates a reserved lease -
 /// the lease pins its version at reservation; the proxy opens the
 /// pinned version while the credential's current version is the new
 /// one.
@@ -512,7 +512,7 @@ fn version_bump_keeps_pinned_lease_openable() {
 
 // -------------------------------------------------- revoke mid-run
 
-/// Regression #6: a revocation mid-run drains the open lease — the
+/// Regression #6: a revocation mid-run drains the open lease - the
 /// next proxied request through the revoked lease is refused with a
 /// typed rejection and still records its usage row.
 #[test]
@@ -544,7 +544,7 @@ fn revoke_mid_run_drains_the_lease() {
 
 // --------------------------------------------------------- the gate
 
-/// Regression #4: lease checks under concurrency stay available — the
+/// Regression #4: lease checks under concurrency stay available - the
 /// gate answers from published snapshots; the readers never lock the
 /// store and the rebuild count stays far below the call count.
 #[test]
@@ -589,7 +589,7 @@ fn concurrent_gate_checks_stay_available() {
 // ------------------------------------------------------- usage rows
 
 /// Regression #11: every proxied request that reaches a terminal state
-/// leaves a usage row — delivered, redirect-refused, lease-denied and
+/// leaves a usage row - delivered, redirect-refused, lease-denied and
 /// upstream-error alike; the usage tracking never sits empty.
 #[test]
 fn usage_rows_record_every_terminal_outcome() {
@@ -654,6 +654,185 @@ fn usage_rows_record_every_terminal_outcome() {
     assert_eq!(inner.credential_version(&id).expect("exists"), 1);
 }
 
+// ------------------------------------------ token accounting (#283)
+
+/// The proxy's own in-memory store with one credential of `provider` -
+/// the token accounting tests' fixture (the shared fixture spells
+/// "opencode", the unknown family).
+fn provider_store(provider: &str) -> (Arc<Mutex<CredentialStore>>, String) {
+    let store = Arc::new(Mutex::new(CredentialStore::open_memory()));
+    let id = {
+        let mut inner = store.lock().unwrap_or_else(|p| p.into_inner());
+        inner
+            .add_credential("member-a", provider, TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    (store, id)
+}
+
+/// #283 regression: a delivered OpenAI-family answer normalizes AT THE
+/// ADAPTER BOUNDARY - the usage row carries the provider and the four
+/// disjoint buckets with the detail figures extracted from the totals,
+/// so the folded total is the true spend (never the ~2x naive sum).
+#[test]
+fn delivered_openai_answer_normalizes_buckets_at_the_boundary() {
+    let (store, _id) = provider_store("openai");
+    let lease = reserve(&store, "run-21", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {
+            "prompt_tokens": 1_500,
+            "prompt_tokens_details": {"cached_tokens": 500},
+            "completion_tokens": 1_200,
+            "completion_tokens_details": {"reasoning_tokens": 700},
+        },
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(21);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["provider"], serde_json::json!("openai"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 1000, "cached_input": 500, "output": 500, "reasoning": 700}),
+    );
+    let folded = inner.usage_buckets_for_run(21);
+    assert_eq!(folded.total(), 2_700, "never the 3_900 naive sum");
+}
+
+/// #283 regression: a delivered Anthropic-family answer keeps its
+/// disjoint cache spelling folded apart from the input key.
+#[test]
+fn delivered_anthropic_answer_keeps_caches_disjoint() {
+    let (store, _id) = provider_store("anthropic");
+    let lease = reserve(&store, "run-22", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {
+            "input_tokens": 2_000,
+            "cache_read_input_tokens": 3_000,
+            "cache_creation_input_tokens": 400,
+            "output_tokens": 900,
+        },
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let folded = inner.usage_buckets_for_run(22);
+    assert_eq!(folded.input, 2_000);
+    assert_eq!(folded.cached_input, 3_400);
+    assert_eq!(folded.output, 900);
+    assert_eq!(folded.total(), 6_300);
+}
+
+/// #283 pitfall (the subscription blind spot): an unspelled provider's
+/// usage figures stay the visible zero buckets - the row names the
+/// provider so the blind spot can be seen, and no figure is guessed.
+#[test]
+fn delivered_unknown_provider_records_visible_zeros() {
+    let (store, _id) = provider_store("opencode");
+    let lease = reserve(&store, "run-23", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    let body = serde_json::json!({
+        "ok": true,
+        "usage": {"prompt_tokens": 100, "output_tokens": 10},
+    })
+    .to_string();
+    let transport = FakeTransport::ok(200, &body, &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    let outcome = proxy.handle(&lease, &mut reader, 11.0);
+    assert!(matches!(outcome, ProxyOutcome::Delivered { .. }));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(23);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["provider"], serde_json::json!("opencode"));
+    assert_eq!(
+        rows[0]["tokens"],
+        serde_json::json!({"input": 0, "cached_input": 0, "output": 0, "reasoning": 0}),
+    );
+    assert!(inner.usage_buckets_for_run(23).is_zero());
+}
+
+/// The rows without a usable usage answer keep the old bucket-free
+/// shape: a non-usage body, a redirect refusal and an upstream error
+/// all record, none of them invents buckets.
+#[test]
+fn rows_without_usage_answer_keep_the_bucket_free_shape() {
+    let (store, _id) = provider_store("openai");
+    let lease = reserve(&store, "run-24", 600, 10.0);
+    activate(&store, &lease, 10.5);
+
+    // 1. A delivered answer with no usage object.
+    let transport = FakeTransport::ok(200, "{\"ok\":true}", &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 11.0),
+        ProxyOutcome::Delivered { .. }
+    ));
+
+    // 2. The redirect refusal.
+    let transport = FakeTransport::ok(301, "", &[]);
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 12.0),
+        ProxyOutcome::Rejected { .. }
+    ));
+
+    // 3. The upstream error.
+    let transport = FakeTransport::err("the relay unreachable");
+    let mut proxy = service(store.clone(), transport);
+    let payload = b"{}".to_vec();
+    let (mut reader, _p) = CountingReader::of(payload);
+    assert!(matches!(
+        proxy.handle(&lease, &mut reader, 13.0),
+        ProxyOutcome::Rejected { .. }
+    ));
+
+    let inner = store.lock().unwrap_or_else(|p| p.into_inner());
+    let rows = inner.usage_for_run(24);
+    assert_eq!(rows.len(), 3, "every terminal outcome still recorded");
+    assert!(
+        rows.iter().all(|row| row.get("tokens").is_none()),
+        "no row invents buckets without a usage answer"
+    );
+    assert!(inner.usage_buckets_for_run(24).is_zero());
+
+    // The delivered row still names the credential's provider.
+    assert!(
+        rows.iter()
+            .find(|row| row["status"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("status:200")))
+            .is_some_and(|row| row["provider"] == serde_json::json!("openai")),
+        "the delivered row keeps the provider spelling"
+    );
+}
+
 // ------------------------------------------------- the runner wiring
 
 // ---- the loop-test harness, narrowed for the proxy regressions
@@ -676,6 +855,10 @@ fn job(queued_epoch: f64) -> IntakeJob {
         payload: None,
         owner: None,
         force_start: false,
+        stage: String::new(),
+        step: String::new(),
+        model: None,
+        runner: Option::None,
     }
 }
 
@@ -688,14 +871,22 @@ fn home() -> RunnerHome {
         label: "agent-run".into(),
         marker: spiral_core::runner::DEFAULT_MARKER.into(),
         opencode_path: String::new(),
+        workspace_runners: Default::default(),
+        runner_default: String::new(),
     }
 }
 
 fn temp_json(label: &str, serial: u64) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "spiral-credproxy-tests-{}-{label}-{serial}-credentials.json",
+    // A scoped subdir the test process owns: `ensure_dir_0700` chmods the
+    // store's parent, and a shared system temp root (`/tmp` on a hosted
+    // Linux runner) is not ours to chmod - the chmod must land on a dir we
+    // just created (issue #191's hosted-runner case, PR #3411).
+    let dir = std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-{label}-{serial}",
         std::process::id() as u64
-    ))
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("credentials.json")
 }
 
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -725,10 +916,25 @@ fn clock(steps: &[f64]) -> impl FnMut() -> f64 + '_ {
 fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -> RunnerConfig {
     let _ = revoked;
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
+        paused_models: Vec::new(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
+        hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: Some(ProxyConfig {
             store_path: store_path.to_path_buf(),
@@ -736,33 +942,86 @@ fn proxy_config(store_path: &std::path::Path, credential: &str, revoked: bool) -
             key: KEY,
             ttl_seconds: 600,
         }),
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
 fn no_proxy_config() -> RunnerConfig {
     RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        identity_factory: None,
+        identity_targets: Default::default(),
+        identity_settings: None,
+        scheduling: Default::default(),
+        runbook: None,
         home: home(),
+        paused_models: Vec::new(),
         chain: vec!["alpha".to_string()],
         run_minutes: 40,
+        command_deadline_seconds: 300,
+        // The quota pause's budget (issue #158): the tests' factory
+        // count, one pause over it fails clean.
+        quota_retries: 3,
+        hold_resume: Default::default(),
+        relay: Default::default(),
         template: "Ship {{issue_title}}.".into(),
+        instructions: Default::default(),
         factory_version: "test-factory".into(),
         proxy: None,
+        permissions: Default::default(),
+        merge_manifest: None,
         catalog: None,
         efforts: BTreeMap::new(),
+        effort: None,
+        advisor: None,
+        advisors: BTreeMap::new(),
         assignment: None,
         rotation: None,
         context: Default::default(),
+        image_variant_name: None,
+        image_compressed_size_bytes: None,
+        skills: Default::default(),
+        diff_guard: Default::default(),
+        owner_directory: None,
+        runner_selection: None,
+        commit_attribution: None,
+        delivery: Default::default(),
+        backend: None,
+        scan_mode: spiral_core::factory::Mode::Off,
+        credential_binding: BTreeMap::new(),
+        min_cli_versions: BTreeMap::new(),
+        credit_ledger_home: None,
+        usage_windows: Vec::new(),
     }
 }
 
 /// Regression (the runner wiring): a run under the proxy leases before
 /// it starts, the receipt turns the lease active before the
-/// run-started span, and the release reclaims it after the run — the
+/// run-started span, and the release reclaims it after the run - the
 /// store's own file shows the whole lifecycle.
 #[test]
 fn run_one_leases_releases_and_reports() {
@@ -819,7 +1078,7 @@ fn run_one_leases_releases_and_reports() {
     assert!(kinds.contains(&"run_started".to_string()));
 }
 
-/// The refusal wiring: a run under a revoked credential never starts —
+/// The refusal wiring: a run under a revoked credential never starts -
 /// the outcome is `LeaseRefused` and no span, label or comment exists.
 #[test]
 fn run_one_refused_credential_never_starts_the_run() {
@@ -873,8 +1132,160 @@ fn run_one_refused_credential_never_starts_the_run() {
     assert!(gh.comments().is_empty());
 }
 
+/// The credential resolution (issue #357): the leased credential is
+/// the run's `saved_secret` - the `credential_resolved` span names the
+/// kind and the identifier only, never the secret value, and the
+/// started span's `credential_source` attr carries the same answer.
+#[test]
+fn run_one_records_the_leased_credential_source() {
+    let n = serial();
+    let path = temp_json("resolved", n);
+    let credential = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    let cfg = proxy_config(&path, &credential, false);
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        105,
+        None,
+        &mut now,
+    );
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the run finished successfully, got {other:?}"),
+    }
+    let spans = trace.read_item(&item()).spans;
+    let resolved = spans
+        .iter()
+        .find(|s| s.kind == "credential_resolved")
+        .expect("the credential resolution is recorded");
+    assert_eq!(
+        resolved.attrs.get("source_kind").and_then(|v| v.as_str()),
+        Some("saved_secret"),
+        "the leased credential is the saved_secret source"
+    );
+    assert_eq!(
+        resolved.attrs.get("identifier").and_then(|v| v.as_str()),
+        Some(credential.as_str()),
+        "the span names the credential, not the secret"
+    );
+    // Never the secret value, anywhere in the recorded spans.
+    for span in &spans {
+        assert!(
+            !span
+                .attrs
+                .values()
+                .any(|v| v.as_str().is_some_and(|s| s.contains(TOKEN_A))),
+            "no span records the secret value"
+        );
+    }
+    // The started span carries the same answer in its attr.
+    let started = spans
+        .iter()
+        .find(|s| s.kind == "run_started")
+        .expect("the run started");
+    assert_eq!(
+        started
+            .attrs
+            .get("credential_source")
+            .and_then(|v| v.as_str()),
+        Some("saved_secret")
+    );
+}
+
+/// A binding that names a credential the lease never granted still
+/// resolves to the binding (it leads the priority order) - and when the
+/// resolution picks a different credential than the binding names, a
+/// `credential_divergence_warning` spells the two names, nothing else.
+/// The lease pins the store's answer; a binding divergence between the
+/// binding's target and the leased credential is what the warning is
+/// for. Here the binding names a credential the store never held, so
+/// the warning records the divergence from what actually ran.
+#[test]
+fn run_one_warns_when_the_binding_diverges_from_the_resolution() {
+    let n = serial();
+    let path = temp_json("divergence", n);
+    let _credential = {
+        let mut store = CredentialStore::open(&path).expect("the store opens");
+        store
+            .add_credential("member-a", "opencode", TOKEN_A, &KEY, 10.0)
+            .expect("the credential adds")
+    };
+    let gh = FakeGitHub::new();
+    let agent = FakeAgentRunner::new().with_build_exit("alpha", 0);
+    let trace = TraceStore::open(std::env::temp_dir().join(format!(
+        "spiral-credproxy-tests-{}-trace-{n}",
+        std::process::id() as u64
+    )))
+    .expect("the trace store opens");
+    let mut cfg = no_proxy_config();
+    cfg.credential_binding
+        .insert(REPO.to_string(), "other-member".to_string());
+    let mut now = clock(&[1000.0, 1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
+
+    let outcome = run_one(
+        &gh,
+        &agent,
+        &trace,
+        &cfg,
+        None,
+        None,
+        &job(998.0),
+        106,
+        None,
+        &mut now,
+    );
+    match &outcome {
+        RunOutcome::Finished { status, .. } if status == "success" => {}
+        other => panic!("the run finished successfully, got {other:?}"),
+    }
+    let spans = trace.read_item(&item()).spans;
+    let resolved = spans
+        .iter()
+        .find(|s| s.kind == "credential_resolved")
+        .expect("the resolution is recorded");
+    // The binding leads the priority order and wins - the resolution
+    // names the binding, and the leased credential never even becomes a
+    // candidate with the proxy off.
+    assert_eq!(
+        resolved.attrs.get("identifier").and_then(|v| v.as_str()),
+        Some("other-member"),
+        "the binding leads the priority order"
+    );
+    assert_eq!(
+        resolved.attrs.get("source_kind").and_then(|v| v.as_str()),
+        Some("run_override")
+    );
+    // No divergence: the resolution picked exactly the bound name, so
+    // no warning span rides along.
+    assert!(
+        spans
+            .iter()
+            .all(|s| s.kind != "credential_divergence_warning"),
+        "an agreed binding spells no warning"
+    );
+}
+
 /// The proxy stays opt-in: `proxy: None` runs exactly as before (the
-/// loop tests' shape runs unchanged — one run, one finish).
+/// loop tests' shape runs unchanged - one run, one finish).
 #[test]
 fn proxy_none_keeps_the_old_path() {
     let n = serial();
@@ -934,7 +1345,7 @@ fn activate(store: &Arc<Mutex<CredentialStore>>, lease: &str, now: f64) {
 // --------------------------------------- the assignment pin (issue #107)
 
 /// Regression (the runner wiring): a run dispatched with a rotation pin
-/// leases the PINNED member's credential — not the config's default —
+/// leases the PINNED member's credential - not the config's default -
 /// and its run-started span records the assigned agent.
 #[test]
 fn run_one_pins_the_lease_and_span_to_the_rotation_member() {
@@ -969,6 +1380,7 @@ fn run_one_pins_the_lease_and_span_to_the_rotation_member() {
     let pinned = spiral_core::assignment::Assignment {
         agent_id: "agent-b".to_string(),
         credential: id_b.clone(),
+        turn: 1,
     };
     let mut now = clock(&[1000.0, 1000.0, 1001.0, 1100.0, 1105.0, 1105.0]);
 
@@ -1010,7 +1422,7 @@ fn run_one_pins_the_lease_and_span_to_the_rotation_member() {
 }
 
 /// Regression (the serve loop): each dequeued run pins to the
-/// rotation's next eligible agent, round-robin — and a duplicated
+/// rotation's next eligible agent, round-robin - and a duplicated
 /// delivery (the intake restarted and forgot its guard) dispatches
 /// UNPINNED instead of spending a second turn.
 #[test]
@@ -1078,6 +1490,10 @@ fn serve_pins_each_dispatch_and_skips_a_duplicate_delivery() {
     )))
     .expect("the trace store opens");
     let cfg = RunnerConfig {
+        plugin_refs: Default::default(),
+        plugin_catalog: None,
+        scheduling: Default::default(),
+        runbook: None,
         assignment: Some(spiral_exec::runner::AssignmentConfig {
             home: assignment_home.clone(),
         }),

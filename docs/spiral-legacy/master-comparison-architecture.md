@@ -1,4 +1,4 @@
-# Master Architecture Comparison — opencode, oh-my-pi, openclaw, jcode
+# Master Architecture Comparison - opencode, oh-my-pi, openclaw, jcode
 
 > Exhaustive architectural analysis of four AI-agent codebases, written to inform a refactor of the `spiral` repo.
 > Generated from direct source inspection (not READMEs).
@@ -23,7 +23,7 @@
 - **Language:** TypeScript (strict, ESM `"type": "module"`)
 - **Runtime:** Bun (`packageManager: bun@1.3.14`), Node 22+ for some paths
 - **Build:** `sst` (Serverless Stack) for infra, `turbo` for monorepo orchestration, `oxlint` for linting
-- **Type system:** Heavy use of **Effect** (`effect@4.0.0-beta.83`) — a functional effect system (typed errors, dependency injection via `Layer`, `Context.Service`, `Effect.gen`)
+- **Type system:** Heavy use of **Effect** (`effect@4.0.0-beta.83`) - a functional effect system (typed errors, dependency injection via `Layer`, `Context.Service`, `Effect.gen`)
 
 ## 1.2 Key Dependencies
 
@@ -50,7 +50,7 @@
 
 - **Monorepo** (`packages/*`): ~30 packages split by concern.
 - **Layered:** `core` (foundation) → `llm` (model protocol) → `opencode` (application) → `tui`/`ui`/`app`/`desktop` (presentation).
-- **DI via Effect `Layer`:** Services are declared as `Context.Service` and composed via `Layer.effect(...)`. This is the single most distinctive architectural decision — everything is a typed service with explicit dependencies.
+- **DI via Effect `Layer`:** Services are declared as `Context.Service` and composed via `Layer.effect(...)`. This is the single most distinctive architectural decision - everything is a typed service with explicit dependencies.
 
 ### Package map
 
@@ -106,15 +106,15 @@ packages/
 
 opencode has a **two-layer model abstraction**:
 
-1. **`packages/llm`** — a custom, protocol-agnostic LLM layer. It defines:
+1. **`packages/llm`** - a custom, protocol-agnostic LLM layer. It defines:
    - **Protocols** (`protocols/`): `anthropic-messages`, `bedrock-converse`, `bedrock-event-stream`, `gemini`, `openai-chat`, `openai-compatible-chat`, `openai-responses`. Each protocol is a wire-format adapter.
    - **Providers** (`providers/`): `anthropic`, `openai`, `google`, `azure`, `amazon-bedrock`, `cloudflare`, `github-copilot`, `openrouter`, `xai`, `openai-compatible`.
-   - **Routing** (`route/`): `client.ts`, `executor.ts`, `framing.ts`, `protocol.ts`, `endpoint.ts`, `auth.ts` — a routing layer that maps a model request to a provider+protocol+endpoint.
+   - **Routing** (`route/`): `client.ts`, `executor.ts`, `framing.ts`, `protocol.ts`, `endpoint.ts`, `auth.ts` - a routing layer that maps a model request to a provider+protocol+endpoint.
    - **Schema** (`schema/`): canonical `LLMRequest`, `LLMResponse`, `Message`, `ToolDefinition`, `GenerationOptions`, `LLMEvent`.
 
-2. **`packages/opencode/src/session/llm.ts`** — the application-level streaming layer. It uses the Vercel AI SDK's `streamText` + `wrapLanguageModel`, but also has a **native runtime** (`session/llm/native-runtime.ts`, `native-request.ts`) that bypasses the AI SDK and talks to `LLMClient` directly.
+2. **`packages/opencode/src/session/llm.ts`** - the application-level streaming layer. It uses the Vercel AI SDK's `streamText` + `wrapLanguageModel`, but also has a **native runtime** (`session/llm/native-runtime.ts`, `native-request.ts`) that bypasses the AI SDK and talks to `LLMClient` directly.
 
-**Streaming:** `Effect.Stream<LLMEvent>` — Effect's native streaming. Events flow through `EventV2Bridge` to the UI/TUI.
+**Streaming:** `Effect.Stream<LLMEvent>` - Effect's native streaming. Events flow through `EventV2Bridge` to the UI/TUI.
 
 **Key pattern:** The `LLMClient` is itself an Effect `Service`, injected via `Layer`. Providers are resolved dynamically (`provider.getProvider(model.providerID)`), and each provider exposes a `LanguageModelV3` (AI SDK interface) or a native protocol handler.
 
@@ -135,8 +135,8 @@ interface Def<Parameters, M> {
 
 - **Registry** (`tool/registry.ts`): holds `custom` (plugin-provided) and `builtin` tools. Exposes `ids()`, `all()`, `named()`, `tools(model)`.
 - **Execution context** (`Tool.Context`): `sessionID`, `messageID`, `agent`, `abort`, `callID`, `messages`, `metadata()`, `ask()` (permission request).
-- **InvalidArgumentsError**: a typed error class whose `message` getter produces model-facing prose ("rewrite the input") — fed back to the model as the tool result.
-- **Dynamic descriptions**: `DynamicDescription = (agent) => Effect.Effect<string>` — tool descriptions can vary per agent.
+- **InvalidArgumentsError**: a typed error class whose `message` getter produces model-facing prose ("rewrite the input") - fed back to the model as the tool result.
+- **Dynamic descriptions**: `DynamicDescription = (agent) => Effect.Effect<string>` - tool descriptions can vary per agent.
 
 ## 1.7 Configuration
 
@@ -144,7 +144,7 @@ interface Def<Parameters, M> {
 - Uses `jsonc-parser` (`applyEdits`, `modify`) for JSONC config files.
 - Config is an Effect `Service` (`Config.Service`), loaded via `config.get()`.
 - Paths resolved via `ConfigPaths`, variables via `ConfigVariable`, plugins via `ConfigPlugin`, agents via `ConfigAgent`, commands via `ConfigCommand`.
-- `ConfigV1` (in `core`) is the legacy config layer; `Config` (in `opencode`) is the new one — a **migration in progress** (V1 → V2).
+- `ConfigV1` (in `core`) is the legacy config layer; `Config` (in `opencode`) is the new one - a **migration in progress** (V1 → V2).
 
 ## 1.8 State / Session Management
 
@@ -189,27 +189,27 @@ interface Def<Parameters, M> {
 
 ## 1.13 Code Execution
 
-- `tool/shell.ts` — shell execution via `@lydell/node-pty` (PTY) and `ChildProcessSpawner` / `CrossSpawnSpawner`.
-- `tool/shell/id.ts`, `tool/shell/prompt.ts` — shell session IDs and prompts.
-- `packages/core/src/pty/` — PTY abstraction.
+- `tool/shell.ts` - shell execution via `@lydell/node-pty` (PTY) and `ChildProcessSpawner` / `CrossSpawnSpawner`.
+- `tool/shell/id.ts`, `tool/shell/prompt.ts` - shell session IDs and prompts.
+- `packages/core/src/pty/` - PTY abstraction.
 
 ## 1.14 Context Management
 
-- `session/compaction.ts` — context compaction.
-- `session/overflow.ts` — context overflow handling.
-- `session/summary.ts` — summarization.
-- `session/system.ts` — system prompt assembly.
-- `session/prompt.ts` — prompt building.
-- `session/instruction.ts` — instructions.
-- `tool/truncate.ts`, `tool/truncation-dir.ts` — output truncation.
-- `util/local-context.ts` — local context.
+- `session/compaction.ts` - context compaction.
+- `session/overflow.ts` - context overflow handling.
+- `session/summary.ts` - summarization.
+- `session/system.ts` - system prompt assembly.
+- `session/prompt.ts` - prompt building.
+- `session/instruction.ts` - instructions.
+- `tool/truncate.ts`, `tool/truncation-dir.ts` - output truncation.
+- `util/local-context.ts` - local context.
 
 ## 1.15 Unique Architectural Decisions
 
-1. **Effect everywhere** — typed errors, `Layer` DI, `Effect.gen` coroutines, `Effect.Stream` for streaming. This is the defining characteristic.
-2. **Custom LLM protocol layer** (`packages/llm`) that abstracts over wire protocols (Anthropic Messages, OpenAI Chat/Responses, Bedrock Converse, Gemini) — not just providers.
-3. **Dual LLM runtime** — AI SDK path + native path (`native-runtime.ts`).
-4. **V1 → V2 migration** — legacy `core/v1/*` coexists with new `opencode/*` modules.
+1. **Effect everywhere** - typed errors, `Layer` DI, `Effect.gen` coroutines, `Effect.Stream` for streaming. This is the defining characteristic.
+2. **Custom LLM protocol layer** (`packages/llm`) that abstracts over wire protocols (Anthropic Messages, OpenAI Chat/Responses, Bedrock Converse, Gemini) - not just providers.
+3. **Dual LLM runtime** - AI SDK path + native path (`native-runtime.ts`).
+4. **V1 → V2 migration** - legacy `core/v1/*` coexists with new `opencode/*` modules.
 5. **Message parts** as first-class granular entities (not just whole messages).
 6. **Dynamic tool descriptions** per agent.
 7. **Typed tool errors** that produce model-facing prose.
@@ -299,10 +299,10 @@ Data flow: User → CLI/TUI/Web → Session → Agent → Tool Registry → Tool
 **Highly modular monorepo with a "core SDK + thin CLI" split, plus a separate Python service (robomp).**
 
 - **Monorepo** (`packages/*`): ~18 packages.
-- **Core SDK** (`packages/agent`, `packages/ai`, `packages/catalog`, `packages/wire`, `packages/utils`) — the reusable engine.
-- **Thin CLI** (`packages/coding-agent`) — the CLI that consumes the SDK.
-- **Native layer** (`packages/natives`) — Rust via N-API.
-- **Python service** (`python/robomp`) — a separate robot/automation agent with its own worker/queue architecture.
+- **Core SDK** (`packages/agent`, `packages/ai`, `packages/catalog`, `packages/wire`, `packages/utils`) - the reusable engine.
+- **Thin CLI** (`packages/coding-agent`) - the CLI that consumes the SDK.
+- **Native layer** (`packages/natives`) - Rust via N-API.
+- **Python service** (`python/robomp`) - a separate robot/automation agent with its own worker/queue architecture.
 
 ### Package map
 
@@ -375,43 +375,43 @@ packages/
 
 ## 2.5 AI Model Interaction
 
-oh-my-pi has a **dialect-based model abstraction** — the most distinctive feature.
+oh-my-pi has a **dialect-based model abstraction** - the most distinctive feature.
 
-- **`packages/ai/src/dialect/`** — each model family has a "dialect" that handles its quirks:
+- **`packages/ai/src/dialect/`** - each model family has a "dialect" that handles its quirks:
   - `anthropic.ts`, `gemini.ts`, `deepseek.ts`, `qwen3.ts`, `glm.ts`, `kimi.ts`, `minimax.ts`, `gemma.ts`, `hermes.ts`, `harmony.ts`, `fenced-thinking.ts`, `thinking.ts`, `xml.ts`, `coercion.ts`, `rendering.ts`, `history.ts`, `demotion.ts`, `owned-stream.ts`.
   - Dialects handle: thinking/reasoning extraction, tool-call encoding (in-band vs native), history rendering, XML parsing, coercion.
-- **`streamSimple`** (in `pi-ai`) — the core streaming function.
-- **`agent-loop.ts`** — transforms `AgentMessage[]` to `Message[]` only at the LLM call boundary.
-- **`auth-broker`** — a separate auth service (server/client) for OAuth token refresh, with a remote store and snapshot cache.
-- **`EventStream`** — custom event stream type.
+- **`streamSimple`** (in `pi-ai`) - the core streaming function.
+- **`agent-loop.ts`** - transforms `AgentMessage[]` to `Message[]` only at the LLM call boundary.
+- **`auth-broker`** - a separate auth service (server/client) for OAuth token refresh, with a remote store and snapshot cache.
+- **`EventStream`** - custom event stream type.
 
 **Key pattern:** The agent loop works with `AgentMessage` throughout, and only converts to provider `Message[]` at the LLM boundary. Dialects handle the messy per-model differences (thinking blocks, tool-call formats).
 
 ## 2.6 Tool Registration & Execution
 
 - Tools live in `packages/coding-agent/src/tools/` (bash, browser, gh-*, image-gen, memory-reflect, checkpoint, debug, sqlite-reader, etc.).
-- **`capability/`** — capability system (`extension-module`, `hook`).
-- **`extensibility/custom-tools/`** — custom tool loader + wrapper.
-- **`extensibility/hooks/`** — hooks (loader, runner, tool-wrapper).
-- **`extensibility/extensions/`** — extensions (loader, runner, wrapper, model-api, compact-handler, get-commands-handler).
+- **`capability/`** - capability system (`extension-module`, `hook`).
+- **`extensibility/custom-tools/`** - custom tool loader + wrapper.
+- **`extensibility/hooks/`** - hooks (loader, runner, tool-wrapper).
+- **`extensibility/extensions/`** - extensions (loader, runner, wrapper, model-api, compact-handler, get-commands-handler).
 - Tools are normalized via `normalizeTools` in agent-loop.
-- `INTENT_FIELD` (from `pi-wire`) — every tool call carries an intent field.
+- `INTENT_FIELD` (from `pi-wire`) - every tool call carries an intent field.
 
 ## 2.7 Configuration
 
 - `config.ts` + `config/` subdir: `config-file`, `model-registry`, `model-resolver`, `models-config`, `service-tier`, `settings`.
 - **Priority list** for config dirs: `CONFIG_DIR_NAME` → `.claude` → `.codex` → `.gemini` (compatibility with other tools' config).
 - `Settings` with `SettingPath`, `SettingValue`, `getDefault`.
-- `ModelRegistry`, `resolveCliModel`, `resolveModelRoleValue`, `resolveModelScope`, `ScopedModel` — sophisticated model resolution.
-- `serviceTierSettingToTier` — service tier mapping.
+- `ModelRegistry`, `resolveCliModel`, `resolveModelRoleValue`, `resolveModelScope`, `ScopedModel` - sophisticated model resolution.
+- `serviceTierSettingToTier` - service tier mapping.
 
 ## 2.8 State / Session Management
 
 - `session/` subdir: `agent-session.ts`, `messages.ts`, `session-memory.ts`, `session-workspace.ts`, `session-context.ts`, `session-paths.ts`, `session-entries.ts`, `session-maintenance.ts`, `session-handoff.ts`, `turn-persistence.ts`, `turn-recovery.ts`, `streaming-output.ts`, `artifacts.ts`, `yield-queue.ts`, `model-controls.ts`, `indexed-session-storage.ts`, `snapcompact-savings-journal.ts`.
-- **`snapcompact`** — snapshot compaction (a dedicated package).
-- **`mnemopi`** — mnemonic memory.
-- **`memories/`** + `memory-backend/` — memory system.
-- **`append-only-context.ts`** — append-only context manager (immutable context).
+- **`snapcompact`** - snapshot compaction (a dedicated package).
+- **`mnemopi`** - mnemonic memory.
+- **`memories/`** + `memory-backend/` - memory system.
+- **`append-only-context.ts`** - append-only context manager (immutable context).
 
 ## 2.9 MCP
 
@@ -421,14 +421,14 @@ oh-my-pi has a **dialect-based model abstraction** — the most distinctive feat
 
 ## 2.10 Plugins / Extensions
 
-- **`extensibility/`** — the extension system:
-  - `extensions/` — TypeScript extension modules loaded via native Bun import.
-  - `custom-tools/` — custom tools.
-  - `custom-commands/` — custom slash commands.
-  - `hooks/` — lifecycle hooks.
-  - `plugins/` — plugins (bun-git-cache, doctor, git-url, marketplace-auto-update, legacy-pi-compat).
-  - `legacy-*` shims — backward compatibility shims (`legacy-pi-ai-shim`, `legacy-pi-coding-agent-shim`, `legacy-pi-tui-shim`, `legacy-typebox`).
-- **`discovery/`** — plugin/extension discovery (helpers, omp-extension-roots).
+- **`extensibility/`** - the extension system:
+  - `extensions/` - TypeScript extension modules loaded via native Bun import.
+  - `custom-tools/` - custom tools.
+  - `custom-commands/` - custom slash commands.
+  - `hooks/` - lifecycle hooks.
+  - `plugins/` - plugins (bun-git-cache, doctor, git-url, marketplace-auto-update, legacy-pi-compat).
+  - `legacy-*` shims - backward compatibility shims (`legacy-pi-ai-shim`, `legacy-pi-coding-agent-shim`, `legacy-pi-tui-shim`, `legacy-typebox`).
+- **`discovery/`** - plugin/extension discovery (helpers, omp-extension-roots).
 - Extensions expose: `Extension`, `ExtensionAPI`, `ExtensionContext`, `ExtensionFactory`, `ExtensionRuntime`, `RegisteredCommand`, `ToolDefinition`, `ToolInfo`, `MessageRenderer`, `AssistantThinkingRenderer`, `ProviderConfig`.
 
 ## 2.11 CLI / UI
@@ -441,37 +441,37 @@ oh-my-pi has a **dialect-based model abstraction** — the most distinctive feat
 
 ## 2.12 File Operations
 
-- `edit/` subdir — edit operations.
-- `tools/` — bash, file-recorder, read-format, match-line-format.
-- `typescript-edit-benchmark/` — edit benchmarking.
+- `edit/` subdir - edit operations.
+- `tools/` - bash, file-recorder, read-format, match-line-format.
+- `typescript-edit-benchmark/` - edit benchmarking.
 
 ## 2.13 Code Execution
 
-- `exec/exec.ts` — `execCommand`.
-- `tools/bash.ts` — bash tool.
-- `subprocess/` — subprocess management.
-- `dap/` — Debug Adapter Protocol.
+- `exec/exec.ts` - `execCommand`.
+- `tools/bash.ts` - bash tool.
+- `subprocess/` - subprocess management.
+- `dap/` - Debug Adapter Protocol.
 
 ## 2.14 Context Management
 
-- `packages/agent/src/compaction/` — extensive compaction (pruning, messages, branch-summarization, compaction-v2-streaming, shake, message-cache, entries, tool-protection, errors, utils).
-- `append-only-context.ts` — append-only context.
-- `snapcompact` — snapshot compaction.
-- `tokenizer.ts` — token counting.
-- `cleanse/` — context cleansing.
+- `packages/agent/src/compaction/` - extensive compaction (pruning, messages, branch-summarization, compaction-v2-streaming, shake, message-cache, entries, tool-protection, errors, utils).
+- `append-only-context.ts` - append-only context.
+- `snapcompact` - snapshot compaction.
+- `tokenizer.ts` - token counting.
+- `cleanse/` - context cleansing.
 
 ## 2.15 Unique Architectural Decisions
 
-1. **Dialect system** — per-model-family dialects that handle thinking blocks, tool-call encoding, history rendering, XML parsing. This is the most sophisticated model-abstraction approach of the four.
-2. **Core SDK + thin CLI split** — `pi-*` packages are the reusable engine; `coding-agent` is a thin consumer.
+1. **Dialect system** - per-model-family dialects that handle thinking blocks, tool-call encoding, history rendering, XML parsing. This is the most sophisticated model-abstraction approach of the four.
+2. **Core SDK + thin CLI split** - `pi-*` packages are the reusable engine; `coding-agent` is a thin consumer.
 3. **Rust native modules** via N-API for performance-critical paths.
-4. **Python robomp** — a separate robot/automation service with worker/queue architecture (Docker, proxy server, GitHub events, tasks, sandbox, permissions).
-5. **Append-only context** — immutable context manager.
-6. **Auth broker** — separate OAuth token refresh service.
-7. **Config compatibility** — reads `.claude`, `.codex`, `.gemini` config dirs.
-8. **Legacy shims** — extensive backward-compat layer.
-9. **OpenTelemetry** — full observability (traces, metrics, logs).
-10. **Local ML** — HuggingFace transformers, fastembed, onnxruntime, sherpa-onnx for local inference/embeddings/speech.
+4. **Python robomp** - a separate robot/automation service with worker/queue architecture (Docker, proxy server, GitHub events, tasks, sandbox, permissions).
+5. **Append-only context** - immutable context manager.
+6. **Auth broker** - separate OAuth token refresh service.
+7. **Config compatibility** - reads `.claude`, `.codex`, `.gemini` config dirs.
+8. **Legacy shims** - extensive backward-compat layer.
+9. **OpenTelemetry** - full observability (traces, metrics, logs).
+10. **Local ML** - HuggingFace transformers, fastembed, onnxruntime, sherpa-onnx for local inference/embeddings/speech.
 
 ## 2.16 Architecture Diagram
 
@@ -588,10 +588,10 @@ Data flow: User → CLI/TUI/Web → coding-agent → SDK (pi-*) → agent-loop
 
 **Multi-channel AI gateway with a plugin/extension architecture.**
 
-- **Gateway** — a central server that routes messages from multiple channels (Telegram, Discord, WhatsApp, Signal, Slack, etc.) to AI agents.
-- **Plugin-based** — `extensions/*` (~100+ extensions) for providers, channels, and capabilities.
-- **Monorepo** — `src/` (core) + `packages/*` (shared libs) + `extensions/*` (plugins) + `ui/` (web UI).
-- **Node-host / daemon** — runs as a daemon with a gateway server, node hosts, and a control UI.
+- **Gateway** - a central server that routes messages from multiple channels (Telegram, Discord, WhatsApp, Signal, Slack, etc.) to AI agents.
+- **Plugin-based** - `extensions/*` (~100+ extensions) for providers, channels, and capabilities.
+- **Monorepo** - `src/` (core) + `packages/*` (shared libs) + `extensions/*` (plugins) + `ui/` (web UI).
+- **Node-host / daemon** - runs as a daemon with a gateway server, node hosts, and a control UI.
 
 ### Structure map
 
@@ -736,59 +736,59 @@ ui/                           # Web UI (Lit Web Components)
 
 ## 3.5 AI Model Interaction
 
-- **`packages/llm-core`** — shared LLM type contracts (`types.ts`, `validation.ts`, `event-stream.ts`, `model-contracts/anthropic.ts`).
-- **`src/llm/`** — model registry, model-runtime-binding, OAuth, ai-transport-host, streaming.
-- **`packages/ai`** — AI abstraction (`@openclaw/ai`).
-- **Providers** are **extensions** (`extensions/anthropic`, `extensions/openai`, `extensions/google`, etc.) — each provider is a plugin.
+- **`packages/llm-core`** - shared LLM type contracts (`types.ts`, `validation.ts`, `event-stream.ts`, `model-contracts/anthropic.ts`).
+- **`src/llm/`** - model registry, model-runtime-binding, OAuth, ai-transport-host, streaming.
+- **`packages/ai`** - AI abstraction (`@openclaw/ai`).
+- **Providers** are **extensions** (`extensions/anthropic`, `extensions/openai`, `extensions/google`, etc.) - each provider is a plugin.
 - **Streaming** via `event-stream.ts` (SSE parsing).
 - **`partial-json`** for streaming partial JSON.
-- **Model registry** (`model-registry.ts`) — dynamic model resolution.
-- **OAuth** (`llm/oauth.ts`, `llm/utils/oauth/`) — OAuth flows for providers (openai-chatgpt, anthropic).
+- **Model registry** (`model-registry.ts`) - dynamic model resolution.
+- **OAuth** (`llm/oauth.ts`, `llm/utils/oauth/`) - OAuth flows for providers (openai-chatgpt, anthropic).
 
 **Key pattern:** Providers are plugins (extensions), not hardcoded. The LLM layer is a thin type contract (`llm-core`) + a registry + streaming utilities.
 
 ## 3.6 Tool Registration & Execution
 
-- `src/agents/tools/` — tools (conversation-tools, session-status, sessions-search, cron-tool, goal-tools, web-fetch, web-search, image-tool, video-generate, skill-workshop, agent-step, system-agent-tool, mobile-ui-tool).
-- `src/tools/` — core tools.
+- `src/agents/tools/` - tools (conversation-tools, session-status, sessions-search, cron-tool, goal-tools, web-fetch, web-search, image-tool, video-generate, skill-workshop, agent-step, system-agent-tool, mobile-ui-tool).
+- `src/tools/` - core tools.
 - Tools are registered via the plugin system and the agent harness.
-- `src/agents/harness/` — agent harness (task runtime, tool runtime, exec review).
-- `src/agents/runtime/` — agent runtime (proxy, internal-hooks).
+- `src/agents/harness/` - agent harness (task runtime, tool runtime, exec review).
+- `src/agents/runtime/` - agent runtime (proxy, internal-hooks).
 
 ## 3.7 Configuration
 
-- `src/config/` — zod schema (`zod-schema.*`), defaults, types, includes, agent-dirs, commands, mutation-types, issue-location.
+- `src/config/` - zod schema (`zod-schema.*`), defaults, types, includes, agent-dirs, commands, mutation-types, issue-location.
 - Config is **zod-validated** with a large schema.
-- `config/defaults.ts` — defaults.
-- `config/includes.test.ts` — config includes (multi-file config).
-- `config/plugin-auto-enable.channels.test.ts` — plugin auto-enable.
+- `config/defaults.ts` - defaults.
+- `config/includes.test.ts` - config includes (multi-file config).
+- `config/plugin-auto-enable.channels.test.ts` - plugin auto-enable.
 
 ## 3.8 State / Session Management
 
-- `src/sessions/` — session store.
-- `src/transcripts/` — transcripts.
-- `src/state/` — state (schema version 6).
-- `src/agents/sessions/` — agent sessions.
-- `src/agents/subagents/` — subagents.
-- `src/snapshot/` — snapshot.
-- `src/trajectory/` — trajectory.
+- `src/sessions/` - session store.
+- `src/transcripts/` - transcripts.
+- `src/state/` - state (schema version 6).
+- `src/agents/sessions/` - agent sessions.
+- `src/agents/subagents/` - subagents.
+- `src/snapshot/` - snapshot.
+- `src/trajectory/` - trajectory.
 - SQLite via `kysely` + `sqlite-vec` (vector search).
-- `src/gateway/sessions-history-http.ts` — session history HTTP.
+- `src/gateway/sessions-history-http.ts` - session history HTTP.
 
 ## 3.9 MCP
 
-- `src/mcp/` — MCP.
+- `src/mcp/` - MCP.
 - `@modelcontextprotocol/sdk` (1.30.0).
-- `extensions/codex/` — Codex MCP projection.
-- `src/agents/tools/` — MCP tools surfaced.
+- `extensions/codex/` - Codex MCP projection.
+- `src/agents/tools/` - MCP tools surfaced.
 
 ## 3.10 Plugins / Extensions
 
 - **The plugin system is the core of openclaw.**
-- `src/plugins/` — loader (`loader.ts`, `loader-runtime-load.ts`, `loader-runtime-registry.ts`, `loader-cli-registry.ts`, `loader-cache.ts`), registry, install, update, manifest-registry, runtime-state.
-- `src/plugin-sdk/` — the public plugin SDK (a huge surface: `agent-core`, `channel-*`, `provider-*`, `memory-*`, `session-*`, `tool-*`, `tts-*`, `image-generation`, `video-generation`, `music-generation`, `speech`, `sandbox`, `sqlite`, `cron`, `heartbeat`, `web-search`, `web-fetch`, etc.).
-- `extensions/*` — ~100+ extensions (providers, channels, capabilities).
-- `packages/plugin-package-contract/` — plugin package contract.
+- `src/plugins/` - loader (`loader.ts`, `loader-runtime-load.ts`, `loader-runtime-registry.ts`, `loader-cli-registry.ts`, `loader-cache.ts`), registry, install, update, manifest-registry, runtime-state.
+- `src/plugin-sdk/` - the public plugin SDK (a huge surface: `agent-core`, `channel-*`, `provider-*`, `memory-*`, `session-*`, `tool-*`, `tts-*`, `image-generation`, `video-generation`, `music-generation`, `speech`, `sandbox`, `sqlite`, `cron`, `heartbeat`, `web-search`, `web-fetch`, etc.).
+- `extensions/*` - ~100+ extensions (providers, channels, capabilities).
+- `packages/plugin-package-contract/` - plugin package contract.
 - Plugins loaded via `jiti` (runtime TS loading).
 - Plugin activation: `loadAndActivateRootPluginRegistry`.
 
@@ -802,39 +802,39 @@ ui/                           # Web UI (Lit Web Components)
 
 ## 3.12 File Operations
 
-- `@openclaw/fs-safe` — safe filesystem operations.
-- `src/agents/tools/` — file tools.
-- `src/agents/worktrees/` — git worktrees.
-- `src/snapshot/` — snapshots.
+- `@openclaw/fs-safe` - safe filesystem operations.
+- `src/agents/tools/` - file tools.
+- `src/agents/worktrees/` - git worktrees.
+- `src/snapshot/` - snapshots.
 
 ## 3.13 Code Execution
 
-- `@lydell/node-pty` — PTY.
-- `execa` — process execution.
-- `quickjs-wasi` — sandboxed JS execution.
-- `src/agents/sandbox/` — sandbox.
-- `src/security/` — security (SSRF, sandbox).
-- `src/agents/harness/` — exec review.
+- `@lydell/node-pty` - PTY.
+- `execa` - process execution.
+- `quickjs-wasi` - sandboxed JS execution.
+- `src/agents/sandbox/` - sandbox.
+- `src/security/` - security (SSRF, sandbox).
+- `src/agents/harness/` - exec review.
 
 ## 3.14 Context Management
 
-- `src/context-engine/` — context engine.
-- `packages/agent-core/` — compaction (`harness/compaction/compaction.ts`, `branch-summarization.ts`), `buildSessionContext`, `estimateContextTokens`, `shouldCompact`, `prepareCompaction`.
-- `src/agents/` — context visibility, session context.
-- `src/memory/` — memory (embeddings, search).
+- `src/context-engine/` - context engine.
+- `packages/agent-core/` - compaction (`harness/compaction/compaction.ts`, `branch-summarization.ts`), `buildSessionContext`, `estimateContextTokens`, `shouldCompact`, `prepareCompaction`.
+- `src/agents/` - context visibility, session context.
+- `src/memory/` - memory (embeddings, search).
 
 ## 3.15 Unique Architectural Decisions
 
-1. **Multi-channel gateway** — the core abstraction is "channels" (Telegram, Discord, WhatsApp, etc.), not a single CLI. Messages flow through channels → agents.
-2. **Everything is a plugin** — providers, channels, capabilities are all extensions.
-3. **Plugin SDK** — a massive, well-defined public API surface for extensions.
-4. **Node-host / fleet** — multi-node architecture (device pairing, fleet management).
-5. **Media generation** — image, video, music generation as first-class tools.
-6. **Memory host SDK** — memory with embeddings (sqlite-vec).
-7. **Sandbox** — quickjs-wasi for sandboxed execution.
-8. **SSRF protection** — `ssrf-dispatcher`, `net-policy`.
-9. **Durable delivery** — `channels/turn/durable-delivery.ts`.
-10. **Schema versioning** — `schemaVersions: { state: 6, agent: 16 }`.
+1. **Multi-channel gateway** - the core abstraction is "channels" (Telegram, Discord, WhatsApp, etc.), not a single CLI. Messages flow through channels → agents.
+2. **Everything is a plugin** - providers, channels, capabilities are all extensions.
+3. **Plugin SDK** - a massive, well-defined public API surface for extensions.
+4. **Node-host / fleet** - multi-node architecture (device pairing, fleet management).
+5. **Media generation** - image, video, music generation as first-class tools.
+6. **Memory host SDK** - memory with embeddings (sqlite-vec).
+7. **Sandbox** - quickjs-wasi for sandboxed execution.
+8. **SSRF protection** - `ssrf-dispatcher`, `net-policy`.
+9. **Durable delivery** - `channels/turn/durable-delivery.ts`.
+10. **Schema versioning** - `schemaVersions: { state: 6, agent: 16 }`.
 
 ## 3.16 Architecture Diagram
 
@@ -927,10 +927,10 @@ Data flow: Channel → Gateway → Turn → Agent → LLM → Provider (plugin)
 
 **Layered monolith with a Cargo workspace of ~90 crates, split by compile-unit boundaries.**
 
-- **Workspace** — ~90 crates, each a focused module.
+- **Workspace** - ~90 crates, each a focused module.
 - **Layered:** `jcode-base` (foundation) → `jcode-app-core` (application) → `jcode-tui` (presentation) → root crate (CLI + entrypoint).
-- **Compile-unit optimization** — crates are split specifically to reduce compile time and peak memory (the `jcode-base` / `jcode-app-core` split "roughly halves" the largest compilation unit).
-- **Provider crates** — each provider is a separate crate (`jcode-provider-anthropic`, `jcode-provider-openai`, etc.), with `-runtime` variants that sit downstream of `jcode-base` so provider edits don't rebuild the base spine.
+- **Compile-unit optimization** - crates are split specifically to reduce compile time and peak memory (the `jcode-base` / `jcode-app-core` split "roughly halves" the largest compilation unit).
+- **Provider crates** - each provider is a separate crate (`jcode-provider-anthropic`, `jcode-provider-openai`, etc.), with `-runtime` variants that sit downstream of `jcode-base` so provider edits don't rebuild the base spine.
 
 ### Crate map (key crates)
 
@@ -1053,102 +1053,102 @@ crates/
 
 ## 4.5 AI Model Interaction
 
-- **`jcode-provider-core`** — provider core: `transport.rs`, `selection.rs`, `failover.rs`, `fallback_pick.rs`, `attempt_tracker.rs`, `auth_mode.rs`, `catalog_refresh.rs`, `fingerprint.rs`, `model_id.rs`, `models.rs`, `openai_schema.rs`, `pricing.rs`, `reasoning.rs`, `retry_after.rs`.
-- **`jcode-base/src/provider/`** — the `MultiProvider` abstraction with individual providers.
-- **`Provider` trait** — `async_trait`-based, with `complete_simple` for simple completions.
-- **`ACTIVE_PROVIDER`** — a process-wide `RwLock<Option<Arc<dyn Provider>>>` for the active provider (used by the memory sidecar).
-- **`ProviderRegistry`** — centralizes runtime lookup for provider slots (e.g., OpenRouter vs OpenAI-compatible profiles).
-- **Failover** — `account_failover.rs`, `failover.rs`, `fallback_pick.rs` — sophisticated multi-account failover.
-- **Streaming** — `EventStream` (from `jcode-provider-core`), `stream_timeout.rs`.
-- **Model catalog** — `models_catalog.rs`, `model_catalog_service.rs`, `catalog_scheduler.rs`, `catalog_routes.rs`.
+- **`jcode-provider-core`** - provider core: `transport.rs`, `selection.rs`, `failover.rs`, `fallback_pick.rs`, `attempt_tracker.rs`, `auth_mode.rs`, `catalog_refresh.rs`, `fingerprint.rs`, `model_id.rs`, `models.rs`, `openai_schema.rs`, `pricing.rs`, `reasoning.rs`, `retry_after.rs`.
+- **`jcode-base/src/provider/`** - the `MultiProvider` abstraction with individual providers.
+- **`Provider` trait** - `async_trait`-based, with `complete_simple` for simple completions.
+- **`ACTIVE_PROVIDER`** - a process-wide `RwLock<Option<Arc<dyn Provider>>>` for the active provider (used by the memory sidecar).
+- **`ProviderRegistry`** - centralizes runtime lookup for provider slots (e.g., OpenRouter vs OpenAI-compatible profiles).
+- **Failover** - `account_failover.rs`, `failover.rs`, `fallback_pick.rs` - sophisticated multi-account failover.
+- **Streaming** - `EventStream` (from `jcode-provider-core`), `stream_timeout.rs`.
+- **Model catalog** - `models_catalog.rs`, `model_catalog_service.rs`, `catalog_scheduler.rs`, `catalog_routes.rs`.
 
 **Key pattern:** Providers are Rust traits (`async_trait`), registered in a `MultiProvider` struct with `RwLock` fields. Failover and account management are first-class. The `ACTIVE_PROVIDER` global allows background helpers (memory sidecar) to reach the active provider.
 
 ## 4.6 Tool Registration & Execution
 
-- `jcode-tool-core` — tool core: `intent_schema_property()`, `accept_large_output_schema_property()`, `ensure_intent_in_schema()`.
-- **Intent field** — every tool schema gets an `intent` property (why the call is being made) and an `accept_large_output` escape hatch.
-- `jcode-tool-types` — `ToolDefinition`, `ToolOutput`.
+- `jcode-tool-core` - tool core: `intent_schema_property()`, `accept_large_output_schema_property()`, `ensure_intent_in_schema()`.
+- **Intent field** - every tool schema gets an `intent` property (why the call is being made) and an `accept_large_output` escape hatch.
+- `jcode-tool-types` - `ToolDefinition`, `ToolOutput`.
 - Tools are converted to provider definitions centrally (`ensure_intent_in_schema`).
-- `jcode-agent-runtime` — `InterruptSignal`, `SoftInterruptMessage`, `SoftInterruptQueue`, `BackgroundToolSignal`, `GracefulShutdownSignal`.
+- `jcode-agent-runtime` - `InterruptSignal`, `SoftInterruptMessage`, `SoftInterruptQueue`, `BackgroundToolSignal`, `GracefulShutdownSignal`.
 
 ## 4.7 Configuration
 
-- `jcode-base/src/config/` — `config_file.rs`, `default_file.rs`, `env_overrides.rs`, `change_report.rs`, `display_summary.rs`.
+- `jcode-base/src/config/` - `config_file.rs`, `default_file.rs`, `env_overrides.rs`, `change_report.rs`, `display_summary.rs`.
 - TOML config (`toml` crate).
 - Env var overrides (`env_overrides.rs`).
 - Config change reporting (`change_report.rs`).
 
 ## 4.8 State / Session Management
 
-- `jcode-base/src/session/` — `model.rs`, `persistence.rs`, `journal.rs` (append-only journal with crash recovery), `crash.rs`, `maintenance.rs`, `render.rs`, `storage_paths.rs`, `memory_profile.rs`, `load_telemetry.rs`.
-- **Journal-based persistence** — sessions are persisted as append-only JSONL journals (`SessionJournalEntry`), with crash recovery (`salvage_glued_journal_entries` for torn writes).
-- **Server registry** — `registry.rs` tracks running servers in `~/.jcode/servers.json` (multi-server architecture).
-- **Storage** — `jcode-storage` crate, `storage_paths.rs`.
+- `jcode-base/src/session/` - `model.rs`, `persistence.rs`, `journal.rs` (append-only journal with crash recovery), `crash.rs`, `maintenance.rs`, `render.rs`, `storage_paths.rs`, `memory_profile.rs`, `load_telemetry.rs`.
+- **Journal-based persistence** - sessions are persisted as append-only JSONL journals (`SessionJournalEntry`), with crash recovery (`salvage_glued_journal_entries` for torn writes).
+- **Server registry** - `registry.rs` tracks running servers in `~/.jcode/servers.json` (multi-server architecture).
+- **Storage** - `jcode-storage` crate, `storage_paths.rs`.
 
 ## 4.9 MCP
 
-- `jcode-base/src/mcp/` — `client.rs`, `manager.rs`, `pool.rs` (shared pool), `protocol.rs`, `tool.rs`, `schema_cache.rs`.
-- **Shared MCP pool** — a global pool of MCP server processes shared across all sessions (N sessions × M servers = N×M processes → M processes). Sessions get `McpHandle` clones.
-- **Schema cache** — `schema_cache.rs` with `fingerprint_config`.
-- **Connect retry cooldown** — 30s cooldown for failed connections.
+- `jcode-base/src/mcp/` - `client.rs`, `manager.rs`, `pool.rs` (shared pool), `protocol.rs`, `tool.rs`, `schema_cache.rs`.
+- **Shared MCP pool** - a global pool of MCP server processes shared across all sessions (N sessions × M servers = N×M processes → M processes). Sessions get `McpHandle` clones.
+- **Schema cache** - `schema_cache.rs` with `fingerprint_config`.
+- **Connect retry cooldown** - 30s cooldown for failed connections.
 
 ## 4.10 Plugins / Extensions
 
 - jcode has **no plugin system** in the openclaw/opencode sense. Extensibility is via:
-  - **Provider crates** — new providers are added as new crates.
-  - **MCP** — external tools via MCP.
-  - **Skills** — `skill/` module.
-  - **Hooks** — `hooks.rs`.
+  - **Provider crates** - new providers are added as new crates.
+  - **MCP** - external tools via MCP.
+  - **Skills** - `skill/` module.
+  - **Hooks** - `hooks.rs`.
 
 ## 4.11 CLI / UI
 
-- **CLI:** `clap` (derive) — `src/cli/` (args, commands, dispatch, startup, login, auth_test, terminal, acp, debug, proctitle, macos_notification_broker, provider_init, provider_doctor, hot_exec, selfdev, tui_launch, output, account).
-- **TUI:** `ratatui` + `crossterm` — `jcode-tui` + `jcode-tui-*` sub-crates (markdown, messages, mermaid, render, style, anim, session-picker, account-picker, permissions, tool-display, usage-overlay, visual-debug, workspace).
+- **CLI:** `clap` (derive) - `src/cli/` (args, commands, dispatch, startup, login, auth_test, terminal, acp, debug, proctitle, macos_notification_broker, provider_init, provider_doctor, hot_exec, selfdev, tui_launch, output, account).
+- **TUI:** `ratatui` + `crossterm` - `jcode-tui` + `jcode-tui-*` sub-crates (markdown, messages, mermaid, render, style, anim, session-picker, account-picker, permissions, tool-display, usage-overlay, visual-debug, workspace).
 - **Desktop:** `jcode-desktop2` (cosmic-text, rustybuzz for text shaping).
 - **Harness API:** `jcode-harness-api-server` (Unix socket) + `jcode-sdk` (TypeScript SDK).
 
 ## 4.12 File Operations
 
-- `jcode-base/src/storage/` — storage.
-- `jcode-base/src/session/storage_paths.rs` — session storage paths.
-- `jcode-base/src/import.rs` — import.
-- `libc` (flock) — file locking.
+- `jcode-base/src/storage/` - storage.
+- `jcode-base/src/session/storage_paths.rs` - session storage paths.
+- `jcode-base/src/import.rs` - import.
+- `libc` (flock) - file locking.
 
 ## 4.13 Code Execution
 
-- `tokio::process` — process execution.
-- `jcode-command-risk` — command risk assessment.
-- `jcode-base/src/safety.rs` — safety.
-- `jcode-base/src/secret_input.rs` — secret input (PTY).
+- `tokio::process` - process execution.
+- `jcode-command-risk` - command risk assessment.
+- `jcode-base/src/safety.rs` - safety.
+- `jcode-base/src/secret_input.rs` - secret input (PTY).
 
 ## 4.14 Context Management
 
-- `jcode-compaction-core` — compaction.
-- `jcode-base/src/compaction.rs` — compaction.
-- `jcode-base/src/memory/` — memory (cache, pending, activity).
-- `jcode-base/src/memory_agent.rs` — memory agent.
-- `jcode-base/src/memory_graph.rs` — memory graph.
-- `jcode-base/src/memory_rerank.rs` — memory rerank.
-- `jcode-embedding` — embeddings (ONNX).
-- `jcode-base/src/sidecar.rs` — memory sidecar (separate process for memory operations).
+- `jcode-compaction-core` - compaction.
+- `jcode-base/src/compaction.rs` - compaction.
+- `jcode-base/src/memory/` - memory (cache, pending, activity).
+- `jcode-base/src/memory_agent.rs` - memory agent.
+- `jcode-base/src/memory_graph.rs` - memory graph.
+- `jcode-base/src/memory_rerank.rs` - memory rerank.
+- `jcode-embedding` - embeddings (ONNX).
+- `jcode-base/src/sidecar.rs` - memory sidecar (separate process for memory operations).
 
 ## 4.15 Unique Architectural Decisions
 
-1. **Rust monolith with ~90 crates** — split by compile-unit boundaries for compile-time optimization.
-2. **Compile-unit optimization** — crates split specifically to reduce compile time and peak memory (`jcode-base` / `jcode-app-core` split "roughly halves" the largest unit). Provider `-runtime` crates sit downstream so provider edits don't rebuild the base spine.
-3. **Per-dependency opt-level pinning** — `[profile.dev.package.ratatui] opt-level = 3` etc. — stable third-party crates are pinned to opt-level 3 even in dev builds to avoid input lag.
-4. **Journal-based session persistence** — append-only JSONL with crash recovery (torn-write salvage).
-5. **Shared MCP pool** — global MCP server process pool shared across sessions.
-6. **Multi-server architecture** — `registry.rs` tracks running servers in `~/.jcode/servers.json`.
-7. **Memory sidecar** — a separate process for memory operations (rerank, relevance, extraction).
-8. **`ACTIVE_PROVIDER` global** — process-wide handle to the active provider for background helpers.
-9. **Intent field on every tool** — every tool call carries an `intent` (why) and `accept_large_output` escape hatch.
-10. **jemalloc tuning** — `malloc_conf` with `dirty_decay_ms`, `muzzy_decay_ms`, `narenas` for long-running server.
-11. **Swarm coordination** — `jcode-swarm-core`.
-12. **Overnight tasks** — `jcode-overnight-core`.
-13. **Harness API** — Unix socket bridge for TypeScript SDK.
-14. **Provider failover** — multi-account failover, fallback picking, attempt tracking.
+1. **Rust monolith with ~90 crates** - split by compile-unit boundaries for compile-time optimization.
+2. **Compile-unit optimization** - crates split specifically to reduce compile time and peak memory (`jcode-base` / `jcode-app-core` split "roughly halves" the largest unit). Provider `-runtime` crates sit downstream so provider edits don't rebuild the base spine.
+3. **Per-dependency opt-level pinning** - `[profile.dev.package.ratatui] opt-level = 3` etc. - stable third-party crates are pinned to opt-level 3 even in dev builds to avoid input lag.
+4. **Journal-based session persistence** - append-only JSONL with crash recovery (torn-write salvage).
+5. **Shared MCP pool** - global MCP server process pool shared across sessions.
+6. **Multi-server architecture** - `registry.rs` tracks running servers in `~/.jcode/servers.json`.
+7. **Memory sidecar** - a separate process for memory operations (rerank, relevance, extraction).
+8. **`ACTIVE_PROVIDER` global** - process-wide handle to the active provider for background helpers.
+9. **Intent field on every tool** - every tool call carries an `intent` (why) and `accept_large_output` escape hatch.
+10. **jemalloc tuning** - `malloc_conf` with `dirty_decay_ms`, `muzzy_decay_ms`, `narenas` for long-running server.
+11. **Swarm coordination** - `jcode-swarm-core`.
+12. **Overnight tasks** - `jcode-overnight-core`.
+13. **Harness API** - Unix socket bridge for TypeScript SDK.
+14. **Provider failover** - multi-account failover, fallback picking, attempt tracking.
 
 ## 4.16 Architecture Diagram
 
@@ -1236,7 +1236,7 @@ Data flow: User → TUI/CLI → jcode-tui → jcode-app-core → jcode-base
 ### opencode
 
 **PROS:**
-- Effect gives typed errors, DI, and streaming as first-class — very robust.
+- Effect gives typed errors, DI, and streaming as first-class - very robust.
 - Custom LLM protocol layer is clean and provider-agnostic.
 - Message parts granularity is powerful.
 - Dual LLM runtime (AI SDK + native) is flexible.
@@ -1251,7 +1251,7 @@ Data flow: User → TUI/CLI → jcode-tui → jcode-app-core → jcode-base
 ### oh-my-pi
 
 **PROS:**
-- Dialect system is the most sophisticated model abstraction — handles per-model quirks elegantly.
+- Dialect system is the most sophisticated model abstraction - handles per-model quirks elegantly.
 - Core SDK + thin CLI split is clean and reusable.
 - Rust native modules for performance.
 - Append-only context is elegant.
@@ -1301,31 +1301,31 @@ Data flow: User → TUI/CLI → jcode-tui → jcode-app-core → jcode-base
 ## 5.4 Which Architectural Decisions Are Worth Adopting
 
 ### From opencode
-1. **Effect-style typed errors + DI** — if the target is TypeScript, Effect (or a lighter equivalent) gives robust error handling and testability.
-2. **Custom LLM protocol layer** — abstracting over wire protocols (not just providers) is cleaner than provider-only abstraction.
-3. **Message parts granularity** — storing messages as parts (text, tool call, tool result) enables better compaction and rendering.
-4. **Typed tool errors with model-facing prose** — `InvalidArgumentsError` with a `message` getter that produces model-facing text.
+1. **Effect-style typed errors + DI** - if the target is TypeScript, Effect (or a lighter equivalent) gives robust error handling and testability.
+2. **Custom LLM protocol layer** - abstracting over wire protocols (not just providers) is cleaner than provider-only abstraction.
+3. **Message parts granularity** - storing messages as parts (text, tool call, tool result) enables better compaction and rendering.
+4. **Typed tool errors with model-facing prose** - `InvalidArgumentsError` with a `message` getter that produces model-facing text.
 
 ### From oh-my-pi
-1. **Dialect system** — the single most valuable pattern. Per-model-family dialects that handle thinking blocks, tool-call encoding, and history rendering. This is worth adopting in any multi-model agent.
-2. **Core SDK + thin CLI split** — separating the reusable engine from the CLI consumer.
-3. **Append-only context** — immutable context manager.
-4. **Auth broker** — separate OAuth token refresh service.
-5. **Config compatibility** — reading other tools' config dirs.
+1. **Dialect system** - the single most valuable pattern. Per-model-family dialects that handle thinking blocks, tool-call encoding, and history rendering. This is worth adopting in any multi-model agent.
+2. **Core SDK + thin CLI split** - separating the reusable engine from the CLI consumer.
+3. **Append-only context** - immutable context manager.
+4. **Auth broker** - separate OAuth token refresh service.
+5. **Config compatibility** - reading other tools' config dirs.
 
 ### From openclaw
-1. **Channel abstraction** — if the target needs multi-channel (Telegram, Discord, etc.), the channel/turn abstraction is clean.
-2. **Plugin SDK** — a well-defined public API for extensions.
-3. **Memory with vector search** — sqlite-vec for embeddings.
-4. **Sandbox** — quickjs-wasi for sandboxed execution.
+1. **Channel abstraction** - if the target needs multi-channel (Telegram, Discord, etc.), the channel/turn abstraction is clean.
+2. **Plugin SDK** - a well-defined public API for extensions.
+3. **Memory with vector search** - sqlite-vec for embeddings.
+4. **Sandbox** - quickjs-wasi for sandboxed execution.
 
 ### From jcode
-1. **Journal-based persistence with crash recovery** — append-only JSONL with torn-write salvage is robust and simple.
-2. **Shared MCP pool** — global MCP server process pool shared across sessions (avoids N×M process explosion).
-3. **Memory sidecar** — separate process for memory operations.
-4. **Provider failover** — multi-account failover, fallback picking, attempt tracking.
-5. **Intent field on every tool** — a small but valuable UX improvement.
-6. **Compile-unit optimization** — if using Rust, the crate-splitting and per-dependency opt-level pinning patterns are excellent.
+1. **Journal-based persistence with crash recovery** - append-only JSONL with torn-write salvage is robust and simple.
+2. **Shared MCP pool** - global MCP server process pool shared across sessions (avoids N×M process explosion).
+3. **Memory sidecar** - separate process for memory operations.
+4. **Provider failover** - multi-account failover, fallback picking, attempt tracking.
+5. **Intent field on every tool** - a small but valuable UX improvement.
+6. **Compile-unit optimization** - if using Rust, the crate-splitting and per-dependency opt-level pinning patterns are excellent.
 
 ---
 
@@ -1333,13 +1333,13 @@ Data flow: User → TUI/CLI → jcode-tui → jcode-app-core → jcode-base
 
 For a refactor of `spiral`, the highest-value patterns to adopt, in priority order:
 
-1. **Dialect-based model abstraction** (oh-my-pi) — handles the messy reality of multi-model support.
-2. **Effect-style typed errors + DI** (opencode) — if TypeScript, for robustness.
-3. **Journal-based session persistence with crash recovery** (jcode) — simple, robust, debuggable.
-4. **Shared MCP pool** (jcode) — avoids process explosion.
-5. **Core SDK + thin CLI split** (oh-my-pi) — clean separation of concerns.
-6. **Message parts granularity** (opencode) — better compaction and rendering.
-7. **Typed tool errors with model-facing prose** (opencode) — better model feedback loops.
-8. **Append-only context** (oh-my-pi) — elegant context management.
-9. **Intent field on every tool** (jcode) — small UX win.
-10. **Provider failover** (jcode) — resilience for multi-account setups.
+1. **Dialect-based model abstraction** (oh-my-pi) - handles the messy reality of multi-model support.
+2. **Effect-style typed errors + DI** (opencode) - if TypeScript, for robustness.
+3. **Journal-based session persistence with crash recovery** (jcode) - simple, robust, debuggable.
+4. **Shared MCP pool** (jcode) - avoids process explosion.
+5. **Core SDK + thin CLI split** (oh-my-pi) - clean separation of concerns.
+6. **Message parts granularity** (opencode) - better compaction and rendering.
+7. **Typed tool errors with model-facing prose** (opencode) - better model feedback loops.
+8. **Append-only context** (oh-my-pi) - elegant context management.
+9. **Intent field on every tool** (jcode) - small UX win.
+10. **Provider failover** (jcode) - resilience for multi-account setups.
