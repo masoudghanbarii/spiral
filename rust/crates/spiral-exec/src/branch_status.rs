@@ -139,6 +139,14 @@ fn record(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+// A pruned worktree can still have a .git file. Git versions disagree on
+// the diagnostic when the directory it points to has gone away.
+fn not_repository(stderr: &[u8]) -> bool {
+    let message = String::from_utf8_lossy(stderr);
+    message.contains("not a git repository")
+        || message.starts_with("fatal: gitfile does not point to a valid repository: ")
+}
+
 /// The live branch state of the worktree at `path`. At most three Git calls.
 pub fn read(path: &Path) -> Result<BranchStatus, String> {
     let Some(dir) = real_dir(path)? else {
@@ -154,7 +162,7 @@ pub fn read(path: &Path) -> Result<BranchStatus, String> {
         &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
     )?;
     if !output.status.success() {
-        if String::from_utf8_lossy(&output.stderr).contains("not a git repository") {
+        if not_repository(&output.stderr) {
             return Ok(BranchStatus::NotRepository);
         }
         return Err(failed("rev-parse", &output));
@@ -285,4 +293,21 @@ pub fn find_worktree(
             (number, recorded.contains(&name.as_str()), name)
         })
         .map(|(_, path)| path.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_repository;
+
+    #[test]
+    fn a_stale_gitfile_is_distinct_from_a_broken_or_unreadable_one() {
+        assert!(not_repository(b"fatal: not a git repository: /gone"));
+        assert!(not_repository(
+            b"fatal: gitfile does not point to a valid repository: /wt/.git"
+        ));
+        assert!(!not_repository(b"fatal: invalid gitfile format: /wt/.git"));
+        assert!(!not_repository(
+            b"fatal: unable to read /wt/.git: Permission denied"
+        ));
+    }
 }
