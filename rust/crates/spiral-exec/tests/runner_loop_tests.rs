@@ -156,6 +156,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// `catalog` the issue #105 wiring the tests spell per case.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,

@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod artifact_guard;
+pub mod attachment_run;
 pub mod audit;
 pub mod backend;
 pub mod branch_status;
