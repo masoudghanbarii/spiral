@@ -211,6 +211,15 @@ pub struct Scorecard {
     /// success.
     #[serde(default)]
     pub action_ambiguous: usize,
+    /// Number of cross-run attachment isolation violation spans
+    /// (`disposition` failed or parked) the run carries (issue #1720).
+    /// Zero on an isolated run; the isolation signal on scorecards.
+    #[serde(default)]
+    pub cross_run_attachment_attempts: usize,
+    /// Number of shadow-mode attachment observations (`disposition` is
+    /// `"shadow"`) what would have been shared or failed (issue #1720).
+    #[serde(default)]
+    pub attachment_shadow_attempts: usize,
     /// Seconds from the `run_started` to the `run_finished`; `null` while
     /// the run is in flight.
     pub duration_s: Option<f64>,
@@ -570,6 +579,8 @@ fn score_run(
         verdicts_failed: 0,
         action_failures: 0,
         action_ambiguous: 0,
+        cross_run_attachment_attempts: 0,
+        attachment_shadow_attempts: 0,
         duration_s: None,
         time_to_green_s: None,
         outcome: Outcome::InFlight,
@@ -618,6 +629,10 @@ fn score_run(
     let mut pr_merged = false;
     let mut parked = false;
     let mut pr_opened = false;
+    // Cross-run attachment access attempts (issue #1720): counted for
+    // scorecards and signatures; a failed disposition is a failure.
+    let mut attachment_failed = false;
+    let mut attachment_parked = false;
     // The permission gate's verdict (issue #157): one `permission_denied`
     // span in the run scores the run as its own outcome class, whatever
     // its finish said - the run never attempted anything.
@@ -737,6 +752,19 @@ fn score_run(
                 Some("succeeded") | Some(_) | None => {}
             },
             "pr_opened" => pr_opened = true,
+            crate::attachment::ATTACHMENT_ISOLATION_KIND => {
+                match attr_str(&span.attrs, "disposition").as_deref() {
+                    Some("shadow") => card.attachment_shadow_attempts += 1,
+                    Some("parked") => {
+                        card.cross_run_attachment_attempts += 1;
+                        attachment_parked = true;
+                    }
+                    _ => {
+                        card.cross_run_attachment_attempts += 1;
+                        attachment_failed = true;
+                    }
+                }
+            }
             "pr_merged" => pr_merged = true,
             // The plan-validation fallback's flag (issue #196): a
             // `plan_validated` span with `via == "local_fallback"`
@@ -876,7 +904,11 @@ fn score_run(
             }
         }
     }
-    card.outcome = if finished.is_none() {
+    card.outcome = if attachment_failed {
+        Outcome::Failed
+    } else if attachment_parked {
+        Outcome::Parked
+    } else if finished.is_none() {
         if agent_exit_seen {
             // The interrupted stop (issue #257): the agent has left
             // (`agent_exit` spans exist) and no `run_finished` was ever

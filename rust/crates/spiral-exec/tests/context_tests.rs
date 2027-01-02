@@ -94,6 +94,8 @@ fn home() -> spiral_core::runner::RunnerHome {
 /// A config with `chain` and the loop tests' template.
 fn config(chain: &[&str]) -> RunnerConfig {
     RunnerConfig {
+        attachment_policy: Default::default(),
+        attachment_target_policies: Default::default(),
         plugin_refs: Default::default(),
         plugin_catalog: None,
         identity_factory: None,
