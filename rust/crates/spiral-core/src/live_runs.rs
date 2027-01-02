@@ -43,6 +43,9 @@ pub struct LiveRunRow {
     pub elapsed: Option<String>,
     /// The agent the assignment map read when the pairing was read.
     pub agent: Option<String>,
+    /// Exactly which attachments this run was allowed to read (issue
+    /// #1720), from its folded `attachment_manifest` view.
+    pub attachments: Vec<crate::attachment::AttachmentManifestEntry>,
 }
 
 /// The sidebar's live-run rows (issue #1516).
@@ -71,7 +74,12 @@ pub fn rows(state: &AppState) -> Vec<LiveRunRow> {
                 .items
                 .iter()
                 .find(|view| view.item.as_ref() == Some(&live.item));
+            let attachments = view
+                .and_then(|view| view.run_attachments.iter().find(|m| m.run == live.run))
+                .map(|m| m.entries.clone())
+                .unwrap_or_default();
             let this = LiveRunRow {
+                attachments,
                 item: live.item.clone(),
                 run: live.run,
                 state: view.and_then(|view| desk::state_now(state, view)),

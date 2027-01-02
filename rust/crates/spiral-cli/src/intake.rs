@@ -693,6 +693,12 @@ fn build_runner_wiring<'a>(
     // fail-soft with a stderr note to the same shape.
     let backend = spiral_exec::backend::BackendOptions::from_factory(&factory.backend);
     let config = builder_runner::RunnerConfig {
+        attachment_policy: factory.attachment_policy,
+        attachment_target_policies: factory
+            .target
+            .iter()
+            .filter_map(|t| t.attachment_policy.map(|p| (t.repo.clone(), p)))
+            .collect(),
         home: runner_home,
         chain,
         paused_models: factory.models.paused.clone(),
