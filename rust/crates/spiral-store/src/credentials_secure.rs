@@ -100,14 +100,25 @@ impl SecureCredentialStore {
         }
     }
 
-    /// Load the document from the store's backing (the file store's
-    /// [`SecureCredentialStore::load_document`], or the in-memory
-    /// guard's value).
-    fn read_doc(&self, guard: Option<&Mutex<Value>>) -> Result<Value, CredentialStoreError> {
+    /// Load the document from the store's backing without validating it
+    /// (used by `reset`, which replaces a bad document and verifies its
+    /// own write). All ordinary operations use `read_doc`.
+    fn raw_doc(&self, guard: Option<&Mutex<Value>>) -> Result<Value, CredentialStoreError> {
         match guard {
             Some(mutex) => Ok(mutex.lock().expect("secure store document").clone()),
             None => self.load_document(),
         }
+    }
+
+    /// Load and validate the document from the store's backing. An
+    /// invalid entry in the encrypted map, a non-object `credentials`
+    /// map or a bad generation/schema stamp is rejected with an explicit
+    /// error rather than accepted, skipped or defaulted to `0`
+    /// (issue #6073).
+    fn read_doc(&self, guard: Option<&Mutex<Value>>) -> Result<Value, CredentialStoreError> {
+        let doc = self.raw_doc(guard)?;
+        validate_document(&doc)?;
+        Ok(doc)
     }
 
     /// The master key.
@@ -142,13 +153,107 @@ fn secure_document(generation: u64) -> Value {
 
 /// The credential records of a document, ordered by their key digest
 /// (deterministic iteration for lists and rewrites).
-fn records_mut(doc: &mut Value) -> &mut serde_json::Map<String, Value> {
+fn records_mut(
+    doc: &mut Value,
+) -> Result<&mut serde_json::Map<String, Value>, CredentialStoreError> {
     doc.as_object_mut()
-        .expect("secure store document")
+        .ok_or_else(|| CredentialStoreError::Io("secure store document is not an object".into()))?
         .entry("credentials")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .expect("credentials object")
+        .ok_or_else(|| {
+            CredentialStoreError::Io("secure store credentials field is not an object".into())
+        })
+}
+
+fn is_digest_key(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn validate_hex_field(
+    record: &Value,
+    field: &str,
+    expected_len: Option<usize>,
+    digest: &str,
+) -> Result<(), CredentialStoreError> {
+    let text = record.get(field).and_then(Value::as_str).ok_or_else(|| {
+        CredentialStoreError::Io(format!(
+            "encrypted map entry {digest} is missing string field '{field}'"
+        ))
+    })?;
+    if text.is_empty() && expected_len != Some(0) {
+        return Err(CredentialStoreError::Io(format!(
+            "encrypted map entry {digest} has an empty '{field}' field"
+        )));
+    }
+    let decoded = unhex(text).ok_or_else(|| {
+        CredentialStoreError::Io(format!(
+            "encrypted map entry {digest} has non-hex '{field}'"
+        ))
+    })?;
+    if let Some(len) = expected_len {
+        if decoded.len() != len {
+            return Err(CredentialStoreError::Io(format!(
+                "encrypted map entry {digest} has wrong '{field}' length"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a sealed record inside the encrypted map (issue #6073): a
+/// SHA-256 digest key and hex `n`/`c`/`t` fields of valid sizes, with
+/// `t` and `n` sized to the seal primitives. Invalid entries are
+/// rejected rather than accepted or silently ignored.
+fn validate_record(key_digest: &str, record: &Value) -> Result<(), CredentialStoreError> {
+    if !is_digest_key(key_digest) {
+        return Err(CredentialStoreError::Io(
+            "encrypted map key is not a lowercase sha256 digest".to_string(),
+        ));
+    }
+    if !record.is_object() {
+        return Err(CredentialStoreError::Io(format!(
+            "encrypted map entry {key_digest} is not an object"
+        )));
+    }
+    validate_hex_field(record, "n", Some(NONCE_LEN), key_digest)?;
+    validate_hex_field(record, "c", None, key_digest)?;
+    validate_hex_field(record, "t", Some(TAG_LEN), key_digest)?;
+    Ok(())
+}
+
+/// Validate the whole encrypted credential map document (issue #6073).
+/// Any malformed entry, non-object map, unknown schema or missing
+/// generation is an explicit error; nothing defaults or passes through.
+fn validate_document(doc: &Value) -> Result<(), CredentialStoreError> {
+    let obj = doc.as_object().ok_or_else(|| {
+        CredentialStoreError::Io("secure store document is not a JSON object".to_string())
+    })?;
+    if obj.get("schema_version").and_then(Value::as_u64) != Some(SCHEMA_VERSION) {
+        return Err(CredentialStoreError::Io(
+            "secure store schema_version is missing or unsupported".to_string(),
+        ));
+    }
+    if obj.get("generation").and_then(Value::as_u64).is_none() {
+        return Err(CredentialStoreError::Io(
+            "secure store generation is missing or not an unsigned integer".to_string(),
+        ));
+    }
+    let records = obj
+        .get("credentials")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            CredentialStoreError::Io(
+                "secure store credentials map is missing or not an object".into(),
+            )
+        })?;
+    for (key_digest, record) in records {
+        validate_record(key_digest, record)?;
+    }
+    Ok(())
 }
 
 /// Store the document: file-backed stores write under the shared
@@ -228,7 +333,7 @@ impl SecureCredentialStore {
             "c": hex_lower(&ciphertext),
             "t": hex_lower(&tag),
         });
-        records_mut(&mut doc).insert(key_digest, record);
+        records_mut(&mut doc)?.insert(key_digest, record);
         doc["generation"] = json!(current);
         persist_doc(self, guard, &doc)
     }
@@ -303,13 +408,40 @@ impl SecureCredentialStore {
     ) -> Result<bool, CredentialStoreError> {
         let mut doc = self.read_doc(guard)?;
         let key_digest = hex_lower(&sha256(key.as_bytes()));
-        let removed = records_mut(&mut doc).remove(&key_digest).is_some();
+        let removed = records_mut(&mut doc)?.remove(&key_digest).is_some();
         if removed {
             doc["generation"] =
                 json!(doc.get("generation").and_then(Value::as_u64).unwrap_or(0) + 1);
             persist_doc(self, guard, &doc)?;
         }
         Ok(removed)
+    }
+
+    /// Explicit reset of the sealed map to a fresh empty document
+    /// (issue #6073). Returns `Ok(())` only after the fresh document was
+    /// persisted and read back equal and valid; any persistence or
+    /// verification failure is an `Err`, never reported as success.
+    pub fn reset(&self) -> Result<(), CredentialStoreError> {
+        self.reset_at(None)
+    }
+
+    fn reset_at(&self, guard: Option<&Mutex<Value>>) -> Result<(), CredentialStoreError> {
+        let raw = self.raw_doc(guard)?;
+        let generation = raw
+            .get("generation")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .saturating_add(1);
+        let doc = secure_document(generation);
+        persist_doc(self, guard, &doc)?;
+        let back = self.raw_doc(guard)?;
+        validate_document(&back)?;
+        if back != doc {
+            return Err(CredentialStoreError::Io(
+                "secure store reset verification failed: persisted map differs".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     fn keys_from(&self, guard: Option<&Mutex<Value>>) -> Result<Vec<String>, CredentialStoreError> {
@@ -364,6 +496,12 @@ impl MemorySealedStore {
             store: SecureCredentialStore::unbacked(key),
             doc: std::sync::Arc::new(Mutex::new(document)),
         }
+    }
+
+    /// Reset the in-memory sealed map to an empty document with an
+    /// explicit result (verified persisted, never silent success).
+    pub fn reset(&mut self) -> Result<(), CredentialStoreError> {
+        self.store.reset_at(Some(&self.doc))
     }
 }
 

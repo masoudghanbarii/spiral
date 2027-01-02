@@ -238,7 +238,7 @@ pub fn record(home: &Path, gone: &[Added], reason: Removal) -> Result<(), String
             attrs,
         );
         TraceStore::open(home)
-            .and_then(|store| store.append(&span))
+            .and_then(|store| store.append(&span).map_err(std::io::Error::from))
             .map_err(said)?;
     }
     Ok(())
