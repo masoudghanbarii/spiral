@@ -439,20 +439,26 @@ fn redacted_keys_never_reach_the_ledger_attrs() {
 use spiral_core::redaction::{redact_secrets, REDACTED};
 
 fn detail_span(detail: &str) -> spiral_core::span::Span {
-    convert(json!({
+    match convert(json!({
         "ts": "2026-12-08T22:10:01+00:00",
         "kind": "agent_exit",
         "detail": detail,
-    }))
-    .expect("converts")
-    .expect("not blank")
+    })) {
+        Ok(Some(span)) => span,
+        Ok(None) => panic!("detail fixture converted to no span"),
+        Err(err) => panic!("detail fixture failed to convert: {err:?}"),
+    }
 }
 
 fn detail_text(span: &spiral_core::span::Span) -> &str {
     span.attrs
         .get("detail")
         .and_then(Value::as_str)
-        .expect("detail string stays in attrs")
+        .unwrap_or_else(|| panic!("detail string stays in attrs"))
+}
+
+fn serialise(span: &spiral_core::span::Span) -> String {
+    serde_json::to_string(span).unwrap_or_else(|err| panic!("span serialises: {err}"))
 }
 
 #[test]
@@ -465,7 +471,7 @@ fn empty_credential_label_never_consumes_the_following_line() {
         detail_text(&span),
         format!("token={REDACTED}\npassword: {REDACTED}")
     );
-    let serialised = serde_json::to_string(&span).unwrap();
+    let serialised = serialise(&span);
     assert!(
         !serialised.contains("hunter2-line-two-live"),
         "{serialised}"
@@ -533,7 +539,7 @@ fn block_scalar_credential_values_are_redacted_with_their_body() {
         detail_text(&span),
         format!("password: {REDACTED}\nkeep: visible\n")
     );
-    let serialised = serde_json::to_string(&span).unwrap();
+    let serialised = serialise(&span);
     assert!(
         !serialised.contains("first-block-secret-111"),
         "{serialised}"
@@ -562,7 +568,7 @@ fn quoted_values_containing_separators_redact_whole_without_spurious_assignments
     let span = detail_span(input);
     assert_eq!(detail_text(&span), expected);
 
-    let serialised = serde_json::to_string(&span).unwrap();
+    let serialised = serialise(&span);
     assert!(!serialised.contains("admin"), "{serialised}");
     assert!(!serialised.contains("inner-secret"), "{serialised}");
     // No tail of the quoted string was re-parsed as its own assignment.
@@ -599,7 +605,11 @@ fn combined_fixture_leaks_no_credential_into_serialised_span() {
         "detail": detail,
         "nested": [{"secret": "nested-field-secret-666", "note": "stays"}],
     });
-    let span = convert(record).expect("converts").expect("not blank");
+    let span = match convert(record) {
+        Ok(Some(span)) => span,
+        Ok(None) => panic!("combined fixture converted to no span"),
+        Err(err) => panic!("combined fixture failed to convert: {err:?}"),
+    };
 
     let expected_detail = format!(
         "token={REDACTED}\npassword: {REDACTED}\nsecret={REDACTED}\napi_key: {REDACTED}\nregistration_token: {REDACTED}\ncredential:{REDACTED}\nordinary closing prose\n"
@@ -607,7 +617,7 @@ fn combined_fixture_leaks_no_credential_into_serialised_span() {
     assert_eq!(detail_text(&span), expected_detail);
     assert_eq!(redact_secrets(detail_text(&span)), detail_text(&span));
 
-    let serialised = serde_json::to_string(&span).unwrap();
+    let serialised = serialise(&span);
     for secret in [
         "pw-line-two-4f9c8e",
         "tail-quoted-secret-77",
