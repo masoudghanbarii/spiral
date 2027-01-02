@@ -3114,6 +3114,22 @@ pub fn workitems_payload(home: &str) -> Value {
             item.to_string()
         })
         .collect();
+    // Store health per item (issue #6073): computed from the file on disk
+    // before folding. Unreadable or corrupt stores are never folded to an
+    // empty state - their rows report `blocked` and carry `store_health`.
+    let mut health_by_item: BTreeMap<ItemRef, spiral_store::trace_health::StoreHealth> =
+        BTreeMap::new();
+    for (item, trace) in &batch.traces {
+        let mut health = reader.item_health(item);
+        if health.is_writable() {
+            if let Some(fault) = &trace.fault {
+                health = spiral_store::trace_health::StoreHealth::Unreadable {
+                    reason: fault.clone(),
+                };
+            }
+        }
+        health_by_item.insert(item.clone(), health);
+    }
     let (spans_by_item, parse_errors) = batch.into_spans();
     // The trigger rules table (issue #141): loaded once, the same read
     // the manual-run endpoint makes - every row's `manual_run` field
@@ -3134,6 +3150,13 @@ pub fn workitems_payload(home: &str) -> Value {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (item, spans) in &spans_by_item {
+            if health_by_item.get(item).is_some_and(|h| !h.is_writable()) {
+                // Blocked stores never use a cached healthy fold: their
+                // row is rebuilt as `blocked` on every poll so an
+                // unchanged corrupt file cannot mask itself (issue #6073).
+                cache.remove(item);
+                continue;
+            }
             let signature = workitem_signature(spans, &trigger_rules);
             let entry = cache.get_mut(item);
             match entry {
@@ -3168,7 +3191,12 @@ pub fn workitems_payload(home: &str) -> Value {
     // The batch fold (issue #179): only the changed items' views from
     // the one pass; the store file's item ref fills any view the fold
     // left item-less.
-    let views = spiral_core::state::fold_batch(&to_fold);
+    let mut views = spiral_core::state::fold_batch(&to_fold);
+    for (item, health) in &health_by_item {
+        if health.is_blocked() {
+            views.insert(item.clone(), spiral_core::state::fold_blocked_store(item));
+        }
+    }
     let mut rows: Vec<(Option<TsKey>, String, Value)> = Vec::new();
     for (item, spans) in &spans_by_item {
         // A cached row's fold never ran: the store-backed fold only
@@ -3220,6 +3248,12 @@ pub fn workitems_payload(home: &str) -> Value {
 
         let mut row = serde_json::to_value(view).unwrap_or_default();
         if let Some(obj) = row.as_object_mut() {
+            if let Some(health) = health_by_item.get(item) {
+                obj.insert(
+                    "store_health".into(),
+                    serde_json::to_value(health).unwrap_or(Value::Null),
+                );
+            }
             obj.insert("run_count".into(), serde_json::json!(view.runs.len()));
             // The fleet list's ordering tier (issue #4877).
             obj.insert(

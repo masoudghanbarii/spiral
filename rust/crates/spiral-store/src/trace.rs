@@ -23,6 +23,14 @@
 //! and never both miss the same span id.
 
 use crate::run_ownership::{OwnershipMap as OwnershipLedger, ITEMS_FILE, OWNERSHIP_DIR};
+use crate::trace_health::{
+    classify_store, delete_store_path, file_stamp, quarantine_store, reset_store_path,
+    scan_store_with_ids, QUARANTINE_DIR,
+};
+pub use crate::trace_health::{
+    QuarantineError, QuarantineReport, ResetStoreReport, StoreHealth, StoreWriteRefusal,
+    TraceWriteError,
+};
 use spiral_core::span::{parse_line, to_line, ItemRef, Span};
 use std::env;
 use std::fs;
@@ -120,6 +128,21 @@ pub struct TraceStore {
     /// Serializes dedup-scan + append per store instance (issue #220).
     /// An `Arc` so clones of one store - one home - share the lock.
     append_lock: Arc<Mutex<()>>,
+    /// Verified-stamp cache of validated scans for append (issue #6073):
+    /// a hit requires the exact `(size, mtime)` stamp taken under
+    /// `append_lock`, so any external write invalidates it.
+    scan_cache: Arc<Mutex<std::collections::HashMap<PathBuf, ScanCacheEntry>>>,
+}
+
+/// Bound on cached per-file append scans per store handle.
+const APPEND_SCAN_CACHE_CAP: usize = 256;
+
+#[derive(Debug)]
+struct ScanCacheEntry {
+    size: u64,
+    mtime: std::time::SystemTime,
+    health: StoreHealth,
+    ids: std::collections::HashSet<String>,
 }
 
 impl TraceStore {
@@ -154,6 +177,7 @@ impl TraceStore {
         Ok(TraceStore {
             home,
             append_lock: Arc::new(Mutex::new(())),
+            scan_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
     }
 
@@ -215,7 +239,7 @@ impl TraceStore {
     /// formatting, which all run before it - so two threads appending the
     /// same span or racing two `Appended` writes cannot interleave partial
     /// lines in the JSONL file.
-    pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+    pub fn append(&self, span: &Span) -> Result<AppendStatus, TraceWriteError> {
         // The ownership fence (issue #2030): a span whose producer
         // stamped its execution's ownership epoch (`attrs.ownership_epoch`)
         // is admitted only while that epoch is the work item's current
@@ -263,7 +287,8 @@ impl TraceStore {
                     return Err(io::Error::new(
                         e.kind(),
                         format!("could not create {}: {e}", parent.display()),
-                    ));
+                    )
+                    .into());
                 }
             }
             enforce_dir_mode(parent, 0o700)?;
@@ -278,7 +303,59 @@ impl TraceStore {
         // are one step, so a duplicated span is seen (dropped) by exactly
         // one caller and the file's lines stay whole.
         let _guard = self.append_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if self.has_id(&path, &span.id)? {
+        // Issue #6073: classify store health before any open for write.
+        // Unreadable or corrupt stores (including zero-byte and oversized
+        // files) refuse the write with a typed error and keep their bytes
+        // untouched; only `absent` or `readable` stores may be written.
+        let stamp = file_stamp(&path);
+        let cached = stamp.as_ref().and_then(|(size, mtime)| {
+            let cache = self.scan_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.get(&path).and_then(|entry| {
+                if entry.size == *size && entry.mtime == *mtime {
+                    Some((entry.health.clone(), entry.ids.contains(&span.id)))
+                } else {
+                    None
+                }
+            })
+        });
+        let (health, duplicate) = match cached {
+            Some(hit) => hit,
+            None => {
+                let (health, ids) = scan_store_with_ids(&path);
+                let duplicate = health.is_writable() && ids.contains(&span.id);
+                let stamp_after = file_stamp(&path);
+                if let (Some((s0, t0)), Some((s1, t1))) = (&stamp, &stamp_after) {
+                    if s0 == s1 && t0 == t1 {
+                        let mut cache = self.scan_cache.lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.len() >= APPEND_SCAN_CACHE_CAP {
+                            cache.clear();
+                        }
+                        cache.insert(
+                            path.clone(),
+                            ScanCacheEntry {
+                                size: *s1,
+                                mtime: *t1,
+                                health: health.clone(),
+                                ids,
+                            },
+                        );
+                    }
+                }
+                (health, duplicate)
+            }
+        };
+        if health.is_blocked() {
+            let reason = health
+                .reason()
+                .unwrap_or("store failed validation")
+                .to_string();
+            return Err(TraceWriteError::Refused(StoreWriteRefusal {
+                path: path.clone(),
+                health,
+                reason,
+            }));
+        }
+        if duplicate {
             return Ok(AppendStatus::Duplicate);
         }
         // `mode` applies only when the file is created here (ADR-0001 D12).
@@ -291,7 +368,56 @@ impl TraceStore {
                 io::Error::new(e.kind(), format!("could not open {}: {e}", path.display()))
             })?;
         file.write_all(&bytes)?;
+        // Extend the verified scan entry for our own append under the lock.
+        if let Some((size, mtime)) = file_stamp(&path) {
+            let mut cache = self.scan_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.get_mut(&path) {
+                let matches_prev = stamp
+                    .as_ref()
+                    .is_some_and(|(s0, t0)| entry.size == *s0 && entry.mtime == *t0);
+                if matches_prev {
+                    entry.size = size;
+                    entry.mtime = mtime;
+                    entry.ids.insert(span.id.clone());
+                    if let StoreHealth::Readable {
+                        size_bytes,
+                        span_count,
+                    } = &mut entry.health
+                    {
+                        *size_bytes = size;
+                        *span_count += 1;
+                    }
+                }
+            }
+        }
         Ok(AppendStatus::Appended)
+    }
+
+    /// The health classification of one work item's store file on disk
+    /// (issue #6073), computed without creating or modifying anything.
+    pub fn item_health(&self, item: &ItemRef) -> StoreHealth {
+        classify_store(&self.item_path(item))
+    }
+
+    /// Copy a work item's store bytes into `<home>/quarantine/` and leave
+    /// the active store in place, byte-identical. Quarantine success or
+    /// failure is reported independently of any write refusal.
+    pub fn quarantine_item(&self, item: &ItemRef) -> Result<QuarantineReport, QuarantineError> {
+        quarantine_store(&self.item_path(item), &self.home.join(QUARANTINE_DIR))
+    }
+
+    /// Delete one work item's store file with an explicit result: `Ok(true)`
+    /// only when removed and confirmed gone, `Ok(false)` when already absent,
+    /// `Err` whenever the delete cannot proceed (never a silent success).
+    pub fn delete_item(&self, item: &ItemRef) -> io::Result<bool> {
+        delete_store_path(&self.item_path(item))
+    }
+
+    /// Reset one work item's store back to `Absent` after an explicit
+    /// operator decision. Verifies removal before returning `Ok`; a failed
+    /// reset always returns `Err`. Quarantine first to preserve evidence.
+    pub fn reset_item(&self, item: &ItemRef) -> io::Result<ResetStoreReport> {
+        reset_store_path(&self.item_path(item))
     }
 
     /// Issue #1641: capture gate at the trace-store boundary. Screenshots
@@ -367,28 +493,6 @@ impl TraceStore {
             Some(ownership) => Ok(ownership.epoch == stamped),
             None => Ok(true),
         }
-    }
-
-    /// Whether a parsed span in the file already carries this id. Lines
-    /// that do not parse cannot match: they are malformed, and their id -
-    /// if any - is not schema-valid enough to read.
-    fn has_id(&self, path: &Path, id: &str) -> io::Result<bool> {
-        let content = match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(io::Error::new(e.kind(), e.to_string())),
-        };
-        for line in content.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(other) = parse_line(line) {
-                if other.id == id {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
     }
 
     /// Everything about one work item. An item never seen returns an empty
@@ -574,6 +678,12 @@ impl TraceStoreReader {
             .join(TRACES)
             .join(format!("{}__{}", item.owner, item.repo))
             .join(format!("{}.jsonl", item.issue))
+    }
+
+    /// The health classification of one work item's store file (issue
+    /// #6073), computed without creating or modifying anything.
+    pub fn item_health(&self, item: &ItemRef) -> StoreHealth {
+        classify_store(&self.item_file_path(item))
     }
 
     /// Everything about one work item. An item never seen returns an empty

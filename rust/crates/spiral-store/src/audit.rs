@@ -100,7 +100,10 @@ fn record(home: &Path, removal: &Removal<'_>, remaining: Option<usize>) -> io::R
         removal.factory,
         attrs,
     );
-    TraceStore::open(home)?.append(&span).map(drop)
+    TraceStore::open(home)?
+        .append(&span)
+        .map(drop)
+        .map_err(std::io::Error::from)
 }
 
 #[cfg(test)]

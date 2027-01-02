@@ -412,7 +412,7 @@ document.title='issue-agent · '+(d.in_flight.length?d.in_flight.length+' in fli
 // operator - the non-failure stops included (issue #217):
 // `interrupted` needs the operator, `partial` waits for the rest of
 // its work; neither ever reads as `failed`.
-function blockedNote(it){return it.blocked_reason?' <span class="dim">'+esc(String(it.blocked_reason).replace('_',' '))+'</span>':'';}
+function blockedNote(it){if(it.store_health&&(it.store_health.status==='corrupt'||it.store_health.status==='unreadable'))return ' '+pill('bad','store '+it.store_health.status)+' <span class="dim">writes refused: '+esc(it.store_health.reason||'')+'</span>';return it.blocked_reason?' <span class="dim">'+esc(String(it.blocked_reason).replace(/_/g,' '))+'</span>':'';}
 function itemStatePill(s){if(!s)return pill('dim','-');
 // An archived item (issue #189) is deliberately shelved, not warning:
 // the muted pill, the same hush the archived board paints.
