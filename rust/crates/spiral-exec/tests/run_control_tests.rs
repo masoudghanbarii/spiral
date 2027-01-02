@@ -257,6 +257,7 @@ impl Fixture {
             },
             &mut now,
             false,
+            None,
         );
     }
 
@@ -577,6 +578,7 @@ fn a_release_whose_issue_stays_unreadable_gives_up() {
         },
         &mut || now() + ahead.load(Ordering::Relaxed) as f64,
         false,
+        None,
     );
     assert_eq!(f.state(3), Some(ItemState::Interrupted));
 }

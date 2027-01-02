@@ -1328,6 +1328,7 @@ fn the_serve_loop_parks_the_throttled_burst_and_resumes_after_the_window() {
         &mut stop,
         &mut now,
         false,
+        None,
     );
 
     assert_eq!(served, 2, "both parked runs re-dispatched and served");

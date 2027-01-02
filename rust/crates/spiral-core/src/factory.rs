@@ -1964,6 +1964,24 @@ pub struct Factory {
     /// existing factory needs no edit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<crate::model_discovery::Provider>,
+    /// Senders paused from causing work to start (issue #6191): a new
+    /// event from a listed login skips with `sender_paused` at intake,
+    /// and an already-queued job from that login is cancelled at the
+    /// dispatch boundary rather than lingering as pending.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused_senders: Vec<String>,
+    /// Dispatch-boundary sender re-validation (issue #6191): the
+    /// runner re-evaluates `sender_admission` immediately before a
+    /// queued job starts work. Default `true`; set `dispatch_revalidate
+    /// = false` in `factory.toml` to gate the second look off during a
+    /// rollout.
+    #[serde(default = "default_dispatch_revalidate")]
+    pub dispatch_revalidate: bool,
+}
+
+/// The default of `dispatch_revalidate` (issue #6191): on.
+fn default_dispatch_revalidate() -> bool {
+    true
 }
 
 impl Factory {

@@ -57,6 +57,11 @@ pub enum ItemState {
     Failed,
     Parked,
     RolledBack,
+    /// Admitted and queued, then withdrawn at the dispatch boundary
+    /// before any run started (issue #6191): the sender's permission was
+    /// revoked, paused or removed while the job waited. `cancel_reason`
+    /// names why. No agent ran and no `run_started` span exists.
+    Cancelled,
     /// A run stopped without failing (issue #217): the harness killed
     /// it at its timeout or by signal - the `run_finished` status
     /// `interrupted` (or the legacy `timeout` spelling). Not a failure:
@@ -124,6 +129,7 @@ impl ItemState {
             ItemState::Failed => "failed",
             ItemState::Parked => "parked",
             ItemState::RolledBack => "rolled_back",
+            ItemState::Cancelled => "cancelled",
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
             ItemState::AwaitingInput => "awaiting_input",
@@ -153,6 +159,7 @@ impl ItemState {
             "failed" => ItemState::Failed,
             "parked" => ItemState::Parked,
             "rolled_back" => ItemState::RolledBack,
+            "cancelled" => ItemState::Cancelled,
             "interrupted" => ItemState::Interrupted,
             "partial" => ItemState::Partial,
             "awaiting_input" => ItemState::AwaitingInput,
@@ -185,6 +192,7 @@ impl ItemState {
             ItemState::Failed => "failed",
             ItemState::Parked => "parked",
             ItemState::RolledBack => "rolled_back",
+            ItemState::Cancelled => "cancelled",
             ItemState::Interrupted => "interrupted",
             ItemState::Partial => "partial",
             ItemState::AwaitingInput => "awaiting_input",
@@ -214,6 +222,7 @@ impl ItemState {
             "failed" => Some(ItemState::Failed),
             "parked" => Some(ItemState::Parked),
             "rolled_back" => Some(ItemState::RolledBack),
+            "cancelled" => Some(ItemState::Cancelled),
             "interrupted" => Some(ItemState::Interrupted),
             "partial" => Some(ItemState::Partial),
             "awaiting_input" => Some(ItemState::AwaitingInput),
@@ -356,6 +365,10 @@ impl Eq for Activity {}
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
+    /// The newest secrets-directory hardening outcome recorded for this
+    /// item's runs (issue #3154), folded from `secrets_hardened` spans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_hardening: Option<crate::secrets::SecretsHardening>,
     /// An operator's stop is on record and the runner has not confirmed
     /// the run's processes exited (issue #4678). Acceptance is never
     /// proof of a stop: the state stays where it was until then.
@@ -535,6 +548,11 @@ pub struct ItemView {
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
+    /// Why an admitted job was cancelled before starting work (issue
+    /// #6191): `attrs.reason` of the `job_cancelled` span that folded
+    /// the item to [`ItemState::Cancelled`]. Unset for every other state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_reason: Option<String>,
     /// The owner-set display title (issue #1595): the `attrs.title` of
     /// the latest `title_renamed` span. `None` when the item was never
     /// renamed - the UI falls back to the run-derived title then.
@@ -917,6 +935,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 | crate::work_type::WORK_CLASSIFIED
         );
         view.activity.0 += usize::from(!quiet);
+        if span.kind == crate::secrets::HARDENING_SPAN_KIND {
+            if let Some(hardening) = crate::secrets::SecretsHardening::from_span(span) {
+                view.secrets_hardening = Some(hardening);
+            }
+        }
         // A conversation is never quoted on a row.
         let previewable = !quiet
             && !crate::chat::is_chat_span(span)
@@ -1622,6 +1645,25 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             }
             "deploy_healthy" => state = Some(ItemState::Live),
             "rolled_back" => state = Some(ItemState::RolledBack),
+            // Cancelled at dispatch (issue #6191): an admitted, waiting
+            // item (`Queued` / `Seen` / pre-state) that never entered
+            // `Building` moves to `Cancelled` with its reason. A later
+            // re-queue (`queued` / `force_started`) moves it on again;
+            // a cancellation arriving after a run started never rewrites
+            // the in-flight or finished run's state.
+            "job_cancelled" => {
+                if matches!(
+                    state,
+                    None | Some(ItemState::Seen) | Some(ItemState::Queued)
+                ) {
+                    state = Some(ItemState::Cancelled);
+                    view.cancel_reason = span
+                        .attrs
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+            }
             "parked" => {
                 cli_parked = false;
                 // The park's status note (issue #186): the newest park's
@@ -1755,7 +1797,10 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 view.force_started = true;
                 if matches!(
                     state,
-                    Some(ItemState::Seen) | Some(ItemState::Queued) | Some(ItemState::Parked)
+                    Some(ItemState::Seen)
+                        | Some(ItemState::Queued)
+                        | Some(ItemState::Parked)
+                        | Some(ItemState::Cancelled)
                 ) {
                     state = Some(ItemState::Queued);
                 }
@@ -1955,6 +2000,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         }
     }
 
+    // `cancel_reason` belongs to `Cancelled` alone (issue #6191): a later
+    // re-queue (`queued` / `force_started`) or run start clears it.
+    if state != Some(ItemState::Cancelled) {
+        view.cancel_reason = None;
+    }
     view.unreleased = state == Some(ItemState::Merged) && !released_after_merge;
     // The eligibility ordering (issue #1699): evaluations and fallbacks
     // newest-first (the spans arrive oldest-first, so the accumulated

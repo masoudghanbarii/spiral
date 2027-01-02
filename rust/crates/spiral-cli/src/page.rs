@@ -383,9 +383,10 @@ st.innerHTML='<table><tr><th>health</th><th>last open</th><th>last error</th><th
 '</td><td>'+reconnectCell(s.reconnect)+'</td><td>'+supervisorCell(s.supervisor)+'</td></tr></table>';
 const dd=d.daemon;const dm=document.getElementById('daemon');
 if(!dd)dm.innerHTML='<span class="dim">no `started` line found (empty or missing daemon log)</span>';
-else{dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th></tr>'+
+else{const sh=dd.secrets_hardening;const shTxt=sh?((sh.state==='protected'?'✓ protected':(sh.state==='warning_no_acl'?'⚠ warning: no ACL support (writes refused)':(sh.state==='failed'?'✗ hardening failed':'not checked')))+(sh.detail?' — '+sh.detail:'')):'not recorded';
+dm.innerHTML='<table><tr><th>PID</th><th>version</th><th>model chain</th><th>uptime</th><th>started</th><th>watched repos</th><th>secrets hardening</th></tr>'+
 '<tr><td>'+esc(dd.pid)+'</td><td>'+esc(dd.version)+'</td><td><code>'+esc((dd.model_chain||[]).join(' → '))+'</code></td>'+
-'<td>'+fmtS(dd.uptime_s)+'</td><td>'+relTime(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td></tr></table>';}
+'<td>'+fmtS(dd.uptime_s)+'</td><td>'+relTime(dd.started_iso)+'</td><td>'+esc(dd.repos==null?'-':dd.repos)+'</td><td>'+esc(shTxt)+'</td></tr></table>';}
 // The trace store's maintenance health (issue #4680): the last bounded
 // pass and the scheduler's next cadence - what maintenance is doing to
 // the store, plainly. No pass yet reads as the dim never-ran line.
@@ -722,14 +723,14 @@ const items=d.items||[];
 lastItems=items;renderTimelineControls();if(timelineItem)loadTimeline();
 if(!items.length){el.innerHTML='<span class="dim">no work items in the trace store yet (run `spiral ingest`)</span>';return;}
 rows='';items.forEach(it=>{const diag=it.failure_log?'<button type="button" class="rbtn" data-faillog="'+esc(it.item)+'" title="diagnose in page: the run log '+esc(it.failure_log)+'">failure log</button>':'';
-rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+blockedNote(it)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+cliUpdateNote(it)+workTypePill(it)+backgroundNote(it)+
+rows+='<tr tabindex="0" data-row="1"><td><code>'+esc(it.item)+'</code></td><td>'+itemStatePill(it.state)+(it.cancel_reason?'<div class="dim">'+esc(it.cancel_reason)+'</div>':'')+blockedNote(it)+needsYouPill(it)+(it.wait?' <span class="dim">waiting since '+relTime(it.wait.since)+': '+esc(it.wait.reason)+'</span>':'')+(intentPill(it)?' '+intentPill(it):'')+(allocationPill(it)?' '+allocationPill(it):'')+(holdPill(it)?' '+holdPill(it):'')+(diag?' '+diag:'')+cliUpdateNote(it)+workTypePill(it)+backgroundNote(it)+
 '</td><td>'+sourceCell(it)+'</td><td>'+esc(it.owner||'-')+'</td><td class="dim">'+esc(it.agent||'-')+'</td><td>'+esc((it.runs||[]).length)+'</td><td>'+esc(it.retries||0)+'</td><td title="'+esc((it.action_ambiguous?('ambiguous '+it.action_ambiguous+' · '):'')+'action failures '+(it.action_failures||0))+'">'+esc(it.action_failures||0)+'</td><td>'+relTime(it.last_ts)+'</td><td>'+retryCell(it)+'</td><td>'+lifecycleCell(it)+controlCell(it)+'</td><td>'+archiveCell(it)+'</td></tr>';});
 el.innerHTML='<table><tr><th>item</th><th>state</th><th>source</th><th>owner</th><th>agent</th><th>runs</th><th>retries</th><th>action failures</th><th>last activity</th><th>retry</th><th>run control</th><th>archive</th></tr>'+rows+'</table>'+
 '<div class="dim" style="padding:6px 8px 0">trace store parse_errors: '+esc(d.parse_errors==null?'-':d.parse_errors)+'</div>'+
 ((d.unreadable_items||[]).length?'<div class="warnbar" role="alert">⚠ history could not be read for '+esc(d.unreadable_items.join(', '))+': their state is unknown, not empty</div>':'');
 renderBoard(d);}
 const BOARD=['intake','plan','build','verify','merge','release','deploy','blocked','failed','improve'];
-const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',blocked:'blocked',failed:'failed',parked:'failed',rolled_back:'failed',closed:'improve',answered:'improve',stopped:'build',resuming:'build',continued:'build'};
+const STATE_TO_STAGE={seen:'intake',queued:'plan',building:'build',verifying:'verify',review_pending:'verify',merged:'merge',released:'release',live:'deploy',blocked:'blocked',failed:'failed',parked:'failed',rolled_back:'failed',cancelled:'failed',closed:'improve',answered:'improve',stopped:'build',resuming:'build',continued:'build'};
 const STAGE_DEBOUNCE_MS=300;
 function debounce(fn,ms){let timer=null;return function(){clearTimeout(timer);const self=this,args=arguments;timer=setTimeout(function(){fn.apply(self,args);},ms);};}
 // The run-status pill (issue #217): ok = success, bad = failed, warn =
@@ -929,7 +930,7 @@ out+=clickable?('<th><button type="button" class="lens lbtn" data-stage="'+stage
 out+='</tr></table><table style="table-layout:fixed"><tr>';
 BOARD.forEach(function(stage){out+='<td style="vertical-align:top">';
 cols[stage].forEach(function(it){var ip=intentPill(it);
-out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+blockedNote(it)+(ip?' '+ip:'')+(holdPill(it)?' '+holdPill(it):'')+
+out+='<div class="card"><code>'+esc(it.item)+'</code> '+itemStatePill(it.state)+(it.cancel_reason?' <span class="dim">'+esc(it.cancel_reason)+'</span>':'')+blockedNote(it)+(ip?' '+ip:'')+(holdPill(it)?' '+holdPill(it):'')+
 '<div class="dim">runs '+esc(it.run_count==null?(it.runs||[]).length:it.run_count)+
 (it.latest_run_status==null?'':' · latest '+runStatusPill(it.latest_run_status))+
 (it.last_outcome==null?'':' · outcome '+cardOutcomePill(it.last_outcome))+'</div></div>';});

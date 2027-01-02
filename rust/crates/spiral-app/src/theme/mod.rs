@@ -198,6 +198,7 @@ pub fn state_color(state: ItemState) -> egui::Color32 {
         // ⚡ needs the operator
         ItemState::Parked => t::WARNING,
         ItemState::Failed | ItemState::RolledBack => t::ERROR,
+        ItemState::Cancelled => t::WARNING,
         // The non-failure stops (issue #217): an interrupted run needs
         // the operator (the attention hue, never the error red); a
         // split waits for the rest of its work (the waiting hue). The
@@ -300,13 +301,14 @@ mod tests {
             ItemState::Failed,
             ItemState::Parked,
             ItemState::RolledBack,
+            ItemState::Cancelled,
             ItemState::Interrupted,
             ItemState::Partial,
             ItemState::Stopped,
             ItemState::Resuming,
             ItemState::Continued,
         ];
-        let expected: [(&str, Color32); 18] = [
+        let expected: [(&str, Color32); 19] = [
             ("Seen", t::TEXT_SOFT),
             ("Queued", t::TEXT_SOFT),
             ("Building", t::GOLD_400),
@@ -320,6 +322,7 @@ mod tests {
             ("Failed", t::ERROR),
             ("Parked", t::WARNING),
             ("RolledBack", t::ERROR),
+            ("Cancelled", t::WARNING),
             ("Interrupted", t::WARNING),
             ("Partial", t::INFO),
             ("Stopped", t::WARNING),
@@ -346,6 +349,7 @@ mod tests {
                 "Failed" => ItemState::Failed,
                 "Parked" => ItemState::Parked,
                 "RolledBack" => ItemState::RolledBack,
+                "Cancelled" => ItemState::Cancelled,
                 "Interrupted" => ItemState::Interrupted,
                 "Partial" => ItemState::Partial,
                 "Stopped" => ItemState::Stopped,

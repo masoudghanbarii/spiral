@@ -917,6 +917,31 @@ pub fn collect_payload(options: &Options) -> Value {
         if !faults.is_empty() {
             o.insert("journal_errors".into(), Value::Array(faults));
         }
+        // Secrets-directory hardening (issue #3154): fold the newest
+        // `secrets_hardened` trace span into the daemon info section so
+        // the dashboard's daemon panel shows the recorded state.
+        let fleet_spans =
+            spiral_store::trace::TraceStoreReader::open(spiral_store::trace::spiral_home())
+                .fleet_spans();
+        let mut newest: Option<(&str, spiral_core::secrets::SecretsHardening)> = None;
+        for span in &fleet_spans {
+            if let Some(h) = spiral_core::secrets::SecretsHardening::from_span(span) {
+                let newer = newest
+                    .as_ref()
+                    .is_none_or(|(ts, _)| span.ts.as_str() >= *ts);
+                if newer {
+                    newest = Some((span.ts.as_str(), h));
+                }
+            }
+        }
+        if let Some((_, hardening)) = newest {
+            if let Some(daemon) = o.get_mut("daemon").and_then(Value::as_object_mut) {
+                daemon.insert(
+                    "secrets_hardening".into(),
+                    serde_json::to_value(hardening).unwrap_or(Value::Null),
+                );
+            }
+        }
     }
     let stats = daemon_run_stats(options);
     enrich_run_log_stats(&mut payload, &stats);
@@ -2344,13 +2369,31 @@ impl AgentDashboard {
 /// `"` and `\`, so redacting already-serialised JSON text cannot break
 /// the document.
 fn redact_body(body: &[u8], ctype: &str) -> Vec<u8> {
+    redact_body_with(body, ctype, None)
+}
+
+/// `redact_body` plus live filled-value scrubbing: `None` scrubs with the
+/// process-wide live registry (production `spiral serve`), `Some` scrubs
+/// with a caller-supplied matcher (keeps unit tests off global state).
+fn redact_body_with(
+    body: &[u8],
+    ctype: &str,
+    scrubber: Option<&spiral_core::filled_values::Scrubber>,
+) -> Vec<u8> {
     let is_json = ctype.starts_with("application/json");
     let is_text = ctype.starts_with("text/plain");
     if !(is_json || is_text) {
         return body.to_vec();
     }
     match std::str::from_utf8(body) {
-        Ok(text) => spiral_core::redact::redact(text).into_bytes(),
+        Ok(text) => {
+            let redacted = spiral_core::redact::redact(text);
+            let clean = match scrubber {
+                Some(s) => s.scrub(&redacted),
+                None => spiral_core::filled_values::scrub_live(&redacted),
+            };
+            clean.into_bytes()
+        }
         Err(_) => body.to_vec(),
     }
 }
@@ -3337,7 +3380,32 @@ fn health_payload(home: &Path) -> Value {
         }
     };
     match store.read_all_items() {
-        Ok(_) => serde_json::json!({"status": "ok"}),
+        Ok(batch) => {
+            // Scrubbing observability (issue #2422): every span carries its
+            // persisted PEM redaction count in `attrs.redactions`; surface
+            // the store-wide totals on `/api/health` alongside the read
+            // check so operators can see redaction is active.
+            let mut redactions = 0u64;
+            let mut redacted_spans = 0u64;
+            for trace in batch.traces.values() {
+                for span in &trace.spans {
+                    if let Some(n) = span
+                        .attrs
+                        .get("redactions")
+                        .and_then(Value::as_u64)
+                        .filter(|n| *n > 0)
+                    {
+                        redactions += n;
+                        redacted_spans += 1;
+                    }
+                }
+            }
+            serde_json::json!({
+                "status": "ok",
+                "redactions": redactions,
+                "redacted_spans": redacted_spans,
+            })
+        }
         Err(e) => serde_json::json!({
             "status": "degraded",
             "error": format!("trace store listing: {e}").chars().take(200).collect::<String>(),
@@ -15486,6 +15554,7 @@ impl Drop for StreamLiveness {
 /// individually (the batching regression, criterion a).
 struct SocketTransport {
     socket: Arc<Mutex<TcpStream>>,
+    scrubber: Option<spiral_core::filled_values::Scrubber>,
 }
 
 impl Transport for SocketTransport {
@@ -15498,7 +15567,15 @@ impl Transport for SocketTransport {
             .split(|byte| *byte == b'\n')
             .filter(|line| !line.is_empty())
         {
-            let frame = ws_text_frame(&String::from_utf8_lossy(line));
+            // Issue #1641: streamed events (including error and failure
+            // frames) pass the same redaction boundary as HTTP bodies and
+            // span ingest before leaving the server.
+            let redacted = spiral_core::redact::redact(&String::from_utf8_lossy(line));
+            let clean = match &self.scrubber {
+                Some(s) => s.scrub(&redacted),
+                None => spiral_core::filled_values::scrub_live(&redacted),
+            };
+            let frame = ws_text_frame(&clean);
             socket.write_all(&frame)?;
         }
         Ok(())
@@ -15581,6 +15658,7 @@ fn stream_events_register(
         }
         let mut transport = SocketTransport {
             socket: Arc::clone(&socket),
+            scrubber: None,
         };
         if transport.write(&batch).is_err() || transport.flush().is_err() {
             return Ok(EventsRegistration::Dead);
@@ -15602,7 +15680,10 @@ fn spawn_event_writer(
 ) {
     let socket = Arc::clone(socket);
     std::thread::spawn(move || {
-        let mut transport = SocketTransport { socket };
+        let mut transport = SocketTransport {
+            socket,
+            scrubber: None,
+        };
         loop {
             pipeline.wait(
                 writer.delivered(),
@@ -16873,6 +16954,156 @@ mod run_owner_tests {
 
         std::fs::write(home.path().join("ownership/items.json"), "{")?;
         assert_eq!(run_owners(home.path(), &running), Value::Null);
+        Ok(())
+    }
+}
+
+/// Issue #1641: streamed WebSocket events (including error/failure payloads
+/// and replay frames sharing `SocketTransport`) pass the scrubber before
+/// framing, keeping valid JSON inside each frame.
+#[cfg(test)]
+mod filled_values_stream_tests {
+    use super::*;
+    use spiral_core::filled_values::{Scrubber, DEFAULT_MIN_FRAGMENT_LEN};
+    use spiral_core::redact::REDACTED;
+
+    #[test]
+    fn json_response_boundary_redacts_title_url_and_error_values() -> Result<(), String> {
+        let secret = "ServeBodySecret-76543210fedcbaZ";
+        let scrubber = Scrubber::new([secret], DEFAULT_MIN_FRAGMENT_LEN);
+
+        let body = serde_json::json!({
+            "title": format!("Page title {secret}"),
+            "window_title": format!("Window title: {secret}"),
+            "url": format!("https://example.test/path?q={secret}"),
+            "error": format!("panic while holding {secret}"),
+            "ok": false,
+        })
+        .to_string();
+        let body_part = String::from_utf8(redact_body_with(
+            body.as_bytes(),
+            "application/json; charset=utf-8",
+            Some(&scrubber),
+        ))
+        .map_err(|e| format!("utf8 response: {e:?}"))?;
+        assert!(
+            !body_part.contains(secret),
+            "JSON response leaked secret: {body_part}"
+        );
+        assert!(
+            !body_part.contains("ServeBodySecret"),
+            "fragment leaked: {body_part}"
+        );
+        assert!(body_part.contains(REDACTED), "marker missing: {body_part}");
+        let parsed: Value =
+            serde_json::from_str(&body_part).map_err(|e| format!("valid JSON: {e:?}"))?;
+        assert_eq!(parsed["ok"], Value::Bool(false));
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_websocket_events_and_error_frames_redact_live_values() -> Result<(), String> {
+        let secret = "WsStreamSecret-abcdef0123456789Z";
+        let scrubber = Scrubber::new([secret], DEFAULT_MIN_FRAGMENT_LEN);
+
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|e| format!("loopback listener: {e:?}"))?;
+        let port = listener.local_addr().map_err(|e| format!("{e:?}"))?.port();
+        let mut client = TcpStream::connect(("127.0.0.1", port))
+            .map_err(|e| format!("client connect: {e:?}"))?;
+        let (server, _) = listener.accept().map_err(|e| format!("accept: {e:?}"))?;
+        let socket = Arc::new(Mutex::new(server));
+        let mut transport = SocketTransport {
+            socket,
+            scrubber: Some(scrubber),
+        };
+
+        let title_line = serde_json::json!({
+            "kind": "tool_output",
+            "title": format!("window {secret}"),
+            "url": format!("https://example.test/page?token={secret}"),
+        })
+        .to_string();
+        let error_line = serde_json::json!({
+            "kind": "run_failed",
+            "error": format!("stack trace echoed {secret}"),
+        })
+        .to_string();
+        let batch = format!("{title_line}\n{error_line}\n");
+        transport
+            .write(batch.as_bytes())
+            .map_err(|e| format!("transport write: {e:?}"))?;
+        transport
+            .flush()
+            .map_err(|e| format!("transport flush: {e:?}"))?;
+
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|e| format!("{e:?}"))?;
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 8192];
+        let first = client
+            .read(&mut buf)
+            .map_err(|e| format!("first read: {e:?}"))?;
+        raw.extend_from_slice(&buf[..first]);
+
+        let mut payloads = Vec::new();
+        let mut i = 0usize;
+        while payloads.len() < 2 {
+            while i + 2 > raw.len() {
+                let n = client
+                    .read(&mut buf)
+                    .map_err(|e| format!("more header bytes: {e:?}"))?;
+                assert!(n > 0, "socket closed mid-frame");
+                raw.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(raw[i] & 0x0f, 0x1, "expected a websocket text frame");
+            let mut len = (raw[i + 1] & 0x7f) as usize;
+            let mut header = 2usize;
+            if len == 126 {
+                while i + 4 > raw.len() {
+                    let n = client
+                        .read(&mut buf)
+                        .map_err(|e| format!("len16 bytes: {e:?}"))?;
+                    assert!(n > 0, "socket closed in len16");
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                len = u16::from_be_bytes([raw[i + 2], raw[i + 3]]) as usize;
+                header = 4;
+            } else if len == 127 {
+                panic!("unexpected 64-bit frame length in test");
+            }
+            while i + header + len > raw.len() {
+                let n = client
+                    .read(&mut buf)
+                    .map_err(|e| format!("payload bytes: {e:?}"))?;
+                assert!(n > 0, "socket closed mid-payload");
+                raw.extend_from_slice(&buf[..n]);
+            }
+            payloads.push(
+                String::from_utf8(raw[i + header..i + header + len].to_vec())
+                    .map_err(|e| format!("utf8 frame payload: {e:?}"))?,
+            );
+            i += header + len;
+        }
+
+        assert_eq!(payloads.len(), 2, "expected two event frames: {payloads:?}");
+        for payload in &payloads {
+            assert!(
+                !payload.contains(secret),
+                "stream frame leaked secret: {payload}"
+            );
+            assert!(
+                !payload.contains("WsStreamSecret"),
+                "stream fragment leaked: {payload}"
+            );
+            assert!(
+                payload.contains(REDACTED),
+                "marker missing in frame: {payload}"
+            );
+            serde_json::from_str::<Value>(payload)
+                .map_err(|e| format!("frame stays valid JSON: {e:?}"))?;
+        }
         Ok(())
     }
 }

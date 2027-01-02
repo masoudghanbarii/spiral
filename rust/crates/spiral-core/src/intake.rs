@@ -560,6 +560,51 @@ fn write_string(out: &mut String, text: &str, ascii: bool) {
     out.push('"');
 }
 
+/// `job_cancelled` (issue #6191): an admitted job withdrawn at the
+/// dispatch boundary before any work started — no agent process, no
+/// worktree, branch or pull request, and the job already popped out of
+/// the queue so it never lingers as `queued` / pending.
+///
+/// `span.run` stays `None` on purpose: `view.runs` and run-counting
+/// scorecards must never absorb a run that never started. The run id
+/// the queue reserved rides as `attrs.run_id` for the audit trail, and
+/// `attrs.reason` carries the machine-readable cause the state fold
+/// surfaces on `ItemView::cancel_reason`.
+pub fn job_cancelled_span(
+    job: &IntakeJob,
+    run: u64,
+    reason: &str,
+    ts: &str,
+    factory: &str,
+) -> Span {
+    let mut attrs = event_attrs_event(&job.event, &job.action, &job.delivery);
+    attrs.insert("run_id".into(), json!(run));
+    attrs.insert("reason".into(), json!(reason));
+    attrs.insert("boundary".into(), json!("dispatch"));
+    let event = WebhookEvent {
+        event: job.event.clone(),
+        delivery: job.delivery.clone(),
+        signature: None,
+        body: job.payload.clone(),
+    };
+    if let Some(login) = event.login() {
+        attrs.insert("sender".into(), json!(login));
+    }
+    if let Some(owner) = &job.owner {
+        attrs.insert("owner".into(), json!(owner));
+    }
+    let mut span = intake_span(
+        format!("job_cancelled|{}", job.delivery),
+        ts,
+        Some(job.item.clone()),
+        "job_cancelled",
+        attrs,
+        factory,
+    );
+    crate::attribution::from_job(&job.item, job.payload.as_ref()).apply_to(&mut span);
+    span
+}
+
 // ---------------------------------------------------------------------------
 // State and the gate pipeline
 // ---------------------------------------------------------------------------
@@ -706,6 +751,11 @@ pub enum SkipReason {
     /// so this one would exceed the per-issue and per-pull-request
     /// ceiling - count-based, in addition to the time-based cooldown.
     RunsPerItem,
+    /// The sender is listed in `factory.paused_senders` (issue #6191):
+    /// temporarily paused from causing work to start. At enqueue a new
+    /// event skips with this reason; at dispatch an already-queued job
+    /// is cancelled with it rather than left pending.
+    SenderPaused,
     /// The repository slug (issue #225): the payload's
     /// `repository.full_name` is not a valid `owner/name` slug - a
     /// traversal sequence, all dots, an off-alphabet owner among the
@@ -749,7 +799,7 @@ impl SkipReason {
     /// `agent_self_comment`, `cooldown`, `hourly_cap`, `queue_full`,
     /// `bad_signature`, `not_routed`, `claimed_elsewhere`,
     /// `registry_unavailable`, `owner_unresolved`, `agent_self_identity`,
-    /// `bot_identity`, `runs_per_item`, `bad_repo_slug`, `already_admitted`,
+    /// `bot_identity`, `runs_per_item`, `sender_paused`, `bad_repo_slug`, `already_admitted`,
     /// `admission_unavailable`, `fleet_unauthorized`, `payload_too_large`,
     /// `flag_off`.
     pub fn as_str(&self) -> &'static str {
@@ -770,6 +820,7 @@ impl SkipReason {
             SkipReason::AgentSelfIdentity => "agent_self_identity",
             SkipReason::BotIdentity => "bot_identity",
             SkipReason::RunsPerItem => "runs_per_item",
+            SkipReason::SenderPaused => "sender_paused",
             SkipReason::BadRepoSlug => "bad_repo_slug",
             SkipReason::AlreadyAdmitted => "already_admitted",
             SkipReason::AdmissionUnavailable => "admission_unavailable",
@@ -1167,23 +1218,13 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         }
     }
 
-    // 4. The loop guard's author identity (issue #139): who the sender
-    //    *is* - its numeric account id, stable across a rename - not
-    //    what the payload says. The agent's own account and the
-    //    registered bots never trigger a run; the verdict rides to its
-    //    own span kind through [`SkipReason::loop_guard_reason`].
-    if let Some(reason) = crate::loop_guard::author_rejection(event, &factory.loop_guard) {
-        return Admit::Skip(reason.as_skip());
-    }
-
-    // 5. Trusted author (ADR-0001 D12).
-    if !event.login().is_some_and(|login| {
-        factory
-            .trusted_authors
-            .iter()
-            .any(|trusted| trusted == login)
-    }) {
-        return Admit::Skip(SkipReason::UntrustedAuthor);
+    // 4. and 5. Sender permission (issue #139's loop-guard author
+    //    identity, then ADR-0001 D12's trusted author, plus the
+    //    `paused_senders` hold): the ONE predicate the dispatch
+    //    boundary also calls (`sender_admission`), so the two looks
+    //    can never drift apart.
+    if let Err(reason) = sender_admission(&SenderAdmissionInput::from(event), factory) {
+        return Admit::Skip(reason);
     }
 
     // 6. Anti-loop marker (snapshot §5).
@@ -1314,6 +1355,117 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         // dispatch itself, not its per-step rows.
         step: String::new(),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Sender permission predicate (issue #6191): one function, two call sites
+// ---------------------------------------------------------------------------
+
+/// The explicit inputs to [`sender_admission`] (issue #6191). Built
+/// from the arriving [`WebhookEvent`] at enqueue and from the queued
+/// [`IntakeJob`] at dispatch — one struct, one function, both looks.
+#[derive(Debug, Clone, Copy)]
+pub struct SenderAdmissionInput<'a> {
+    /// The event type (`issues`, `issue_comment`, …).
+    pub event: &'a str,
+    /// The delivery GUID the job was admitted from.
+    pub delivery: &'a str,
+    /// The webhook body (carries `sender.login`, `sender.id`, …).
+    pub body: Option<&'a Value>,
+}
+
+impl<'a> From<&'a WebhookEvent> for SenderAdmissionInput<'a> {
+    fn from(event: &'a WebhookEvent) -> Self {
+        Self {
+            event: &event.event,
+            delivery: &event.delivery,
+            body: event.body.as_ref(),
+        }
+    }
+}
+
+impl<'a> From<&'a IntakeJob> for SenderAdmissionInput<'a> {
+    fn from(job: &'a IntakeJob) -> Self {
+        Self {
+            event: &job.event,
+            delivery: &job.delivery,
+            body: job.payload.as_ref(),
+        }
+    }
+}
+
+/// Whether a given sender may cause work to start (issue #6191): the
+/// sender-permission gates of [`admit`] — gate 4 (the loop guard's
+/// author identity, stable by numeric account id: the agent's own
+/// account and bot identities never trigger a run) and gate 5
+/// (`trusted_authors` membership, ADR-0001 D12), plus the operator's
+/// `paused_senders` hold — extracted so enqueue and the dispatch
+/// boundary call the identical predicate with the identical inputs.
+///
+/// Pure and READ-ONLY with respect to budgets by construction: it takes
+/// no [`IntakeState`], mutates nothing, and cannot reach the cooldown,
+/// hourly-cap, per-item count or queue-capacity accounting. Budget
+/// consumption stays the enqueue caller's alone (through
+/// [`IntakeState::record_queued`]), so a dispatch-time second look can
+/// never double-count a rate limit or reset a cap.
+pub fn sender_admission(
+    input: &SenderAdmissionInput<'_>,
+    factory: &Factory,
+) -> Result<(), SkipReason> {
+    let event = WebhookEvent {
+        event: input.event.to_string(),
+        delivery: input.delivery.to_string(),
+        signature: None,
+        body: input.body.cloned(),
+    };
+    // Gate 4: author identity (numeric account id, stable across a rename).
+    if let Some(reason) = crate::loop_guard::author_rejection(&event, &factory.loop_guard) {
+        return Err(reason.as_skip());
+    }
+    // Gate 5: trusted author — removal from or revocation of trust fails
+    // closed here at both call sites.
+    let trusted = event
+        .login()
+        .is_some_and(|login| factory.trusted_authors.iter().any(|name| name == login));
+    if !trusted {
+        return Err(SkipReason::UntrustedAuthor);
+    }
+    // Pause: an operator's `paused_senders` hold in `factory.toml`.
+    if event
+        .login()
+        .is_some_and(|login| factory.paused_senders.iter().any(|paused| paused == login))
+    {
+        return Err(SkipReason::SenderPaused);
+    }
+    Ok(())
+}
+
+/// The dispatch-boundary second look (issue #6191), wrapping the ONE
+/// [`sender_admission`] predicate: `Some(reason)` cancels the just-popped
+/// `job` before any work starts; `None` lets it dispatch.
+///
+/// Pure and read-only wrt budgets and locks by construction: it takes no
+/// `&mut IntakeState`, touches no queue or store, and cannot consume a
+/// rate-limit or cap counter (accounting stays at enqueue via
+/// [`IntakeState::record_queued`]). A manual force-start carries the
+/// operator's authorization rather than a webhook sender, and
+/// `dispatch_revalidate = false` gates the second look off during a
+/// rollout. A paused intake capability or a removed target cancels a
+/// waiting job visibly instead of leaving it pending.
+pub fn dispatch_revalidation_reason(job: &IntakeJob, factory: &Factory) -> Option<String> {
+    if job.force_start || !factory.dispatch_revalidate {
+        return None;
+    }
+    if factory.modes.intake != crate::factory::Mode::On {
+        return Some("intake_paused".to_string());
+    }
+    let repo_full = format!("{}/{}", job.item.owner, job.item.repo);
+    if factory.target(&repo_full).is_none() {
+        return Some(SkipReason::RepoNotWatched.as_str().to_string());
+    }
+    sender_admission(&SenderAdmissionInput::from(job), factory)
+        .err()
+        .map(|reason| reason.as_str().to_string())
 }
 
 // ---------------------------------------------------------------------------
