@@ -278,12 +278,9 @@ impl CredentialScrubber {
                     }
                 }
                 // Also hold back a trailing partial prefix of a secret.
-                let max_probe = self.hold_back.max(256);
+
                 for rule in &self.rules {
-                    if let Some(p) = rule
-                        .pattern
-                        .trailing_partial_start(&self.stream_buf, max_probe)
-                    {
+                    if let Some(p) = rule.pattern.trailing_partial_start(&self.stream_buf, 128) {
                         cut = cut.min(p);
                     }
                 }
@@ -322,14 +319,15 @@ impl CredentialScrubber {
         // Collect edits over `combined`: complete matches plus any
         // trailing partial secret prefix at the end of the text.
         let mut edits: Vec<(usize, usize, String)> = self.match_ranges(&combined_str);
-        let max_probe = self.hold_back.max(256);
+
         for rule in &self.rules {
-            if let Some(p) = rule
-                .pattern
-                .trailing_partial_start(&combined_bytes, max_probe)
-            {
+            if let Some(p) = rule.pattern.trailing_partial_start(&combined_bytes, 128) {
                 edits.push((p, combined_len, self.redaction.clone()));
             }
+        }
+        if edits.is_empty() {
+            self.remember_tail(text);
+            return text.to_string();
         }
         edits.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
         let mut merged: Vec<(usize, usize, String)> = Vec::new();
@@ -377,17 +375,21 @@ impl CredentialScrubber {
         let result = String::from_utf8_lossy(&out).into_owned();
 
         // Update raw context tail from original input text.
+        self.remember_tail(text);
+        result
+    }
+
+    fn remember_tail(&mut self, text: &str) {
         self.context_tail.extend_from_slice(text.as_bytes());
-        let cap = self.hold_back.max(256);
+        // Cross-span context only needs enough bytes for one token.
+        let cap = self.hold_back.clamp(128, 512);
         if self.context_tail.len() > cap {
-            let drop = self.context_tail.len() - cap;
-            let mut drop = drop;
+            let mut drop = self.context_tail.len() - cap;
             while drop < self.context_tail.len() && (self.context_tail[drop] & 0xC0) == 0x80 {
                 drop += 1;
             }
             self.context_tail.drain(..drop);
         }
-        result
     }
 
     /// Recursively scrub every string value inside a JSON object/array

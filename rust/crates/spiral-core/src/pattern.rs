@@ -77,6 +77,13 @@ pub struct Pattern {
     root: Ast,
     case_insensitive: bool,
     anchors: Vec<Vec<u8>>,
+    /// Literal strings such that EVERY match contains at least one of
+    /// them (`may_match` tests `.any`) — used as a fast pre-filter so
+    /// non-secret text never enters backtracking at all.
+    required_anchors: Vec<String>,
+    /// Bytes that can start a match and whether the root can match empty.
+    first_set: [bool; 256],
+    nullable: bool,
     expr: String,
 }
 
@@ -364,6 +371,139 @@ fn invert_ranges(ranges: &[(u8, u8)]) -> Vec<(u8, u8)> {
     out
 }
 
+/// Compute `(nullable, first_bytes)` for an AST node. Used to skip start
+/// positions that cannot possibly begin a match in O(1) per byte.
+fn first_info(node: &Ast, ci: bool) -> (bool, [bool; 256]) {
+    let mut set = [false; 256];
+    match node {
+        Ast::Empty | Ast::Start | Ast::End => (true, set),
+        Ast::Byte(b) => {
+            let folded = fold_byte(*b, ci);
+            set[folded as usize] = true;
+            if ci {
+                set[folded.to_ascii_uppercase() as usize] = true;
+                set[folded.to_ascii_lowercase() as usize] = true;
+            }
+            (false, set)
+        }
+        Ast::Any => {
+            for b in 0u16..=255 {
+                if b != b'\n' as u16 {
+                    set[b as usize] = true;
+                }
+            }
+            (false, set)
+        }
+        Ast::Class { ranges, negated } => {
+            for b in 0u16..=255 {
+                if class_matches(ranges, *negated, b as u8, ci) {
+                    set[b as usize] = true;
+                }
+            }
+            (false, set)
+        }
+        Ast::Seq(nodes) => {
+            let mut nullable_all = true;
+            for n in nodes {
+                let (nul, s) = first_info(n, ci);
+                for i in 0..256 {
+                    if s[i] {
+                        set[i] = true;
+                    }
+                }
+                if !nul {
+                    nullable_all = false;
+                    break;
+                }
+            }
+            (nullable_all, set)
+        }
+        Ast::Alt(branches) => {
+            let mut any_nullable = false;
+            for b in branches {
+                let (nul, s) = first_info(b, ci);
+                any_nullable = any_nullable || nul;
+                for i in 0..256 {
+                    if s[i] {
+                        set[i] = true;
+                    }
+                }
+            }
+            (any_nullable, set)
+        }
+        Ast::Repeat { node, min, .. } => {
+            let (nul, s) = first_info(node, ci);
+            (*min == 0 || nul, s)
+        }
+    }
+}
+
+/// Literal runs of `Byte` nodes sitting directly in a root `Seq` with
+/// minimum repetition count 1 — every match of the pattern MUST contain
+/// at least one of these runs. Never collects inside `Alt` (where another
+/// branch may not contain it) or optional repeats.
+/// `Some(alts)` means every non-empty match of `node` contains at least
+/// one string of `alts` as a contiguous substring. Used to pre-filter
+/// candidate text with fast `str::contains` before backtracking.
+fn anchor_alternatives(node: &Ast) -> Option<Vec<Vec<u8>>> {
+    match node {
+        Ast::Byte(b) => Some(vec![vec![*b]]),
+        Ast::Seq(nodes) => {
+            // Direct literal runs of consecutive `Byte` children.
+            let mut runs: Vec<Vec<u8>> = Vec::new();
+            let mut cur: Vec<u8> = Vec::new();
+            for n in nodes {
+                if let Ast::Byte(b) = n {
+                    cur.push(*b);
+                } else if !cur.is_empty() {
+                    runs.push(std::mem::take(&mut cur));
+                }
+            }
+            if !cur.is_empty() {
+                runs.push(cur);
+            }
+            runs.retain(|r| r.len() >= 2);
+            let mut best: Option<Vec<Vec<u8>>> = None;
+            let mut best_min = 0;
+            if !runs.is_empty() {
+                best_min = runs.iter().map(|r| r.len()).min().unwrap_or(0);
+                best = Some(runs);
+            }
+            // Also consider anchors guaranteed by one child (e.g. an `Alt`
+            // of literal keywords inside the sequence).
+            for n in nodes {
+                if matches!(n, Ast::Byte(_)) {
+                    continue;
+                }
+                if let Some(alts) = anchor_alternatives(n) {
+                    if alts.iter().all(|a| a.len() >= 2) {
+                        let min_len = alts.iter().map(|a| a.len()).min().unwrap_or(0);
+                        if min_len > best_min {
+                            best_min = min_len;
+                            best = Some(alts);
+                        }
+                    }
+                }
+            }
+            best
+        }
+        Ast::Alt(branches) => {
+            let mut union = Vec::new();
+            for b in branches {
+                let alts = anchor_alternatives(b)?;
+                union.extend(alts);
+            }
+            if union.is_empty() {
+                None
+            } else {
+                Some(union)
+            }
+        }
+        Ast::Repeat { node, min, .. } if *min > 0 => anchor_alternatives(node),
+        _ => None,
+    }
+}
+
 fn fold_byte(b: u8, ci: bool) -> u8 {
     if ci {
         b.to_ascii_lowercase()
@@ -572,10 +712,27 @@ impl Pattern {
         anchors.retain(|a| a.len() >= 2);
         anchors.sort_by_key(|a| std::cmp::Reverse(a.len()));
         anchors.dedup();
+        let mut anchor_bytes = anchor_alternatives(&root).unwrap_or_default();
+        if parser.case_insensitive {
+            for a in &mut anchor_bytes {
+                a.make_ascii_lowercase();
+            }
+        }
+        anchor_bytes.retain(|a| a.len() >= 2);
+        anchor_bytes.sort_by_key(|a| std::cmp::Reverse(a.len()));
+        anchor_bytes.dedup();
+        let required_anchors: Vec<String> = anchor_bytes
+            .into_iter()
+            .filter_map(|a| String::from_utf8(a).ok())
+            .collect();
+        let (nullable, first_set) = first_info(&root, parser.case_insensitive);
         Ok(Pattern {
             root,
             case_insensitive: parser.case_insensitive,
             anchors,
+            required_anchors,
+            first_set,
+            nullable,
             expr: expr.to_string(),
         })
     }
@@ -591,21 +748,54 @@ impl Pattern {
         &self.anchors
     }
 
+    /// Fast negative pre-filter: false guarantees `find`/`find_all` find
+    /// nothing (every match must contain at least one required anchor).
+    pub fn may_match(&self, text: &str) -> bool {
+        if self.required_anchors.is_empty() {
+            return true;
+        }
+        if self.case_insensitive {
+            let lower = text.to_ascii_lowercase();
+            return self
+                .required_anchors
+                .iter()
+                .any(|a| lower.contains(a.as_str()));
+        }
+        self.required_anchors
+            .iter()
+            .any(|a| text.contains(a.as_str()))
+    }
+
     /// Whether `text` contains a match.
     pub fn is_match(&self, text: &str) -> bool {
-        self.find(text).is_some()
+        self.may_match(text) && self.find(text).is_some()
     }
 
     /// Leftmost match byte range `(start, end)`.
     pub fn find(&self, text: &str) -> Option<(usize, usize)> {
+        if !self.may_match(text) {
+            return None;
+        }
         self.find_in(text.as_bytes(), 0)
     }
 
     fn find_in(&self, text: &[u8], from: usize) -> Option<(usize, usize)> {
         let mut start = from;
         loop {
-            if start > text.len() {
+            if start > text.len() || (start == text.len() && !self.nullable) {
                 return None;
+            }
+            if start < text.len() && !self.nullable {
+                let b = text[start];
+                let in_set = self.first_set[b as usize]
+                    || (self.case_insensitive && self.first_set[b.to_ascii_lowercase() as usize]);
+                if !in_set {
+                    start += 1;
+                    while start < text.len() && (text[start] & 0xC0) == 0x80 {
+                        start += 1;
+                    }
+                    continue;
+                }
             }
             let mut ctx = Ctx {
                 steps: MAX_STEPS,
@@ -641,6 +831,9 @@ impl Pattern {
 
     /// All non-overlapping matches left-to-right, as byte ranges.
     pub fn find_all(&self, text: &str) -> Vec<(usize, usize)> {
+        if !self.may_match(text) {
+            return Vec::new();
+        }
         let bytes = text.as_bytes();
         let mut out = Vec::new();
         let mut pos = 0;
@@ -677,21 +870,25 @@ impl Pattern {
     /// bytes back). Used so a partial secret at a chunk boundary is never
     /// emitted as plain text.
     pub fn trailing_partial_start(&self, text: &[u8], max_len: usize) -> Option<usize> {
+        let text_str = std::str::from_utf8(text).ok()?;
+        let window = max_len.clamp(16, 128);
+        let lower_bound = text.len().saturating_sub(window);
         let mut best: Option<usize> = None;
         for anchor in &self.anchors {
-            if anchor.is_empty() {
+            let Ok(needle) = std::str::from_utf8(anchor) else {
                 continue;
-            }
-            let lower_bound = text.len().saturating_sub(max_len.max(anchor.len()));
-            let mut idx = lower_bound;
-            while idx + anchor.len() <= text.len() {
-                if text[idx..].starts_with(anchor) {
-                    let cand = &text[idx..];
-                    if cand.len() >= 2 && self.is_partial_prefix(cand) {
-                        best = Some(best.map_or(idx, |b: usize| b.min(idx)));
-                    }
+            };
+            // `match_indices` uses std's fast substring scan instead of a
+            // per-byte slice loop.
+            for (idx, _) in text_str[lower_bound..].match_indices(needle) {
+                let start = lower_bound + idx;
+                if best.is_some_and(|b| start >= b) {
+                    continue;
                 }
-                idx += 1;
+                let cand = &text_str[start..];
+                if cand.len() >= 2 && self.is_partial_prefix(cand.as_bytes()) {
+                    best = Some(start);
+                }
             }
         }
         best
