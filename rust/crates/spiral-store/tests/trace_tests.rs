@@ -330,23 +330,29 @@ fn reopen_keeps_append_only_history_and_dedupes_pre_existing_lines() {
         1
     );
 
-    // The dedup check skips malformed lines rather than failing on them.
+    // Tolerant reads still skip malformed lines, but issue #6073 refuses
+    // any further append to a store holding a malformed line, keeping its
+    // bytes untouched.
+    let store_file = home.path.join("traces/owner__repo/9.jsonl");
     let mut file = fs::OpenOptions::new()
         .append(true)
-        .open(home.path.join("traces/owner__repo/9.jsonl"))
+        .open(&store_file)
         .unwrap();
     writeln!(file, "corrupt").unwrap();
     drop(file);
-    assert_eq!(store.append(&the_span).unwrap(), AppendStatus::Duplicate);
-    assert_eq!(
-        fs::read_to_string(home.path.join("traces/owner__repo/9.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        2
-    );
+    let before = fs::read(&store_file).unwrap();
+    let err = store
+        .append(&the_span)
+        .expect_err("corrupt store refuses append");
+    assert!(err.refusal().is_some(), "typed refusal: {err}");
+    assert_eq!(fs::read(&store_file).unwrap(), before, "bytes untouched");
+    assert_eq!(fs::read_to_string(&store_file).unwrap().lines().count(), 2);
     let trace = store.read_item(&"owner/repo#9".parse().unwrap());
-    assert_eq!(trace.spans.len(), 1, "corrupt line skipped");
+    assert_eq!(
+        trace.spans.len(),
+        1,
+        "corrupt line skipped by tolerant reader"
+    );
     assert_eq!(trace.parse_errors, 1);
 }
 

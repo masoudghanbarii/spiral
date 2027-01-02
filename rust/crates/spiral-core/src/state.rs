@@ -31,6 +31,10 @@ pub const BLOCKED_ATTR: &str = "blocked";
 pub const BLOCKED_QUOTA: &str = "quota_exhausted";
 /// Blocked because the provider rejected the run's credential.
 pub const BLOCKED_REFUSAL: &str = "provider_refusal";
+/// Blocked because the item's trace store is unreadable or corrupt and
+/// writes to it are refused (issue #6073). The store's health reason is
+/// carried alongside the row's `store_health` field on JSON surfaces.
+pub const BLOCKED_TRACE_STORE: &str = "trace_store_blocked";
 
 /// The lifecycle state of a work item (ADR-0001 D5), serialised in
 /// snake_case. `Answered` is the side exit for a successful run that needs
@@ -861,6 +865,20 @@ pub struct Transition {
 /// default view (`state: None`, nothing seen).
 pub fn fold(spans: &[Span]) -> ItemView {
     fold_traced(spans, None)
+}
+
+/// The view of an item whose trace store failed health validation (issue
+/// #6073): [`ItemState::Blocked`] with [`BLOCKED_TRACE_STORE`] as the
+/// `blocked_reason`, never folded to an empty / `None`-state view that
+/// would pass off a broken store as a fresh item. Span history is not
+/// folded into state because the store's integrity is unproven.
+pub fn fold_blocked_store(item: &ItemRef) -> ItemView {
+    ItemView {
+        item: Some(item.clone()),
+        state: Some(ItemState::Blocked),
+        blocked_reason: Some(BLOCKED_TRACE_STORE.to_string()),
+        ..ItemView::default()
+    }
 }
 
 /// The same fold with an optional transition trace (issue #209): when

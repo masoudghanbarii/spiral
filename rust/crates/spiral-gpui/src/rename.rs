@@ -79,7 +79,9 @@ pub fn save_alias(home: &Path, item: &ItemRef, name: &str) -> Result<Option<Stri
     // The table is the name; the span is only its history, as in
     // `spiral serve`. A history that cannot be written loses no name.
     if let Some(span) = span {
-        if let Err(why) = TraceStore::open(home).and_then(|traces| traces.append(&span)) {
+        if let Err(why) = TraceStore::open(home)
+            .and_then(|traces| traces.append(&span).map_err(std::io::Error::from))
+        {
             eprintln!("spiral-gpui: the rename of {item} is not in its history: {why}");
         }
     }
