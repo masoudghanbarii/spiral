@@ -449,6 +449,8 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         Budgets, Frozen, Improve, Mode, Models, Modes, Promotion, Release, Target, Watch,
     };
     spiral_core::factory::Factory {
+        paused_senders: Vec::new(),
+        dispatch_revalidate: true,
         instructions: Default::default(),
         identity: None,
         agent: spiral_core::factory::AgentSettings::default(),

@@ -923,6 +923,58 @@ fn test_failure_log_page_back_serves_the_window_before() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A job cancelled at the dispatch boundary (issue #6191) surfaces in
+/// `/api/workitems` as `cancelled` with `cancel_reason` — never stuck at
+/// `queued` — and the dashboard page carries the reason rendering.
+#[test]
+fn test_workitems_shows_dispatch_cancelled_with_reason() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tmp_path("workitems-dispatch-cancelled");
+    let mut options = make_options(None, None);
+    options.home = home.clone();
+    let httpd = AgentDashboard::new("127.0.0.1", 0, options).map_err(|e| format!("{e:?}"))?;
+    let port = httpd.listener.local_addr()?.port();
+    std::thread::spawn(move || httpd.serve_forever());
+    {
+        let store = TraceStore::open(&home)?;
+        store.append(&work_span(
+            "masoudghanbarii/spiral#6191",
+            None,
+            "2027-01-02T10:00:00Z",
+            "queued",
+            serde_json::json!({}),
+        ))?;
+        store.append(&work_span(
+            "masoudghanbarii/spiral#6191",
+            None,
+            "2027-01-02T10:05:00Z",
+            "job_cancelled",
+            serde_json::json!({"reason": "sender_paused", "run_id": 77, "boundary": "dispatch"}),
+        ))?;
+    }
+
+    let (status, body, _) = get(port, "/api/workitems");
+    assert_eq!(status, 200);
+    let payload: Value = serde_json::from_slice(&body)?;
+    let items = payload["items"].as_array().ok_or("items array")?;
+    let row = items
+        .iter()
+        .find(|it| it["item"] == "masoudghanbarii/spiral#6191")
+        .ok_or("cancelled item is still listed")?;
+    assert_eq!(row["state"], "cancelled");
+    assert_eq!(row["cancel_reason"], "sender_paused");
+    assert_eq!(row["run_count"], 0, "no agent run was recorded");
+
+    let (status, html, _) = get(port, "/");
+    assert_eq!(status, 200);
+    let html = String::from_utf8(html)?;
+    assert!(
+        html.contains("it.cancel_reason"),
+        "dashboard page renders the cancellation reason"
+    );
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
 /// An empty store answers `{"items": [], "parse_errors": 0}` with 200.
 #[test]
 fn test_workitems_empty_store_is_empty_list_with_200() {

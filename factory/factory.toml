@@ -12,6 +12,12 @@
 # the default live root or $SPIRAL_LIVE_HOME.
 schema = 1
 trusted_authors = ["masoudghanbarii"]
+# issue #6191: senders held from causing work to start (skipped at enqueue,
+# cancelled at the dispatch boundary if their job is already queued).
+paused_senders = []
+# issue #6191: re-check sender_admission right before a queued job starts
+# work (read-only wrt budgets). Set false to gate the second look off.
+dispatch_revalidate = true
 
 # issue #196: the workspace concurrency - at most this many runs the
 # whole workspace holds at once, whatever their lines or stage caps

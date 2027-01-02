@@ -324,6 +324,7 @@ fn state_name(state: ItemState) -> &'static str {
         // The checkpoint pause (issue #160) waits on the human.
         ItemState::AwaitingInput => "awaiting_input",
         ItemState::RolledBack => "rolled_back",
+        ItemState::Cancelled => "cancelled",
         ItemState::Archived => "archived",
         ItemState::Stopped => "stopped",
         ItemState::Resuming => "resuming",

@@ -162,6 +162,8 @@ fn empty_factory() -> Factory {
         governance_intake: None,
         target: Vec::new(),
         quality_budget: None,
+        paused_senders: Vec::new(),
+        dispatch_revalidate: true,
         image_variants: vec![],
         // Issue #157: no manifest in the fixture - the permission
         // layer is inert, the runs behave exactly as before.

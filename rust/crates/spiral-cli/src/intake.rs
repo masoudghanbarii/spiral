@@ -991,12 +991,39 @@ fn build_runner_wiring<'a>(
     // The runner thread's handle (issue #155): kept on the wiring so
     // the reload cycle can join it after the drain - the join is the
     // proof the in-flight run recorded before the wiring is dropped.
+    let dispatch_root = repo_root.to_path_buf();
+    let current_factory = std::cell::RefCell::new(factory.clone());
     let spinned = std::thread::Builder::new()
         .name("spiral-runner".into())
         .spawn(move || {
             let gh = GhCli::new();
             let mut stop = || false;
             let mut now = serve::system_now_f64;
+            // The dispatch-boundary second look (issue #6191): the SAME
+            // `sender_admission` predicate as enqueue, evaluated against
+            // the current factory definition on disk right before the
+            // job would spawn work. Read-only wrt budgets (no
+            // `IntakeState`, no `record_queued`, no rate/cap writes).
+            let revalidate = move |job: &spiral_core::intake::IntakeJob| -> Option<String> {
+                // Single-threaded interior mutability (`RefCell`), NOT a
+                // lock: no mutex is acquired here or held across any queue
+                // or store call. The borrow lives only inside this call.
+                let mut current_factory = current_factory.borrow_mut();
+                // Re-read `factory/factory.toml` at each dispatch so a
+                // sender removed from `trusted_authors`, added to
+                // `paused_senders`, a removed target or a paused
+                // `[modes] intake` applies without restarting the daemon.
+                // A half-written/unparseable file mid-edit keeps the last
+                // good definition rather than cancelling on a write race.
+                if let Ok((fresh, _, _)) = load_factory(&dispatch_root) {
+                    *current_factory = fresh;
+                }
+                // The ONE shared second-look policy, built around the
+                // same `sender_admission` predicate enqueue calls (also
+                // handles force-starts, the rollout gate, capability
+                // pause and target removal).
+                spiral_core::intake::dispatch_revalidation_reason(job, &current_factory)
+            };
             builder_runner::serve(
                 &loop_queue,
                 &gh,
@@ -1007,6 +1034,7 @@ fn build_runner_wiring<'a>(
                 &mut stop,
                 &mut now,
                 true,
+                Some(&revalidate),
             );
         });
     let Ok(runner) = spinned else {

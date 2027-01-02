@@ -58,6 +58,7 @@ fn state_word(state: ItemState) -> &'static str {
         ItemState::Failed => "Failed",
         ItemState::Parked => "Parked",
         ItemState::RolledBack => "RolledBack",
+        ItemState::Cancelled => "Cancelled",
         // The non-failure stops (issue #217), and the mid-step
         // checkpoint's pause (issue #160).
         ItemState::Interrupted => "Interrupted",

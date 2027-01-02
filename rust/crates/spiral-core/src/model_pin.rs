@@ -80,7 +80,8 @@ pub fn switchable(state: Option<ItemState>) -> Result<(), String> {
         | S::AwaitingInput
         | S::Blocked
         | S::Stopped
-        | S::Continued => Ok(()),
+        | S::Continued
+        | S::Cancelled => Ok(()),
         S::Building | S::Verifying | S::Resuming => Err(format!(
             "the item is {}: a run holds it, switch once it is idle or waiting",
             state.as_name()
