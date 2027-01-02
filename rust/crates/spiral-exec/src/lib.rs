@@ -34,6 +34,7 @@ pub mod isolation;
 pub mod lease;
 pub mod line;
 pub mod mcp;
+pub mod mcp_gateway;
 pub mod model_discovery;
 pub mod pipeline_runner;
 pub mod prober;

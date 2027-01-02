@@ -100,6 +100,7 @@ pub mod lifecycle;
 pub mod linkage;
 pub mod live_runs;
 pub mod loop_guard;
+pub mod mcp_sessions;
 pub mod memory;
 pub mod memory_tiers;
 pub mod merge_gate;

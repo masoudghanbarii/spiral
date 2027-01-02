@@ -189,6 +189,49 @@ pub struct Call<'a> {
 type Answer<T> = Result<T, (bool, String)>;
 
 impl Call<'_> {
+    /// Authorize this call against the session tree that owns this
+    /// server's credential (`mcp-<server>` in the vault) before any key
+    /// is opened or any connection made (issue #4659).
+    pub fn authorize_in_session(
+        &self,
+        registry: &spiral_core::mcp_sessions::SessionRegistry,
+        session_id: Option<&str>,
+        budget: &spiral_core::mcp_sessions::WalkBudget,
+        now_ms: &mut dyn FnMut() -> u64,
+    ) -> Result<(), spiral_core::mcp_sessions::ToolRefusal> {
+        let credential_id = key_name(self.server.0);
+        registry
+            .authorize_credential(session_id, &credential_id, Some(self.tool), budget, now_ms)
+            .map(|_| ())
+    }
+
+    /// Session-tree bound variant of [`Call::run`] (issue #4659):
+    /// refuses before touching the vault when the caller is outside the
+    /// owning session tree (or has no session id). A refusal returns
+    /// `(false, ...)` — the call was never made.
+    pub fn run_in_session(
+        &self,
+        connector: &Connector,
+        registry: &spiral_core::mcp_sessions::SessionRegistry,
+        session_id: Option<&str>,
+        budget: &spiral_core::mcp_sessions::WalkBudget,
+        now_ms: &mut dyn FnMut() -> u64,
+    ) -> Answer<String> {
+        self.authorize_in_session(registry, session_id, budget, now_ms)
+            .map_err(|refusal| {
+                (
+                    false,
+                    format!(
+                        "mcp_tool_refused reason={} tool={} detail={}",
+                        refusal.kind.as_str(),
+                        self.tool,
+                        refusal.detail
+                    ),
+                )
+            })?;
+        self.run(connector)
+    }
+
     pub fn run(&self, connector: &Connector) -> Answer<String> {
         let key = connector.vault().get(&key_name(self.server.0));
         let key = key.map_err(|why| (false, why))?.map(|key| key.key);
