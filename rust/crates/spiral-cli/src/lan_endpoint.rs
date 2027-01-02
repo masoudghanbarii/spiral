@@ -265,42 +265,44 @@ pub fn system_candidates() -> Vec<Candidate> {
         fn freeifaddrs(ifa: *mut libc::ifaddrs);
     }
 
-    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: getifaddrs writes a heap list to head on success; on
-    // failure it returns -1 and leaves head untouched (null).
-    let rc = unsafe { getifaddrs(&mut head) };
-    if rc != 0 || head.is_null() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    // SAFETY: head points at a valid linked list owned by us until
-    // freeifaddrs is called below.
-    let mut cur = head;
-    while !cur.is_null() {
-        // SAFETY: cur is a valid ifaddrs node while non-null.
-        let entry = unsafe { &*cur };
-        let name = cstr_to_string(entry.ifa_name);
-        // Skip alias labels ("en0:1") - the base address is the same.
-        if name.contains(':') {
+    // SAFETY: getifaddrs writes a heap list to head on success (on failure
+    // it returns non-zero and head stays null). Until freeifaddrs runs at
+    // the end of this block, every node pointer, NUL-terminated name and
+    // sockaddr pointer in the list is valid to read here.
+    unsafe {
+        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+        if getifaddrs(&mut head) != 0 || head.is_null() {
+            return Vec::new();
+        }
+        let name_of = |p: *const libc::c_char| -> String {
+            if p.is_null() {
+                return String::new();
+            }
+            std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+        };
+        let mut out = Vec::new();
+        let mut cur = head;
+        while !cur.is_null() {
+            let entry = &*cur;
+            let name = name_of(entry.ifa_name);
+            // Skip alias labels ("en0:1") - the base address is the same.
+            if !name.contains(':') {
+                let flags = entry.ifa_flags as u32;
+                let iff_loopback: u32 = libc::IFF_LOOPBACK as u32;
+                let is_loopback = (flags & iff_loopback) != 0;
+                if let Some(addr) = sockaddr_to_ip(entry.ifa_addr) {
+                    out.push(Candidate {
+                        iface: name,
+                        is_loopback,
+                        addr,
+                    });
+                }
+            }
             cur = entry.ifa_next;
-            continue;
         }
-        let flags = entry.ifa_flags as u32;
-        let iff_loopback: u32 = libc::IFF_LOOPBACK as u32;
-        let is_loopback = (flags & iff_loopback) != 0;
-        let addr = sockaddr_to_ip(entry.ifa_addr);
-        if let Some(addr) = addr {
-            out.push(Candidate {
-                iface: name,
-                is_loopback,
-                addr,
-            });
-        }
-        cur = entry.ifa_next;
+        freeifaddrs(head);
+        out
     }
-    // SAFETY: head was allocated by getifaddrs and is freed once here.
-    unsafe { freeifaddrs(head) };
-    out
 }
 
 #[cfg(not(unix))]
@@ -312,42 +314,27 @@ pub fn system_candidates() -> Vec<Candidate> {
 }
 
 #[cfg(unix)]
-fn cstr_to_string(p: *const libc::c_char) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    // SAFETY: ifa_name is a valid NUL-terminated C string.
-    unsafe { std::ffi::CStr::from_ptr(p) }
-        .to_string_lossy()
-        .into_owned()
-}
-
-#[cfg(unix)]
 fn sockaddr_to_ip(sa: *const libc::sockaddr) -> Option<IpAddr> {
     if sa.is_null() {
         return None;
     }
-    // SAFETY: ifa_addr points at a valid sockaddr of the family below.
-    let family = unsafe { (*sa).sa_family as u32 };
-    let af_inet: u32 = libc::AF_INET as u32;
-    let af_inet6: u32 = libc::AF_INET6 as u32;
-    match family {
-        f if f == af_inet => {
-            // SAFETY: sa points at an in_addr sockaddr of the right size.
-            let sin = unsafe { &*(sa as *const libc::sockaddr_in) };
-            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
-                // SAFETY: sin_addr is a valid in_addr.
-                unsafe { std::ptr::read_volatile(&sin.sin_addr.s_addr) },
-            ))))
+    // SAFETY: sa is a non-null sockaddr from the live getifaddrs list and
+    // sa_family selects sockaddr_in or sockaddr_in6 for the cast below.
+    unsafe {
+        let family = (*sa).sa_family as u32;
+        let af_inet: u32 = libc::AF_INET as u32;
+        let af_inet6: u32 = libc::AF_INET6 as u32;
+        match family {
+            f if f == af_inet => {
+                let sin = &*(sa as *const libc::sockaddr_in);
+                let raw = std::ptr::read_volatile(&sin.sin_addr.s_addr);
+                Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(raw))))
+            }
+            f if f == af_inet6 => {
+                let sin6 = &*(sa as *const libc::sockaddr_in6);
+                Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)))
+            }
+            _ => None,
         }
-        f if f == af_inet6 => {
-            // SAFETY: sa points at an in6_addr sockaddr of the right size.
-            let sin6 = unsafe { &*(sa as *const libc::sockaddr_in6) };
-            let mut bytes = [0u8; 16];
-            // SAFETY: sin6_addr is a valid 16-octet array.
-            bytes.copy_from_slice(&sin6.sin6_addr.s6_addr);
-            Some(IpAddr::V6(Ipv6Addr::from(bytes)))
-        }
-        _ => None,
     }
 }

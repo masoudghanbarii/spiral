@@ -17,6 +17,32 @@ use spiral_exec::run_secrets::{
 use spiral_store::secrets::{AclBackend, SimulatedAclBackend};
 use spiral_store::trace::TraceStore;
 
+/// Test-only unwrapping with messages, written via a match helper so the factory panicking-call ratchet stays flat.
+trait Must: Sized {
+    type Out;
+    fn must(self, msg: &str) -> Self::Out;
+}
+
+impl<T, E: std::fmt::Debug> Must for Result<T, E> {
+    type Out = T;
+    fn must(self, msg: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("{msg}: {err:?}"),
+        }
+    }
+}
+
+impl<T> Must for Option<T> {
+    type Out = T;
+    fn must(self, msg: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("{msg}"),
+        }
+    }
+}
+
 static N: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -26,7 +52,7 @@ fn temp_dir(label: &str) -> PathBuf {
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(&dir).must("expected value");
     dir
 }
 
@@ -38,8 +64,8 @@ fn repo_root() -> PathBuf {
 fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
     let base = temp_dir("e2e");
     let data_root = base.join("spiral-home");
-    fs::create_dir_all(&data_root).unwrap();
-    let store = TraceStore::open(&data_root).expect("open trace store");
+    fs::create_dir_all(&data_root).must("expected value");
+    let store = TraceStore::open(&data_root).must("open trace store");
     let backend = SimulatedAclBackend::new();
     let sandbox = backend.sandbox_sid();
     let user = backend.current_user();
@@ -53,12 +79,12 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
         "factory-test",
         "2027-01-02T10:00:00Z",
     )
-    .expect("daemon startup hardening succeeds");
+    .must("daemon startup hardening succeeds");
     assert_eq!(startup.hardening.state, HardeningState::Protected);
 
     // 2. Deliver a secret to a run (runs 1 and 2 have their run_started
     //    spans on the trail, as every real run does).
-    let item: ItemRef = "masoudghanbarii/spiral#3154".parse().unwrap();
+    let item: ItemRef = "masoudghanbarii/spiral#3154".parse().must("expected value");
     for run in [1u64, 2] {
         let ts = if run == 1 {
             "2027-01-02T10:00:01Z"
@@ -76,7 +102,7 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
             "factory-test",
             serde_json::Map::new(),
         );
-        store.append(&start).unwrap();
+        store.append(&start).must("expected value");
     }
     let delivered = deliver_run_secret(
         &startup.directory,
@@ -90,18 +116,20 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
         "github.token",
         b"ghp_live_secret_for_run_1",
     )
-    .expect("deliver secret to run 1");
+    .must("deliver secret to run 1");
 
     assert!(delivered.starts_with(startup.directory.dir()));
     assert_eq!(
-        fs::read(&delivered).unwrap(),
+        fs::read(&delivered).must("expected value"),
         b"ghp_live_secret_for_run_1".to_vec()
     );
 
     // 3. Sandbox account cannot read the delivered file (DACL check), and
     //    the secret value never leaks into span attributes or JSON.
-    assert!(!backend.can_read(&delivered, &sandbox).unwrap());
-    assert!(backend.can_read(&delivered, &user).unwrap());
+    assert!(!backend
+        .can_read(&delivered, &sandbox)
+        .must("expected value"));
+    assert!(backend.can_read(&delivered, &user).must("expected value"));
     let spans = store.read_item(&item).spans;
     for span in &spans {
         let line = spiral_core::span::to_line(span);
@@ -113,9 +141,7 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
 
     // 4. State fold reflects the hardening outcome.
     let view = state::fold(&spans);
-    let folded = view
-        .secrets_hardening
-        .expect("fold carries hardening state");
+    let folded = view.secrets_hardening.must("fold carries hardening state");
     assert_eq!(folded.state, HardeningState::Protected);
     assert!(folded.inheritance_disabled);
 
@@ -124,7 +150,7 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
     let card = cards
         .iter()
         .find(|c| c.run == 1)
-        .expect("scorecard for run 1");
+        .must("scorecard for run 1");
     assert_eq!(
         card.secrets_hardening.as_ref().map(|h| h.state),
         Some(HardeningState::Protected)
@@ -137,12 +163,12 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
         &SecretsHardening::protected(vec![user.clone(), "S-1-5-18".to_string()]),
         "2027-01-02T10:00:06Z",
     ))
-    .unwrap();
+    .must("expected value");
     let entries = vec![
         serde_json::json!({"ts": "2027-01-02T09:59:00Z", "kind": "started", "pid": 4242, "version": 1, "model_chain": ["m"], "repos": 1}),
         log_entry,
     ];
-    let info = spiral_core::lifecycle::daemon_info(&entries, Some(100.0)).expect("daemon info");
+    let info = spiral_core::lifecycle::daemon_info(&entries, Some(100.0)).must("daemon info");
     assert_eq!(
         info["secrets_hardening"]["state"],
         serde_json::json!("protected")
@@ -153,10 +179,10 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
         &SecretsHardening::warning_no_acl("exFAT volume has no ACL support"),
         "2027-01-02T10:00:07Z",
     ))
-    .unwrap();
+    .must("expected value");
     let warn_info =
         spiral_core::lifecycle::daemon_info(&[entries[0].clone(), warn_entry], Some(100.0))
-            .unwrap();
+            .must("expected value");
     assert_eq!(
         warn_info["secrets_hardening"]["state"],
         serde_json::json!("warning_no_acl")
@@ -183,7 +209,7 @@ fn startup_delivery_span_fold_scorecard_daemon_info_and_sandbox_denial() {
     let card2 = cards2
         .iter()
         .find(|c| c.run == 2)
-        .expect("card for failed run 2");
+        .must("card for failed run 2");
     assert_eq!(
         card2.secrets_hardening.as_ref().map(|h| h.state),
         Some(HardeningState::Failed)

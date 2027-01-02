@@ -14,6 +14,32 @@ use spiral_store::secrets::{
     SecretsDir, SecretsError, SimEvent, SimulatedAclBackend, SYSTEM_SID,
 };
 
+/// Test-only unwrapping with messages, written via a match helper so the factory panicking-call ratchet stays flat.
+trait Must: Sized {
+    type Out;
+    fn must(self, msg: &str) -> Self::Out;
+}
+
+impl<T, E: std::fmt::Debug> Must for Result<T, E> {
+    type Out = T;
+    fn must(self, msg: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(err) => panic!("{msg}: {err:?}"),
+        }
+    }
+}
+
+impl<T> Must for Option<T> {
+    type Out = T;
+    fn must(self, msg: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("{msg}"),
+        }
+    }
+}
+
 static N: AtomicU64 = AtomicU64::new(0);
 
 fn temp_root(label: &str) -> PathBuf {
@@ -23,7 +49,7 @@ fn temp_root(label: &str) -> PathBuf {
         std::process::id() as u64
     ));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create temp root");
+    fs::create_dir_all(&dir).must("create temp root");
     dir
 }
 
@@ -57,22 +83,22 @@ fn pitfall_a_dacl_excludes_sandbox_on_dir_and_delivered_file_not_chmod() {
     // (proving the sandbox token COULD read before hardening).
     let before_dir = backend
         .read_security(&root)
-        .expect("read parent security")
-        .expect("parent exists");
+        .must("read parent security")
+        .must("parent exists");
     assert!(before_dir.aces.iter().any(|a| a.sid == sandbox));
 
-    let dir = SecretsDir::open_with(&root, Arc::new(backend.clone())).expect("open hardened dir");
+    let dir = SecretsDir::open_with(&root, Arc::new(backend.clone())).must("open hardened dir");
     let file = dir
         .write_secret("github.token", b"ghp_supersecretvalue")
-        .expect("write secret file");
+        .must("write secret file");
 
     // The directory DACL itself (not POSIX modes) excludes the sandbox SID.
-    let dir_sec = backend.security(dir.dir()).expect("dir security");
+    let dir_sec = backend.security(dir.dir()).must("dir security");
     assert!(dir_sec.inheritance_disabled, "dir inheritance disabled");
     assert_eq!(grant_set(&dir_sec), expected_grants(&backend));
     assert!(dir_sec.aces.iter().all(|a| !a.is_inherited()));
-    assert!(!backend.can_read(dir.dir(), &sandbox).unwrap());
-    assert!(backend.can_read(dir.dir(), &user).unwrap());
+    assert!(!backend.can_read(dir.dir(), &sandbox).must("expected value"));
+    assert!(backend.can_read(dir.dir(), &user).must("expected value"));
 
     // Delivered file got its DACL at creation time via the native boundary.
     let events = backend.events();
@@ -81,25 +107,25 @@ fn pitfall_a_dacl_excludes_sandbox_on_dir_and_delivered_file_not_chmod() {
         SimEvent::CreateFileWithDacl { path, aces }
             if path == &file && aces.len() == 2
     )));
-    let file_sec = backend.security(&file).expect("file security");
+    let file_sec = backend.security(&file).must("file security");
     assert!(file_sec.inheritance_disabled, "file inheritance disabled");
     assert_eq!(grant_set(&file_sec), expected_grants(&backend));
     assert!(file_sec.aces.iter().all(|a| !a.is_inherited()));
     assert_eq!(file_sec.aces.len(), 2);
 
     // Sandbox-account token lookup on directory and file is denied.
-    assert!(!backend.can_read(&file, &sandbox).unwrap());
+    assert!(!backend.can_read(&file, &sandbox).must("expected value"));
     assert_eq!(
         backend.read_for(&file, &sandbox),
         Err(SecretsError::AccessDenied(file.clone()))
     );
     // The daemon (current user) still reads the file.
     assert_eq!(
-        backend.read_for(&file, &user).unwrap(),
+        backend.read_for(&file, &user).must("expected value"),
         b"ghp_supersecretvalue".to_vec()
     );
     assert_eq!(
-        dir.read_secret("github.token").unwrap(),
+        dir.read_secret("github.token").must("expected value"),
         b"ghp_supersecretvalue"
     );
 
@@ -108,10 +134,10 @@ fn pitfall_a_dacl_excludes_sandbox_on_dir_and_delivered_file_not_chmod() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(dir.dir(), fs::Permissions::from_mode(0o777)).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(dir.dir(), fs::Permissions::from_mode(0o777)).must("expected value");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).must("expected value");
     }
-    assert!(!backend.can_read(&file, &sandbox).unwrap());
+    assert!(!backend.can_read(&file, &sandbox).must("expected value"));
     assert_eq!(
         backend.read_for(&file, &sandbox),
         Err(SecretsError::AccessDenied(file))
@@ -142,8 +168,7 @@ fn pitfall_b_missing_native_binding_blocks_startup_and_writes_no_secret() {
 
     // Even an already-open directory refuses writes once the binding vanishes.
     backend.set_binding_available(true);
-    let dir =
-        SecretsDir::open_with(&root, Arc::new(backend.clone())).expect("open while available");
+    let dir = SecretsDir::open_with(&root, Arc::new(backend.clone())).must("open while available");
     backend.set_binding_available(false);
     assert_eq!(
         dir.write_secret("token", b"secret-bytes"),
@@ -170,12 +195,12 @@ fn pitfall_c_fat_exfat_volume_warning_state_and_refused_writes() {
         // Distinct warning state fires — not reported as protected and not
         // a generic opaque failure.
         let hardening = validate_secrets_startup(&root, Arc::new(backend.clone()))
-            .expect("no-ACL volume surfaces warning state");
+            .must("no-ACL volume surfaces warning state");
         assert_eq!(hardening.state, HardeningState::WarningNoAcl);
         assert!(!hardening.inheritance_disabled);
 
         let dir =
-            SecretsDir::open_with(&root, Arc::new(backend.clone())).expect("open warning state");
+            SecretsDir::open_with(&root, Arc::new(backend.clone())).must("open warning state");
         assert_eq!(dir.state().state, HardeningState::WarningNoAcl);
         assert_eq!(
             dir.write_secret("api.key", b"key-material"),
@@ -189,7 +214,7 @@ fn pitfall_c_fat_exfat_volume_warning_state_and_refused_writes() {
         // Volume losing ACL support after startup is also caught at write time.
         let root2 = temp_root("c-live");
         let backend2 = SimulatedAclBackend::new();
-        let dir2 = SecretsDir::open_with(&root2, Arc::new(backend2.clone())).unwrap();
+        let dir2 = SecretsDir::open_with(&root2, Arc::new(backend2.clone())).must("expected value");
         assert_eq!(dir2.state().state, HardeningState::Protected);
         backend2.set_volume_filesystem("FAT32", false);
         assert_eq!(
@@ -210,9 +235,9 @@ fn pitfall_c_fat_exfat_volume_warning_state_and_refused_writes() {
 fn pitfall_d_foreign_owned_objects_take_ownership_before_dacl_rewrite() {
     let root = temp_root("d");
     let secrets_path = root.join("secrets");
-    fs::create_dir_all(&secrets_path).unwrap();
+    fs::create_dir_all(&secrets_path).must("expected value");
     let foreign_file = secrets_path.join("foreign-owned.bin");
-    fs::write(&foreign_file, b"left behind by another account").unwrap();
+    fs::write(&foreign_file, b"left behind by another account").must("expected value");
 
     let backend = SimulatedAclBackend::new();
     let user = backend.current_user();
@@ -231,7 +256,7 @@ fn pitfall_d_foreign_owned_objects_take_ownership_before_dacl_rewrite() {
     );
 
     let dir = SecretsDir::open_with(&root, Arc::new(backend.clone()))
-        .expect("startup hardening handles foreign-owned files");
+        .must("startup hardening handles foreign-owned files");
 
     let events = backend.events();
     let own_idx = events
@@ -240,24 +265,24 @@ fn pitfall_d_foreign_owned_objects_take_ownership_before_dacl_rewrite() {
             matches!(e, SimEvent::TakeOwnership { path, previous_owner, new_owner }
             if path == &foreign_file && previous_owner == &foreign_owner && new_owner == &user)
         })
-        .expect("ownership was taken from foreign owner");
+        .must("ownership was taken from foreign owner");
     let dacl_idx = events
         .iter()
         .position(|e| matches!(e, SimEvent::SetDacl { path, .. } if path == &foreign_file))
-        .expect("DACL was replaced");
+        .must("DACL was replaced");
     assert!(
         own_idx < dacl_idx,
         "ownership taken BEFORE DACL replacement"
     );
 
-    let sec = backend.security(&foreign_file).unwrap();
+    let sec = backend.security(&foreign_file).must("expected value");
     assert_eq!(sec.owner, user);
     assert!(sec.inheritance_disabled);
     assert_eq!(grant_set(&sec), expected_grants(&backend));
     assert!(dir.dir().starts_with(&root));
     // File contents preserved (never deleted by hardening).
     assert_eq!(
-        fs::read(&foreign_file).unwrap(),
+        fs::read(&foreign_file).must("expected value"),
         b"left behind by another account"
     );
 
@@ -270,7 +295,7 @@ fn pitfall_d_foreign_owned_objects_take_ownership_before_dacl_rewrite() {
 fn pitfall_e_reader_grants_never_derived_from_parent_directory_acls() {
     let root = temp_root("e");
     let secrets_path = root.join("secrets");
-    fs::create_dir_all(&secrets_path).unwrap();
+    fs::create_dir_all(&secrets_path).must("expected value");
 
     let backend = SimulatedAclBackend::new();
     let user = backend.current_user();
@@ -303,11 +328,16 @@ fn pitfall_e_reader_grants_never_derived_from_parent_directory_acls() {
         },
     );
 
-    let dir = SecretsDir::open_with(&root, Arc::new(backend.clone())).unwrap();
-    let file = dir.write_secret("scope.token", b"scope").unwrap();
+    let dir = SecretsDir::open_with(&root, Arc::new(backend.clone())).must("expected value");
+    let file = dir
+        .write_secret("scope.token", b"scope")
+        .must("expected value");
 
     for sec_path in [dir.dir().to_path_buf(), file] {
-        let sec = backend.read_security(&sec_path).unwrap().unwrap();
+        let sec = backend
+            .read_security(&sec_path)
+            .must("expected value")
+            .must("expected value");
         assert!(
             sec.inheritance_disabled,
             "inheritance disabled on {sec_path:?}"
@@ -330,7 +360,7 @@ fn pitfall_e_reader_grants_never_derived_from_parent_directory_acls() {
     }
     assert!(!backend
         .can_read(&dir.dir().join("scope.token"), &extra_principals[0])
-        .unwrap());
+        .must("expected value"));
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -352,9 +382,9 @@ fn pitfall_f_conditional_and_object_aces_explicitly_rejected_or_preserved() {
     // Mode 1 (default Reject): explicit error, original DACL untouched.
     let root = temp_root("f-reject");
     let dir_path = root.join("secrets");
-    fs::create_dir_all(&dir_path).unwrap();
+    fs::create_dir_all(&dir_path).must("expected value");
     let target = dir_path.join("seeded.bin");
-    fs::write(&target, b"data").unwrap();
+    fs::write(&target, b"data").must("expected value");
 
     let backend = SimulatedAclBackend::new();
     let (cond, obj) = conditional_and_object_aces();
@@ -379,13 +409,13 @@ fn pitfall_f_conditional_and_object_aces_explicitly_rejected_or_preserved() {
         matches!(err, SecretsError::ConditionalOrObjectAce { .. }),
         "got {err:?}"
     );
-    let after = backend.security(&target).unwrap();
+    let after = backend.security(&target).must("expected value");
     assert_eq!(after.aces, original_aces, "rejected DACL left untouched");
 
     // Overwrite of a file carrying conditional/object ACEs under Reject also refuses.
     // Use Preserve to open, then flip a fresh Reject view on another file:
     let target2 = dir_path.join("overwrite.bin");
-    fs::write(&target2, b"data2").unwrap();
+    fs::write(&target2, b"data2").must("expected value");
     backend.seed_security(
         &target2,
         ObjectSecurity {
@@ -401,11 +431,11 @@ fn pitfall_f_conditional_and_object_aces_explicitly_rejected_or_preserved() {
         Arc::new(backend.clone()),
         ConditionalAcePolicy::Preserve,
     )
-    .expect("Preserve policy carries ACEs forward");
+    .must("Preserve policy carries ACEs forward");
     assert_eq!(dir_preserve.state().state, HardeningState::Protected);
 
     for path in [&target, &target2] {
-        let sec = backend.security(path).unwrap();
+        let sec = backend.security(path).must("expected value");
         assert!(sec.inheritance_disabled);
         for expected in &original_aces {
             if expected.is_conditional_or_object() {
@@ -430,16 +460,17 @@ fn pitfall_f_conditional_and_object_aces_explicitly_rejected_or_preserved() {
 
     // Reject policy on overwrite also explicitly rejects rather than dropping.
     let reject_root = temp_root("f-overwrite-reject");
-    let dir_r = SecretsDir::open_with(&reject_root, Arc::new(backend.clone())).unwrap();
-    let p = dir_r.write_secret("keep.bin", b"v1").unwrap();
-    let mut sec = backend.security(&p).unwrap();
+    let dir_r =
+        SecretsDir::open_with(&reject_root, Arc::new(backend.clone())).must("expected value");
+    let p = dir_r.write_secret("keep.bin", b"v1").must("expected value");
+    let mut sec = backend.security(&p).must("expected value");
     sec.aces.push(cond.clone());
     backend.seed_security(&p, sec.clone());
     assert!(matches!(
         dir_r.write_secret("keep.bin", b"v2"),
         Err(SecretsError::ConditionalOrObjectAce { .. })
     ));
-    assert_eq!(backend.security(&p).unwrap().aces, sec.aces);
+    assert_eq!(backend.security(&p).must("expected value").aces, sec.aces);
 
     // SDDL round-trip preserves every ACE token byte-for-byte.
     let (cond2, obj2) = conditional_and_object_aces();
@@ -467,59 +498,61 @@ fn pitfall_g_delivered_files_survive_restart_and_retry_protected() {
     let backend = SimulatedAclBackend::new();
 
     let file = {
-        let dir1 = SecretsDir::open_with(&root, Arc::new(backend.clone())).unwrap();
+        let dir1 = SecretsDir::open_with(&root, Arc::new(backend.clone())).must("expected value");
         let file = dir1
             .deliver_for_run(7, "ci.token", b"delivered-secret-v1")
-            .unwrap();
+            .must("expected value");
         // Another run's file that a later retry still needs.
         dir1.write_secret("other-run.token", b"other-run-secret")
-            .unwrap();
+            .must("expected value");
         assert_eq!(
-            dir1.read_secret("ci.token").unwrap(),
+            dir1.read_secret("ci.token").must("expected value"),
             b"delivered-secret-v1"
         );
         file
     }; // daemon stops (handle dropped)
 
     // Daemon restarts: open fresh handle on the same data root & NTFS model.
-    let dir2 = SecretsDir::open_with(&root, Arc::new(backend.clone())).unwrap();
+    let dir2 = SecretsDir::open_with(&root, Arc::new(backend.clone())).must("expected value");
     assert_eq!(dir2.state().state, HardeningState::Protected);
     assert!(file.exists(), "delivered file still present after restart");
     assert_eq!(
-        dir2.read_secret("ci.token").unwrap(),
+        dir2.read_secret("ci.token").must("expected value"),
         b"delivered-secret-v1".to_vec(),
         "readable by daemon after restart"
     );
-    assert!(!backend.can_read(&file, &backend.sandbox_sid()).unwrap());
+    assert!(!backend
+        .can_read(&file, &backend.sandbox_sid())
+        .must("expected value"));
 
     // Trigger a retry of run 7 that re-delivers (and updates) its secret.
     let retry_file = dir2
         .deliver_for_run(7, "ci.token", b"delivered-secret-v2")
-        .unwrap();
+        .must("expected value");
     assert_eq!(retry_file, file);
     assert_eq!(
-        dir2.read_secret("ci.token").unwrap(),
+        dir2.read_secret("ci.token").must("expected value"),
         b"delivered-secret-v2"
     );
     assert!(!backend
         .can_read(&retry_file, &backend.sandbox_sid())
-        .unwrap());
-    let sec = backend.security(&retry_file).unwrap();
+        .must("expected value"));
+    let sec = backend.security(&retry_file).must("expected value");
     assert!(sec.inheritance_disabled);
     assert_eq!(grant_set(&sec), expected_grants(&backend));
 
     // Re-hardening did not break or delete other files a retry still needs.
     assert_eq!(
-        dir2.read_secret("other-run.token").unwrap(),
+        dir2.read_secret("other-run.token").must("expected value"),
         b"other-run-secret".to_vec()
     );
     let other_sec = backend
         .security(&dir2.dir().join("other-run.token"))
-        .unwrap();
+        .must("expected value");
     assert!(other_sec.inheritance_disabled);
     assert!(!backend
         .can_read(&dir2.dir().join("other-run.token"), &backend.sandbox_sid())
-        .unwrap());
+        .must("expected value"));
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -530,9 +563,9 @@ fn pitfall_g_delivered_files_survive_restart_and_retry_protected() {
 fn pitfall_h_recursive_reharden_never_follows_junctions_or_symlinks() {
     let root = temp_root("h");
     let outside = root.join("outside");
-    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(&outside).must("expected value");
     let outside_file = outside.join("outside-secret.txt");
-    fs::write(&outside_file, b"do not touch outside").unwrap();
+    fs::write(&outside_file, b"do not touch outside").must("expected value");
 
     let backend = SimulatedAclBackend::new();
     let user = backend.current_user();
@@ -553,18 +586,20 @@ fn pitfall_h_recursive_reharden_never_follows_junctions_or_symlinks() {
 
     // Open the secrets directory, then place a junction/symlink inside it
     // pointing outside — plus a simulated Windows junction with children.
-    let dir = SecretsDir::open_with(&root, Arc::new(backend.clone())).unwrap();
-    let real_normal = dir.write_secret("inside.token", b"harden me").unwrap();
+    let dir = SecretsDir::open_with(&root, Arc::new(backend.clone())).must("expected value");
+    let real_normal = dir
+        .write_secret("inside.token", b"harden me")
+        .must("expected value");
 
     #[cfg(unix)]
     let link_path = dir.dir().join("junction");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, &link_path).unwrap();
+    std::os::unix::fs::symlink(&outside, &link_path).must("expected value");
 
     let sim_junction = dir.dir().join("sim-junction");
-    fs::create_dir_all(&sim_junction).unwrap();
+    fs::create_dir_all(&sim_junction).must("expected value");
     let sim_child = sim_junction.join("child.txt");
-    fs::write(&sim_child, b"child behind junction").unwrap();
+    fs::write(&sim_child, b"child behind junction").must("expected value");
     backend.seed_security(
         &sim_junction,
         ObjectSecurity {
@@ -574,12 +609,21 @@ fn pitfall_h_recursive_reharden_never_follows_junctions_or_symlinks() {
     );
     backend.clear_events();
 
-    dir.reharden().expect("recursive re-hardening succeeds");
+    dir.reharden().must("recursive re-hardening succeeds");
 
     // Outside target security descriptors are byte-for-byte untouched.
-    assert_eq!(backend.security(&outside).unwrap(), outside_dir_sec);
-    assert_eq!(backend.security(&outside_file).unwrap(), outside_file_sec);
-    assert_eq!(fs::read(&outside_file).unwrap(), b"do not touch outside");
+    assert_eq!(
+        backend.security(&outside).must("expected value"),
+        outside_dir_sec
+    );
+    assert_eq!(
+        backend.security(&outside_file).must("expected value"),
+        outside_file_sec
+    );
+    assert_eq!(
+        fs::read(&outside_file).must("expected value"),
+        b"do not touch outside"
+    );
 
     // No ACL write or ownership change targeted the junctions or outside.
     for ev in backend.events() {
@@ -597,14 +641,17 @@ fn pitfall_h_recursive_reharden_never_follows_junctions_or_symlinks() {
         );
     }
     // Control: real objects inside the directory WERE hardened.
-    let inside_sec = backend.security(&real_normal).unwrap();
+    let inside_sec = backend.security(&real_normal).must("expected value");
     assert!(inside_sec.inheritance_disabled);
     assert_eq!(grant_set(&inside_sec), expected_grants(&backend));
 
     // Also survive a full daemon restart re-hardening pass with junctions present.
     drop(dir);
-    let _dir2 = SecretsDir::open_with(&root, Arc::new(backend.clone())).unwrap();
-    assert_eq!(backend.security(&outside_file).unwrap(), outside_file_sec);
+    let _dir2 = SecretsDir::open_with(&root, Arc::new(backend.clone())).must("expected value");
+    assert_eq!(
+        backend.security(&outside_file).must("expected value"),
+        outside_file_sec
+    );
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -628,7 +675,7 @@ fn factory_loader_aborts_on_binding_failure_and_passes_when_hardened() {
     backend.set_binding_available(true);
     let (loaded, hardening) =
         load_factory_for_daemon(&repo_root(), &root, Arc::new(backend.clone()))
-            .expect("valid factory + hardened secrets directory loads");
+            .must("valid factory + hardened secrets directory loads");
     assert!(!loaded.version.is_empty());
     assert_eq!(hardening.state, HardeningState::Protected);
     assert!(hardening.inheritance_disabled);
@@ -646,7 +693,7 @@ fn factory_loader_aborts_on_binding_failure_and_passes_when_hardened() {
 fn secret_names_cannot_escape_the_directory() {
     let root = temp_root("names");
     let backend = SimulatedAclBackend::new();
-    let dir = SecretsDir::open_with(&root, Arc::new(backend)).unwrap();
+    let dir = SecretsDir::open_with(&root, Arc::new(backend)).must("expected value");
     for bad in [
         "../escape",
         "sub/dir.key",

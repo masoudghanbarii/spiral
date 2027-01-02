@@ -1026,29 +1026,6 @@ mod win32 {
         ) -> i32;
     }
 
-    /// RAII wrapper for `LocalFree`-owned pointers returned by Win32.
-    struct LocalMem(*mut c_void);
-    impl Drop for LocalMem {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    LocalFree(self.0);
-                }
-            }
-        }
-    }
-
-    struct HandleGuard(Handle);
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-                unsafe {
-                    CloseHandle(self.0);
-                }
-            }
-        }
-    }
-
     fn wide(text: &str) -> Vec<u16> {
         std::ffi::OsStr::new(text)
             .encode_wide()
@@ -1063,104 +1040,8 @@ mod win32 {
             .collect()
     }
 
-    fn from_wide_ptr(ptr: *const u16) -> String {
-        if ptr.is_null() {
-            return String::new();
-        }
-        let mut len = 0;
-        unsafe {
-            while *ptr.add(len) != 0 {
-                len += 1;
-            }
-            String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
-        }
-    }
-
     fn last_error() -> String {
         format!("Win32 error {}", std::io::Error::last_os_error())
-    }
-
-    fn sid_to_string(psid: *mut c_void) -> Result<String, SecretsError> {
-        if psid.is_null() {
-            return Err(SecretsError::NativeBindingUnavailable);
-        }
-        let mut out: *mut u16 = ptr::null_mut();
-        if unsafe { ConvertSidToStringSidW(psid, &mut out) } == 0 {
-            return Err(SecretsError::Io(format!(
-                "ConvertSidToStringSidW failed: {}",
-                last_error()
-            )));
-        }
-        let mem = LocalMem(out.cast());
-        let _ = mem;
-        Ok(from_wide_ptr(out))
-    }
-
-    fn string_to_sid(sid: &str, path: &Path) -> Result<(LocalMem, *mut c_void), SecretsError> {
-        let mut psid: *mut c_void = ptr::null_mut();
-        let w = wide(sid);
-        if unsafe { ConvertStringSidToSidW(w.as_ptr(), &mut psid) } == 0 || psid.is_null() {
-            return Err(acl_err(
-                path,
-                format!("ConvertStringSidToSidW({sid}) failed: {}", last_error()),
-            ));
-        }
-        Ok((LocalMem(psid), psid))
-    }
-
-    fn sddl_to_sd(sddl: &str, path: &Path) -> Result<(LocalMem, *mut c_void), SecretsError> {
-        let mut sd: *mut c_void = ptr::null_mut();
-        let w = wide(sddl);
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                w.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                ptr::null_mut(),
-            )
-        } == 0
-            || sd.is_null()
-        {
-            return Err(acl_err(
-                path,
-                format!("invalid SDDL security descriptor: {}", last_error()),
-            ));
-        }
-        Ok((LocalMem(sd), sd))
-    }
-
-    fn enable_take_ownership_privilege() {
-        unsafe {
-            let mut token: Handle = ptr::null_mut();
-            if OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
-                &mut token,
-            ) == 0
-            {
-                return;
-            }
-            let token_guard = HandleGuard(token);
-            let mut luid = Luid::default();
-            let name = wide("SeTakeOwnershipPrivilege");
-            if LookupPrivilegeValueW(ptr::null(), name.as_ptr(), &mut luid) != 0 {
-                let mut tp = TokenPrivileges {
-                    privilege_count: 1,
-                    privileges: [LuidAndAttributes {
-                        luid,
-                        attributes: SE_PRIVILEGE_ENABLED,
-                    }],
-                };
-                AdjustTokenPrivileges(
-                    token_guard.0,
-                    0,
-                    &mut tp,
-                    0,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                );
-            }
-        }
     }
 
     /// Production Windows ACL backend — Win32 security APIs, never chmod.
@@ -1172,6 +1053,9 @@ mod win32 {
         }
 
         fn volume_filesystem(&self, path: &Path) -> (String, bool) {
+            // SAFETY: wide buffers outlive the calls below; GetVolumePathNameW
+            // and GetVolumeInformationW write into fixed-size stack arrays
+            // sized by the lengths passed in.
             unsafe {
                 let w = wide_path(path);
                 let mut root = [0u16; 260];
@@ -1197,36 +1081,64 @@ mod win32 {
                 while len < fs_name.len() && fs_name[len] != 0 {
                     len += 1;
                 }
-                let name = String::from_utf16_lossy(&fs_name[..len]);
-                (name, flags & FILE_PERSISTENT_ACLS != 0)
+                (
+                    String::from_utf16_lossy(&fs_name[..len]),
+                    flags & FILE_PERSISTENT_ACLS != 0,
+                )
             }
         }
 
         fn current_user_sid(&self) -> Result<String, SecretsError> {
+            // SAFETY: token handle is closed on every path after OpenProcessToken
+            // succeeds; TokenUser buffer size comes from GetTokenInformation's
+            // required size; ConvertSidToStringSidW output is LocalFree'd right
+            // after being copied into an owned Rust String.
             unsafe {
+                let to_str = |p: *const u16| -> String {
+                    if p.is_null() {
+                        return String::new();
+                    }
+                    let mut len = 0;
+                    while *p.add(len) != 0 {
+                        len += 1;
+                    }
+                    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+                };
                 let mut token: Handle = ptr::null_mut();
                 if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
                     return Err(SecretsError::NativeBindingUnavailable);
                 }
-                let token = HandleGuard(token);
-                let mut needed = 0u32;
-                GetTokenInformation(token.0, TOKEN_USER_CLASS, ptr::null_mut(), 0, &mut needed);
-                if needed == 0 {
-                    return Err(SecretsError::NativeBindingUnavailable);
-                }
-                let mut buf = vec![0u8; needed as usize];
-                if GetTokenInformation(
-                    token.0,
-                    TOKEN_USER_CLASS,
-                    buf.as_mut_ptr().cast(),
-                    needed,
-                    &mut needed,
-                ) == 0
-                {
-                    return Err(SecretsError::NativeBindingUnavailable);
-                }
-                let tu = &*(buf.as_ptr() as *const TokenUser);
-                sid_to_string(tu.user.sid)
+                let res: Result<String, SecretsError> = (|| -> Result<String, SecretsError> {
+                    let mut needed = 0u32;
+                    GetTokenInformation(token, TOKEN_USER_CLASS, ptr::null_mut(), 0, &mut needed);
+                    if needed == 0 {
+                        return Err(SecretsError::NativeBindingUnavailable);
+                    }
+                    let mut buf = vec![0u8; needed as usize];
+                    if GetTokenInformation(
+                        token,
+                        TOKEN_USER_CLASS,
+                        buf.as_mut_ptr().cast(),
+                        needed,
+                        &mut needed,
+                    ) == 0
+                    {
+                        return Err(SecretsError::NativeBindingUnavailable);
+                    }
+                    let psid = (*(buf.as_ptr() as *const TokenUser)).user.sid;
+                    let mut out: *mut u16 = ptr::null_mut();
+                    if ConvertSidToStringSidW(psid, &mut out) == 0 || out.is_null() {
+                        return Err(SecretsError::Io(format!(
+                            "ConvertSidToStringSidW failed: {}",
+                            last_error()
+                        )));
+                    }
+                    let text = to_str(out);
+                    LocalFree(out.cast());
+                    Ok(text)
+                })();
+                CloseHandle(token);
+                res
             }
         }
 
@@ -1242,7 +1154,21 @@ mod win32 {
             if fs::symlink_metadata(path).is_err() {
                 return Ok(None);
             }
+            // SAFETY: GetNamedSecurityInfoW returns a LocalFree-allocated
+            // security descriptor; SDDL and owner SID strings returned by the
+            // conversion APIs are copied into Rust strings and LocalFree'd
+            // before returning (both on success and failure paths).
             unsafe {
+                let to_str = |p: *const u16| -> String {
+                    if p.is_null() {
+                        return String::new();
+                    }
+                    let mut len = 0;
+                    while *p.add(len) != 0 {
+                        len += 1;
+                    }
+                    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+                };
                 let w = wide_path(path);
                 let mut psid_owner: *mut c_void = ptr::null_mut();
                 let mut sd: *mut c_void = ptr::null_mut();
@@ -1257,12 +1183,14 @@ mod win32 {
                     &mut sd,
                 );
                 if rc != ERROR_SUCCESS || sd.is_null() {
+                    if !sd.is_null() {
+                        LocalFree(sd);
+                    }
                     return Err(acl_err(
                         path,
                         format!("GetNamedSecurityInfoW failed (code {rc})"),
                     ));
                 }
-                let sd_guard = LocalMem(sd);
                 let mut str_ptr: *mut u16 = ptr::null_mut();
                 if ConvertSecurityDescriptorToStringSecurityDescriptorW(
                     sd,
@@ -1273,7 +1201,7 @@ mod win32 {
                 ) == 0
                     || str_ptr.is_null()
                 {
-                    drop(sd_guard);
+                    LocalFree(sd);
                     return Err(acl_err(
                         path,
                         format!(
@@ -1282,19 +1210,23 @@ mod win32 {
                         ),
                     ));
                 }
-                let str_guard = LocalMem(str_ptr.cast());
-                let sddl = from_wide_ptr(str_ptr);
+                let sddl = to_str(str_ptr);
+                LocalFree(str_ptr.cast());
+                let mut owner_sid: Option<String> = None;
+                if !psid_owner.is_null() {
+                    let mut owner_ptr: *mut u16 = ptr::null_mut();
+                    if ConvertSidToStringSidW(psid_owner, &mut owner_ptr) != 0
+                        && !owner_ptr.is_null()
+                    {
+                        owner_sid = Some(to_str(owner_ptr));
+                        LocalFree(owner_ptr.cast());
+                    }
+                }
+                LocalFree(sd);
                 let (owner_from_sd, inheritance_disabled, aces) =
                     parse_security_descriptor_sddl(&sddl);
-                let owner = if psid_owner.is_null() {
-                    owner_from_sd
-                } else {
-                    sid_to_string(psid_owner).unwrap_or(owner_from_sd)
-                };
-                drop(str_guard);
-                drop(sd_guard);
                 Ok(Some(ObjectSecurity {
-                    owner,
+                    owner: owner_sid.unwrap_or(owner_from_sd),
                     inheritance_disabled,
                     aces,
                     is_reparse_point: false,
@@ -1303,11 +1235,54 @@ mod win32 {
         }
 
         fn take_ownership(&self, path: &Path, new_owner: &str) -> Result<(), SecretsError> {
-            enable_take_ownership_privilege();
-            let (_guard, psid) = string_to_sid(new_owner, path)?;
-            let w = wide_path(path);
-            let rc = unsafe {
-                SetNamedSecurityInfoW(
+            // SAFETY: SeTakeOwnershipPrivilege is enabled best-effort on a
+            // short-lived token handle closed in this block; the SID pointer
+            // from ConvertStringSidToSidW is LocalFree'd on every path after
+            // allocation and only passed while valid to SetNamedSecurityInfoW.
+            unsafe {
+                let mut token: Handle = ptr::null_mut();
+                if OpenProcessToken(
+                    GetCurrentProcess(),
+                    TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES,
+                    &mut token,
+                ) != 0
+                    && !token.is_null()
+                {
+                    let mut luid = Luid::default();
+                    let priv_name = wide("SeTakeOwnershipPrivilege");
+                    if LookupPrivilegeValueW(ptr::null(), priv_name.as_ptr(), &mut luid) != 0 {
+                        let mut tp = TokenPrivileges {
+                            privilege_count: 1,
+                            privileges: [LuidAndAttributes {
+                                luid,
+                                attributes: SE_PRIVILEGE_ENABLED,
+                            }],
+                        };
+                        AdjustTokenPrivileges(
+                            token,
+                            0,
+                            &mut tp,
+                            0,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                        );
+                    }
+                    CloseHandle(token);
+                }
+
+                let mut psid: *mut c_void = ptr::null_mut();
+                let owner_w = wide(new_owner);
+                if ConvertStringSidToSidW(owner_w.as_ptr(), &mut psid) == 0 || psid.is_null() {
+                    return Err(acl_err(
+                        path,
+                        format!(
+                            "ConvertStringSidToSidW({new_owner}) failed: {}",
+                            last_error()
+                        ),
+                    ));
+                }
+                let w = wide_path(path);
+                let rc = SetNamedSecurityInfoW(
                     w.as_ptr(),
                     SE_FILE_OBJECT,
                     OWNER_SECURITY_INFORMATION,
@@ -1315,15 +1290,16 @@ mod win32 {
                     ptr::null_mut(),
                     ptr::null_mut(),
                     ptr::null_mut(),
-                )
-            };
-            if rc != ERROR_SUCCESS {
-                return Err(acl_err(
-                    path,
-                    format!("SetNamedSecurityInfoW(owner) failed (code {rc})"),
-                ));
+                );
+                LocalFree(psid);
+                if rc != ERROR_SUCCESS {
+                    return Err(acl_err(
+                        path,
+                        format!("SetNamedSecurityInfoW(owner) failed (code {rc})"),
+                    ));
+                }
+                Ok(())
             }
-            Ok(())
         }
 
         fn set_dacl(
@@ -1333,38 +1309,59 @@ mod win32 {
             inheritance_disabled: bool,
         ) -> Result<(), SecretsError> {
             let sddl = format_dacl_sddl(aces, inheritance_disabled);
-            let (_guard, sd) = sddl_to_sd(&sddl, path)?;
+            let sddl_w = wide(&sddl);
+            // SAFETY: sd comes from ConvertStringSecurityDescriptorToSecurityDescriptorW
+            // and stays alive until SetNamedSecurityInfoW finishes (then LocalFree'd
+            // on every path). pDacl points inside sd and is never freed directly.
             unsafe {
-                let mut present = 0i32;
-                let mut dacl: *mut c_void = ptr::null_mut();
-                let mut defaulted = 0i32;
-                if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0 {
-                    return Err(acl_err(path, "GetSecurityDescriptorDacl failed"));
-                }
-                let mask = DACL_SECURITY_INFORMATION
-                    | if inheritance_disabled {
-                        PROTECTED_DACL_SECURITY_INFORMATION
-                    } else {
-                        UNPROTECTED_DACL_SECURITY_INFORMATION
-                    };
-                let w = wide_path(path);
-                let rc = SetNamedSecurityInfoW(
-                    w.as_ptr(),
-                    SE_FILE_OBJECT,
-                    mask,
+                let mut sd: *mut c_void = ptr::null_mut();
+                if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl_w.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
                     ptr::null_mut(),
-                    ptr::null_mut(),
-                    dacl,
-                    ptr::null_mut(),
-                );
-                if rc != ERROR_SUCCESS {
+                ) == 0
+                    || sd.is_null()
+                {
                     return Err(acl_err(
                         path,
-                        format!("SetNamedSecurityInfoW(dacl) failed (code {rc})"),
+                        format!("invalid SDDL security descriptor: {}", last_error()),
                     ));
                 }
+                let res: Result<(), SecretsError> = (|| -> Result<(), SecretsError> {
+                    let mut present = 0i32;
+                    let mut dacl: *mut c_void = ptr::null_mut();
+                    let mut defaulted = 0i32;
+                    if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0 {
+                        return Err(acl_err(path, "GetSecurityDescriptorDacl failed"));
+                    }
+                    let mask = DACL_SECURITY_INFORMATION
+                        | if inheritance_disabled {
+                            PROTECTED_DACL_SECURITY_INFORMATION
+                        } else {
+                            UNPROTECTED_DACL_SECURITY_INFORMATION
+                        };
+                    let w = wide_path(path);
+                    let rc = SetNamedSecurityInfoW(
+                        w.as_ptr(),
+                        SE_FILE_OBJECT,
+                        mask,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        dacl,
+                        ptr::null_mut(),
+                    );
+                    if rc != ERROR_SUCCESS {
+                        return Err(acl_err(
+                            path,
+                            format!("SetNamedSecurityInfoW(dacl) failed (code {rc})"),
+                        ));
+                    }
+                    Ok(())
+                })();
+                LocalFree(sd);
+                res
             }
-            Ok(())
         }
 
         fn create_file_with_dacl(
@@ -1373,72 +1370,97 @@ mod win32 {
             contents: &[u8],
             aces: &[Ace],
         ) -> Result<(), SecretsError> {
-            // SECURITY_ATTRIBUTES carries the protected DACL at creation
-            // time for a NEW file. For an existing file Windows ignores
-            // lpSecurityDescriptor on open, so SetSecurityInfo on the open
-            // handle applies the protected DACL BEFORE WriteFile writes a
-            // single secret byte — never via inheritance.
+            // SECURITY_ATTRIBUTES carries the protected DACL at creation time
+            // for a NEW file. SetSecurityInfo on the open handle guarantees the
+            // protected DACL before WriteFile writes a single secret byte on
+            // overwrite too — never via inheritance, never via chmod.
             let sddl = format_dacl_sddl(aces, true);
-            let (sd_guard, sd) = sddl_to_sd(&sddl, path)?;
+            let sddl_w = wide(&sddl);
+            // SAFETY: sd lives until after the WriteFile loop and SetSecurityInfo
+            // complete; the file handle is closed and sd LocalFree'd once after
+            // the inner result closure returns on every path.
             unsafe {
-                let mut sa = SecurityAttributes {
-                    n_length: std::mem::size_of::<SecurityAttributes>() as u32,
-                    lp_security_descriptor: sd,
-                    b_inherit_handle: 0,
-                };
-                let w = wide_path(path);
-                let handle = CreateFileW(
-                    w.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    FILE_SHARE_READ,
-                    &mut sa,
-                    CREATE_ALWAYS,
-                    FILE_ATTRIBUTE_NORMAL,
+                let mut sd: *mut c_void = ptr::null_mut();
+                if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl_w.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
                     ptr::null_mut(),
-                );
-                if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                    drop(sd_guard);
+                ) == 0
+                    || sd.is_null()
+                {
                     return Err(acl_err(
                         path,
-                        format!("CreateFileW failed: {}", last_error()),
+                        format!("invalid SDDL security descriptor: {}", last_error()),
                     ));
                 }
-                let hguard = HandleGuard(handle);
-                let mut present = 0i32;
-                let mut dacl: *mut c_void = ptr::null_mut();
-                let mut defaulted = 0i32;
-                if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0 {
-                    drop(sd_guard);
-                    return Err(acl_err(path, "GetSecurityDescriptorDacl failed"));
-                }
-                let rc = SetSecurityInfo(
-                    hguard.0,
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    dacl,
-                    ptr::null_mut(),
-                );
-                drop(sd_guard);
-                if rc != ERROR_SUCCESS {
-                    return Err(acl_err(
-                        path,
-                        format!("SetSecurityInfo(dacl) failed (code {rc})"),
-                    ));
-                }
-                let mut written = 0u32;
-                let mut offset = 0usize;
-                while offset < contents.len() {
-                    let chunk = &contents[offset..];
-                    let len = chunk.len().min(u32::MAX as usize) as u32;
-                    if WriteFile(hguard.0, chunk.as_ptr(), len, &mut written, ptr::null_mut()) == 0
-                    {
-                        return Err(acl_err(path, format!("WriteFile failed: {}", last_error())));
+                let mut handle: Handle = INVALID_HANDLE_VALUE;
+                let res: Result<(), SecretsError> = (|| -> Result<(), SecretsError> {
+                    let mut sa = SecurityAttributes {
+                        n_length: std::mem::size_of::<SecurityAttributes>() as u32,
+                        lp_security_descriptor: sd,
+                        b_inherit_handle: 0,
+                    };
+                    let w = wide_path(path);
+                    handle = CreateFileW(
+                        w.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ,
+                        &mut sa,
+                        CREATE_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL,
+                        ptr::null_mut(),
+                    );
+                    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                        handle = INVALID_HANDLE_VALUE;
+                        return Err(acl_err(
+                            path,
+                            format!("CreateFileW failed: {}", last_error()),
+                        ));
                     }
-                    offset += written as usize;
+                    let mut present = 0i32;
+                    let mut dacl: *mut c_void = ptr::null_mut();
+                    let mut defaulted = 0i32;
+                    if GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0 {
+                        return Err(acl_err(path, "GetSecurityDescriptorDacl failed"));
+                    }
+                    let rc = SetSecurityInfo(
+                        handle,
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        dacl,
+                        ptr::null_mut(),
+                    );
+                    if rc != ERROR_SUCCESS {
+                        return Err(acl_err(
+                            path,
+                            format!("SetSecurityInfo(dacl) failed (code {rc})"),
+                        ));
+                    }
+                    let mut written = 0u32;
+                    let mut offset = 0usize;
+                    while offset < contents.len() {
+                        let chunk = &contents[offset..];
+                        let len = chunk.len().min(u32::MAX as usize) as u32;
+                        if WriteFile(handle, chunk.as_ptr(), len, &mut written, ptr::null_mut())
+                            == 0
+                        {
+                            return Err(acl_err(
+                                path,
+                                format!("WriteFile failed: {}", last_error()),
+                            ));
+                        }
+                        offset += written as usize;
+                    }
+                    Ok(())
+                })();
+                if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
+                    CloseHandle(handle);
                 }
-                Ok(())
+                LocalFree(sd);
+                res
             }
         }
     }
