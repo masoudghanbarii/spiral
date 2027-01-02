@@ -2387,7 +2387,18 @@ fn redact_body_with(
     }
     match std::str::from_utf8(body) {
         Ok(text) => {
-            let redacted = spiral_core::redact::redact(text);
+            // JSON bodies scrub decoded string leaves (so multi-line PEM
+            // blocks, labelled secrets and nested error text go through the
+            // shared diagnostic redactor without breaking JSON syntax);
+            // plain text runs through that same routine directly (#5633).
+            let redacted = if is_json {
+                match serde_json::from_str::<Value>(text) {
+                    Ok(value) => spiral_core::redact::redact_json(&value).to_string(),
+                    Err(_) => spiral_core::redact::redact_diagnostic(text),
+                }
+            } else {
+                spiral_core::redact::redact_diagnostic(text)
+            };
             let clean = match scrubber {
                 Some(s) => s.scrub(&redacted),
                 None => spiral_core::filled_values::scrub_live(&redacted),
@@ -16723,6 +16734,45 @@ mod redaction_tests {
         );
         assert!(!redacted.contains("Q1w2E3r4T5y6"), "the body: {redacted:?}");
         assert_eq!(redacted, r#"{"error":"401 for key [REDACTED]","ok":false}"#);
+    }
+
+    /// Issue #5633: the dashboard / JSON API response boundary scrubs all
+    /// four diagnostic secret categories (provider keys, JWTs, PEM private
+    /// keys, standalone bearer values) and keeps the JSON well-formed.
+    #[test]
+    fn dashboard_and_api_bodies_scrub_all_four_secret_categories() {
+        let log = "401 sk-Q1w2E3r4T5y6U7i8O9p0A1s2D3f4G5h6\n\
+                   Authorization: Bearer bearerTok123456\n\
+                   eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig12345678\n\
+                   -----BEGIN RSA PRIVATE KEY-----\nPEMSECRETBODY123456\n-----END RSA PRIVATE KEY-----";
+        let body = serde_json::json!({ "spans": [{ "attrs": { "stderr": log } }] }).to_string();
+        let out = redact_body(body.as_bytes(), "application/json");
+        let text = String::from_utf8(out).unwrap_or_default();
+        let parsed: Value =
+            serde_json::from_str(&text).expect("redacted response stays valid JSON");
+        let stderr = parsed["spans"][0]["attrs"]["stderr"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(stderr.contains("[REDACTED]"), "{stderr}");
+        for secret in [
+            "Q1w2E3r4T5y6",
+            "bearerTok123456",
+            "sig12345678",
+            "PEMSECRETBODY123456",
+        ] {
+            assert!(!text.contains(secret), "{secret} leaked in {text}");
+        }
+
+        let plain = redact_body(log.as_bytes(), "text/plain");
+        let plain = String::from_utf8(plain).unwrap_or_default();
+        for secret in [
+            "Q1w2E3r4T5y6",
+            "bearerTok123456",
+            "sig12345678",
+            "PEMSECRETBODY123456",
+        ] {
+            assert!(!plain.contains(secret), "{secret} leaked in {plain}");
+        }
     }
 
     /// The same pass over the `text/plain` spelling (the run-log
