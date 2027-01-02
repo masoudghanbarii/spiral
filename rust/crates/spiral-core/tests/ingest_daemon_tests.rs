@@ -702,11 +702,12 @@ fn empty_credential_label_never_consumes_the_following_line() {
         format!("secret:{REDACTED}\nraw-second-line-material")
     );
 
-    // Same rule for `:` with trailing spaces and CRLF endings.
+    // Same rule for `:` with trailing spaces and CRLF endings (`\r` is later
+    // stripped from attrs by `untrusted::clean_attrs`, not crossed).
     let span = detail_span("api_key: \t\r\nsecond_line_untouched");
     assert_eq!(
         detail_text(&span),
-        format!("api_key: \t{REDACTED}\r\nsecond_line_untouched")
+        format!("api_key: \t{REDACTED}\nsecond_line_untouched")
     );
 }
 
