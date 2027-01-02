@@ -283,10 +283,13 @@ fn saturated_workers_fail_open_within_deadline() {
     });
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let hook_gate = Arc::clone(&gate);
+    let blockers_in_hook = Arc::new(AtomicUsize::new(0));
+    let blocker_counter = Arc::clone(&blockers_in_hook);
     let non_block_reads = Arc::new(AtomicUsize::new(0));
     let nb_counter = Arc::clone(&non_block_reads);
     reader.set_before_read_hook(Some(Arc::new(move |path: &Path| {
         if path.file_name().and_then(|s| s.to_str()) == Some("block") {
+            blocker_counter.fetch_add(1, Ordering::SeqCst);
             let (lock, cv) = &*hook_gate;
             let mut released = lock.lock().unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -300,14 +303,35 @@ fn saturated_workers_fail_open_within_deadline() {
         }
     })));
 
+    // Occupy BOTH workers with blocked reads before any `other-*` caller
+    // submits. Otherwise the bounded queue (capacity 4) can fill with
+    // `other-*` jobs before the second `block` caller runs: a worker then
+    // serves a queued `other` path first and bumps `non_block_reads` above 0
+    // (#5965 batch run 53303364120).
     let mut handles = Vec::new();
-    for i in 0..40 {
+    for i in 0..2 {
         let reader = reader.clone();
-        let p = if i < 2 {
-            tmp.path().join(format!("s{i}")).join("block")
-        } else {
-            tmp.path().join(format!("other-{i}"))
-        };
+        let p = tmp.path().join(format!("s{i}")).join("block");
+        handles.push(thread::spawn(move || {
+            let t0 = Instant::now();
+            let result = reader.read(&p, Duration::from_millis(50));
+            assert_eq!(result, None);
+            assert!(t0.elapsed() < Duration::from_secs(1));
+        }));
+    }
+    let stall_deadline = Instant::now() + Duration::from_secs(2);
+    while blockers_in_hook.load(Ordering::SeqCst) < 2 && Instant::now() < stall_deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        blockers_in_hook.load(Ordering::SeqCst),
+        2,
+        "both workers entered the blocking read before queueing other paths"
+    );
+
+    for i in 2..40 {
+        let reader = reader.clone();
+        let p = tmp.path().join(format!("other-{i}"));
         handles.push(thread::spawn(move || {
             let t0 = Instant::now();
             let result = reader.read(&p, Duration::from_millis(50));
