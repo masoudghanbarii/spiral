@@ -237,6 +237,10 @@ jobs:
     steps:
       # Shard jobs skip on master pushes (and `checks` skips on PRs) - a skipped
       # dependency is a pass for the lane that runs; a FAILED one fails here.
+      # A draft skips every shard; on a batch/ branch that would read as a pass.
+      - name: Drafts are never green
+        if: github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'batch/')
+        run: exit 1
       - name: All checks passed
         env:
           FMT: ${{ needs.checks-fmt.result }}
