@@ -15,6 +15,7 @@ pub mod deliveries;
 pub mod executor;
 pub mod github;
 pub mod ingest_github;
+pub mod launch;
 pub mod prober;
 pub mod rotation;
 pub mod runner;

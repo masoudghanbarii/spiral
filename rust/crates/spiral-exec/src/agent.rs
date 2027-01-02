@@ -15,6 +15,11 @@
 
 use crate::github::wait_for;
 use serde_json::Value;
+use spiral_core::factory::PermissionMode;
+use spiral_core::permission::{
+    apply_grant_to_command, build_grant, command_env_snapshot, parse_launch_notes, EnvGrant,
+    GrantStyle, LaunchAttestation,
+};
 use std::io::{Read, Seek};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -131,6 +136,43 @@ pub struct BuilderContext {
     /// keeps the env var unset — an envelope that could not be written
     /// is never a placeholder path.
     pub context_file: Option<String>,
+    /// The resolved launch permission mode (issue #2200). Defaults to
+    /// `ask` — unescalated — when not set by the runner loop.
+    pub permission_mode: PermissionMode,
+    /// The factory version the grant is tagged with (issue #2200).
+    pub factory_version: String,
+    /// The pre-built full-access grant for this attempt (issue #2200),
+    /// `None` for restricted modes. Re-verified against `permission_mode`
+    /// before applying — never applied blindly.
+    pub launch_grant: Option<EnvGrant>,
+    /// Grant delivery style (issue #2200): the daemon uses `Env`.
+    pub grant_style: GrantStyle,
+    /// Raw launch notes from the run spec (issue #2200): validated
+    /// fail-closed before any spawn; unknown notes abort the launch.
+    pub launch_notes: Vec<String>,
+}
+
+/// Validate a [`BuilderContext`]'s launch notes and resolve its effective
+/// mode and grant (issue #2200). Fail closed on unknown launch notes or
+/// mismatched grants: returns `Err` and the caller must not spawn.
+pub(crate) fn context_launch_plan(
+    context: &BuilderContext,
+) -> Result<(PermissionMode, Option<EnvGrant>, GrantStyle), String> {
+    let directives = parse_launch_notes(&context.launch_notes).map_err(|e| e.to_string())?;
+    let mode = match directives.mode_override {
+        Some(note_mode) => context.permission_mode.narrower(note_mode),
+        None => context.permission_mode,
+    };
+    let style = context.grant_style;
+    let grant = if mode.authorizes_full_access() {
+        match context.launch_grant.clone() {
+            Some(g) if g.mode.authorizes_full_access() => Some(g),
+            _ => build_grant(mode, &context.factory_version, context.run, style),
+        }
+    } else {
+        None
+    };
+    Ok((mode, grant, style))
 }
 
 /// One agent model behind a trait (issue #29): the prompt in, the
@@ -162,6 +204,14 @@ pub trait AgentRunner {
     /// read by [`AgentRunner::run_build`]. A no-op default: callers that
     /// never `run_build` never set it.
     fn set_builder_context(&self, _context: BuilderContext) {}
+
+    /// The verified launch-permission attestation of the most recent
+    /// builder spawn (issue #2200), computed from the environment/args
+    /// the spawned child actually received — never an unverified intent.
+    /// `None` before any successful spawn.
+    fn last_launch_attestation(&self) -> Option<LaunchAttestation> {
+        None
+    }
 
     /// The empty-run gate's commit count (issue #177): how many
     /// commits the run's worktree holds beyond the checkout's base.
@@ -196,6 +246,8 @@ pub struct OpenCodeRunner {
     /// The current builder context, set per job (issue #41): shared by
     /// clones through the mutex, replaced before every job.
     context: std::sync::Mutex<Option<BuilderContext>>,
+    /// Last spawned builder's verified grant attestation (issue #2200).
+    last_attestation: std::sync::Mutex<Option<LaunchAttestation>>,
 }
 
 impl Default for OpenCodeRunner {
@@ -204,6 +256,7 @@ impl Default for OpenCodeRunner {
             binary: DEFAULT_BINARY.into(),
             home: None,
             context: std::sync::Mutex::new(None),
+            last_attestation: std::sync::Mutex::new(None),
         }
     }
 }
@@ -219,6 +272,7 @@ impl OpenCodeRunner {
                 binary: path,
                 home: Some(home.to_path_buf()),
                 context: std::sync::Mutex::new(None),
+                last_attestation: std::sync::Mutex::new(None),
             },
             _ => Self {
                 home: Some(home.to_path_buf()),
@@ -234,6 +288,7 @@ impl OpenCodeRunner {
             binary: binary.into(),
             home: None,
             context: std::sync::Mutex::new(None),
+            last_attestation: std::sync::Mutex::new(None),
         }
     }
 
@@ -304,6 +359,16 @@ impl AgentRunner for OpenCodeRunner {
         if let Ok(mut slot) = self.context.lock() {
             *slot = Some(context);
         }
+        if let Ok(mut att) = self.last_attestation.lock() {
+            *att = None;
+        }
+    }
+
+    fn last_launch_attestation(&self) -> Option<LaunchAttestation> {
+        self.last_attestation
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
     }
 
     fn run_build(
@@ -314,7 +379,14 @@ impl AgentRunner for OpenCodeRunner {
         prompt: &str,
         timeout_s: u64,
     ) -> Result<AgentExit, AgentError> {
+        if let Ok(mut att) = self.last_attestation.lock() {
+            *att = None;
+        }
         let context = self.builder_context()?;
+        // Fail closed on unknown launch notes (issue #2200) BEFORE any
+        // log file or child process is created.
+        let (perm_mode, grant, grant_style) = context_launch_plan(&context)
+            .map_err(|e| AgentError::Spawn(format!("launch aborted: {e}")))?;
         // The transcript everything the child says lands in: the run log
         // under `<home>/runs`, the name the loop computed for its spans.
         let home = self
@@ -349,6 +421,29 @@ impl AgentRunner for OpenCodeRunner {
         if !model.is_empty() {
             cmd.arg("-m").arg(model);
         }
+        builder_env(&mut cmd, model, &self.binary, &context, &home);
+        // Issue #102: the builder's child never inherits the parent's
+        // credential-shaped variables (OAuth tokens, key vars, master
+        // keys) — the runner sanitizes before spawning.
+        crate::credproxy::strip_credential_env(&mut cmd);
+        // Launch-permission grant layer (issue #2200): scrub every
+        // permission-bearing env key (case-insensitively, ambient and
+        // explicit) first, then apply the intended grant LAST so scrubbing
+        // cannot delete it. Restricted modes get scrub-only, so an ambient
+        // SPIRAL_PERMISSION_MODE / FULL_ACCESS cannot leak in. The prompt
+        // is appended last, after any arg-style grant flags.
+        let mut applied_args: Vec<String> = Vec::new();
+        if grant_style == GrantStyle::Arg {
+            apply_grant_to_command(&mut cmd, None);
+            if let Some(g) = grant.as_ref().filter(|g| g.mode.authorizes_full_access()) {
+                cmd.arg("--permission-mode")
+                    .arg(g.mode.as_str())
+                    .arg("--grant-id")
+                    .arg(&g.grant_id);
+            }
+        } else {
+            apply_grant_to_command(&mut cmd, grant.as_ref());
+        }
         cmd.arg(prompt)
             .current_dir(repo_dir)
             .stdin(Stdio::null())
@@ -360,11 +455,10 @@ impl AgentRunner for OpenCodeRunner {
                 log.try_clone()
                     .map_err(|e| AgentError::Spawn(e.to_string()))?,
             );
-        builder_env(&mut cmd, model, &self.binary, &context, &home);
-        // Issue #102: the builder's child never inherits the parent's
-        // credential-shaped variables (OAuth tokens, key vars, master
-        // keys) — the runner sanitizes before spawning.
-        crate::credproxy::strip_credential_env(&mut cmd);
+        applied_args.extend(
+            cmd.get_args()
+                .filter_map(|a| a.to_str().map(str::to_string)),
+        );
 
         // Own process group: the timeout kills the agent's whole tree,
         // not just the leader (the daemon's spawn, issue #41).
@@ -379,6 +473,28 @@ impl AgentRunner for OpenCodeRunner {
         let outcome = match spawn {
             Err(e) => Err(AgentError::Spawn(e.to_string())),
             Ok(mut child) => {
+                // Compute the attestation from the environment/args the
+                // spawned child ACTUALLY received — a grant scrubbed away
+                // or never spawned is never reported as live (issue #2200).
+                let child_env = command_env_snapshot(&cmd);
+                let attestation = match grant_style {
+                    GrantStyle::Env => LaunchAttestation::for_env(
+                        perm_mode,
+                        grant.as_ref(),
+                        &child_env,
+                        &context.factory_version,
+                        grant_style,
+                    ),
+                    GrantStyle::Arg => LaunchAttestation::for_args(
+                        perm_mode,
+                        grant.as_ref(),
+                        &applied_args,
+                        &context.factory_version,
+                    ),
+                };
+                if let Ok(mut slot) = self.last_attestation.lock() {
+                    *slot = Some(attestation);
+                }
                 let pid = child.id();
                 let finished = wait_for(
                     Duration::from_secs(timeout_s),
@@ -584,7 +700,7 @@ fn builder_env(
 /// the group the child leads when it spawned with
 /// [`std::os::unix::process::CommandExt::process_group`]` `(0). Outside
 /// unix: kill the child itself.
-fn kill_group(pid: u32, term: bool) {
+pub(crate) fn kill_group(pid: u32, term: bool) {
     #[cfg(unix)]
     {
         let signal = if term { "-TERM" } else { "-KILL" };
@@ -755,6 +871,8 @@ pub struct FakeAgentRunner {
     /// The count `worktree_commit_count` answers with (issue #177);
     /// `None` is the unreadable worktree the gate fails open on.
     worktree_commits: Option<u64>,
+    /// Last simulated builder spawn's grant attestation (issue #2200).
+    last_attestation: std::cell::RefCell<Option<LaunchAttestation>>,
 }
 
 impl FakeAgentRunner {
@@ -835,6 +953,11 @@ impl AgentRunner for FakeAgentRunner {
 
     fn set_builder_context(&self, context: BuilderContext) {
         *self.pending_context.borrow_mut() = Some(context);
+        *self.last_attestation.borrow_mut() = None;
+    }
+
+    fn last_launch_attestation(&self) -> Option<LaunchAttestation> {
+        self.last_attestation.borrow().clone()
     }
 
     fn run_build(
@@ -845,10 +968,13 @@ impl AgentRunner for FakeAgentRunner {
         prompt: &str,
         timeout_s: u64,
     ) -> Result<AgentExit, AgentError> {
+        *self.last_attestation.borrow_mut() = None;
         self.build_calls.set(self.build_calls.get() + 1);
         let context = self.pending_context.borrow_mut().take().unwrap_or_default();
+        let (perm_mode, grant, grant_style) = context_launch_plan(&context)
+            .map_err(|e| AgentError::Spawn(format!("launch aborted: {e}")))?;
         self.builder_calls.borrow_mut().push(BuilderCall {
-            context,
+            context: context.clone(),
             model: model.into(),
             prompt: prompt.into(),
             repo_dir: repo_dir.to_string_lossy().into_owned(),
@@ -858,6 +984,27 @@ impl AgentRunner for FakeAgentRunner {
         if let Some(error) = self.build_errors.get(model) {
             return Err(error.clone());
         }
+        let mut sim_args: Vec<String> = vec!["run".to_string()];
+        if grant_style == GrantStyle::Arg {
+            spiral_core::permission::apply_arg_grant(&mut sim_args, grant.as_ref());
+        }
+        let sim_env = spiral_core::permission::apply_grant_env(&[], grant.as_ref());
+        let attestation = match grant_style {
+            GrantStyle::Env => LaunchAttestation::for_env(
+                perm_mode,
+                grant.as_ref(),
+                &sim_env,
+                &context.factory_version,
+                grant_style,
+            ),
+            GrantStyle::Arg => LaunchAttestation::for_args(
+                perm_mode,
+                grant.as_ref(),
+                &sim_args,
+                &context.factory_version,
+            ),
+        };
+        *self.last_attestation.borrow_mut() = Some(attestation);
         let code = self.build_exits.get(model).copied().unwrap_or(0);
         Ok(AgentExit {
             code,
@@ -893,6 +1040,7 @@ mod tests {
             issue_url: url,
             labels: labels.iter().map(|l| (*l).to_string()).collect(),
             context_file: None,
+            ..Default::default()
         }
     }
 

@@ -49,6 +49,129 @@ impl fmt::Display for Mode {
     }
 }
 
+/// Launch permission mode for a coding-agent run (issue #2200), resolved
+/// from the factory definition plus a per-issue override. Only
+/// [`PermissionMode::FullAccess`] authorizes the full-access launch
+/// environment overlay; every other mode runs unescalated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum PermissionMode {
+    /// The agent asks before privileged actions (the safe default).
+    #[default]
+    #[serde(rename = "ask")]
+    Ask,
+    /// Read-only access, no privileged writes.
+    #[serde(rename = "read-only")]
+    ReadOnly,
+    /// No tool execution.
+    #[serde(rename = "tool-free")]
+    ToolFree,
+    /// Model discovery only.
+    #[serde(rename = "model-discovery")]
+    ModelDiscovery,
+    /// Full-access launch environment and tool permissions.
+    #[serde(rename = "full-access")]
+    FullAccess,
+}
+
+impl PermissionMode {
+    /// The canonical lowercase spelling used on spans, env and relay tags.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PermissionMode::Ask => "ask",
+            PermissionMode::ReadOnly => "read-only",
+            PermissionMode::ToolFree => "tool-free",
+            PermissionMode::ModelDiscovery => "model-discovery",
+            PermissionMode::FullAccess => "full-access",
+        }
+    }
+
+    /// Parse a mode name (`ask`, `read-only`, `tool-free`,
+    /// `model-discovery`, `full-access`; `_` accepted for `-`, ASCII
+    /// case-insensitive). Anything else is `None` — callers fail closed.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "ask" => Some(PermissionMode::Ask),
+            "read-only" => Some(PermissionMode::ReadOnly),
+            "tool-free" => Some(PermissionMode::ToolFree),
+            "model-discovery" => Some(PermissionMode::ModelDiscovery),
+            "full-access" => Some(PermissionMode::FullAccess),
+            _ => None,
+        }
+    }
+
+    /// Whether this mode authorizes the full-access launch grant.
+    pub fn authorizes_full_access(self) -> bool {
+        matches!(self, PermissionMode::FullAccess)
+    }
+
+    /// Restrictiveness rank (lower is more restricted). Used to combine
+    /// multiple overrides so a later override can never escalate.
+    pub fn restrictiveness_rank(self) -> u8 {
+        match self {
+            PermissionMode::ModelDiscovery => 0,
+            PermissionMode::ToolFree => 1,
+            PermissionMode::ReadOnly => 2,
+            PermissionMode::Ask => 3,
+            PermissionMode::FullAccess => 4,
+        }
+    }
+
+    /// The more restrictive of two modes — combining overrides never
+    /// escalates a run past what either override allowed.
+    pub fn narrower(self, other: Self) -> Self {
+        if self.restrictiveness_rank() <= other.restrictiveness_rank() {
+            self
+        } else {
+            other
+        }
+    }
+}
+
+impl fmt::Display for PermissionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Resolve the effective launch permission mode from the factory's
+/// `modes.intake` capability and an optional per-issue override.
+///
+/// Base mapping: `off` -> `ask`, `shadow` -> `read-only`, `on` ->
+/// `full-access`. A restricted per-issue override always narrows the run
+/// to that restricted mode; a `full-access` override is honored only when
+/// the factory's `intake` capability is itself `on`, and otherwise fails
+/// closed to `ask` — an issue label can never escalate an off/shadow
+/// factory to full access.
+pub fn resolve_permission_mode(
+    factory: &Factory,
+    override_mode: Option<PermissionMode>,
+) -> PermissionMode {
+    resolve_permission_mode_for(factory.modes.intake, override_mode)
+}
+
+/// The [`resolve_permission_mode`] rule over a single capability [`Mode`],
+/// for callers that hold the mode as data (`modes_map` strings).
+pub fn resolve_permission_mode_for(
+    intake_mode: Mode,
+    override_mode: Option<PermissionMode>,
+) -> PermissionMode {
+    match override_mode {
+        None => match intake_mode {
+            Mode::Off => PermissionMode::Ask,
+            Mode::Shadow => PermissionMode::ReadOnly,
+            Mode::On => PermissionMode::FullAccess,
+        },
+        Some(PermissionMode::FullAccess) => {
+            if intake_mode == Mode::On {
+                PermissionMode::FullAccess
+            } else {
+                PermissionMode::Ask
+            }
+        }
+        Some(restricted) => restricted,
+    }
+}
+
 /// The `[modes]` table of `factory.toml` (ADR-0001 D10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

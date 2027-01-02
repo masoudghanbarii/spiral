@@ -25,8 +25,13 @@ use crate::github::GitHub;
 use spiral_core::assignment::Assignment;
 use spiral_core::capabilities::{EffortLevel, EffortPolicy, ModelCatalog};
 use spiral_core::context::ContextPropagationConfig;
+use spiral_core::factory::{Mode, PermissionMode};
 use spiral_core::intake::IntakeJob;
 use spiral_core::lifecycle::iso;
+use spiral_core::permission::{
+    mode_switch_action, resolve_job_launch, stamp_span_attestation, tag_relay, LaunchAttestation,
+    ModeSwitchAction, ResolvedJobLaunch,
+};
 use spiral_core::runner::{
     agent_exit_span, display_model, empty_run_span, model_retry_span, next_model,
     render_builder_prompt, report_comment, run_elapsed_warning_span, run_finished_span,
@@ -436,6 +441,66 @@ pub fn run_one(
         return RunOutcome::NoCheckout { repo: repo_full };
     };
 
+    // Launch-permission resolution (issue #2200): resolve the effective
+    // mode from the factory's intake capability mode plus per-issue
+    // overrides, and validate launch notes BEFORE any credential lease,
+    // sandbox, label, comment or agent process is acquired. Unknown or
+    // malformed launch notes / permission modes FAIL CLOSED here: no
+    // grant applied, no agent spawned, run recorded failed.
+    let intake_mode = match config
+        .context
+        .capability_modes
+        .get("intake")
+        .map(String::as_str)
+    {
+        Some("on") => Mode::On,
+        Some("shadow") => Mode::Shadow,
+        _ => Mode::Off,
+    };
+    let empty_spec = serde_json::Value::Object(serde_json::Map::new());
+    let spec_payload = job.payload.as_ref().unwrap_or(&empty_spec);
+    let spec_labels = BuilderJob::from_payload(item, &job.event, spec_payload).labels;
+    let launch_plan: ResolvedJobLaunch =
+        match resolve_job_launch(intake_mode, &spec_labels, spec_payload) {
+            Ok(plan) => plan,
+            Err(err) => {
+                let ts = iso(Some(now())).unwrap_or_default();
+                let transcript = run_log_name(item, run, &ts);
+                let factory_v = config.factory_version.as_str();
+                let tag = tag_relay(None, PermissionMode::Ask, factory_v);
+                let mut att = LaunchAttestation::unescalated(
+                    PermissionMode::Ask,
+                    factory_v,
+                    spiral_core::permission::GrantStyle::Env,
+                );
+                att.relay_tag = tag;
+                att.aborted_reason = Some(err.to_string());
+                let mut started = run_started_span(
+                    item,
+                    run,
+                    &job.event,
+                    &job.action,
+                    &config.chain,
+                    &transcript,
+                    &ts,
+                    factory_v,
+                    pinned.map(|p| p.agent_id.as_str()),
+                    None,
+                    job.owner.as_deref(),
+                );
+                stamp_span_attestation(&mut started, &att);
+                append(store, &started);
+                let mut finished =
+                    run_finished_span(run, "failed", None, None, None, 0.0, &ts, factory_v);
+                stamp_span_attestation(&mut finished, &att);
+                append(store, &finished);
+                return RunOutcome::Finished {
+                    run,
+                    status: "failed".to_string(),
+                };
+            }
+        };
+
     // The credential lease (issue #102): each agent run requests a
     // lease before starting. A refused lease never starts the run —
     // no span, no label, no comment, and nothing orphaned (the
@@ -561,22 +626,33 @@ pub fn run_one(
         None => &serde_json::Value::Object(empty),
     };
     let material = BuilderJob::from_payload(item, &job.event, payload);
-    append(
-        store,
-        &run_started_span(
-            item,
-            run,
-            &job.event,
-            &job.action,
-            &config.chain,
-            &transcript,
-            &ts0,
-            version,
-            pinned.map(|p| p.agent_id.as_str()),
-            material.issue_url.as_deref(),
-            job.owner.as_deref(),
-        ),
+    let grant_style = launch_plan.style;
+    let run_grant = launch_plan.grant(version, run);
+    let run_attestation = LaunchAttestation {
+        mode: launch_plan.mode,
+        grant_id: run_grant.as_ref().map(|g| g.grant_id.clone()),
+        relay_tag: tag_relay(run_grant.as_ref(), launch_plan.mode, version),
+        escalated: run_grant.is_some() && launch_plan.mode.authorizes_full_access(),
+        grant_style,
+        restarted: false,
+        verified: false,
+        aborted_reason: None,
+    };
+    let mut started_span = run_started_span(
+        item,
+        run,
+        &job.event,
+        &job.action,
+        &config.chain,
+        &transcript,
+        &ts0,
+        version,
+        pinned.map(|p| p.agent_id.as_str()),
+        material.issue_url.as_deref(),
+        job.owner.as_deref(),
     );
+    stamp_span_attestation(&mut started_span, &run_attestation);
+    append(store, &started_span);
 
     // In-flight visibility, warn-only like the daemon's apply.
     let _ = github.add_label(&repo_full, item.issue, &config.home.label);
@@ -692,6 +768,9 @@ pub fn run_one(
     let mut started: Option<(String, Option<String>)> = None;
     let mut started_effort: Option<EffortLevel> = None;
     let mut warned_minutes = 0u64;
+    let mut live_mode = launch_plan.mode;
+    let mut last_attestation =
+        LaunchAttestation::unescalated(launch_plan.mode, version, grant_style);
     while let Some(model) = next_model(&config.chain, attempts) {
         attempts += 1;
         // The renewal checkpoint (issue #114): the token is renewed at
@@ -799,6 +878,13 @@ pub fn run_one(
                 version,
             ),
         );
+        // Restart semantics per grant style (issue #2200): env-only
+        // grants restart on a mode switch rather than mutating env in
+        // place; arg grants may continue live.
+        let switch_action = mode_switch_action(grant_style, live_mode, launch_plan.mode);
+        let restarted_on_switch = switch_action == ModeSwitchAction::Restart;
+        live_mode = launch_plan.mode;
+        let attempt_grant = launch_plan.grant(version, run);
         agent.set_builder_context(crate::agent::BuilderContext {
             run,
             repo: repo_full.clone(),
@@ -817,6 +903,11 @@ pub fn run_one(
             // payload path when the JSON wrote, unset when it did not
             // — never a placeholder.
             context_file: context_file.clone(),
+            permission_mode: launch_plan.mode,
+            factory_version: version.to_string(),
+            launch_grant: attempt_grant,
+            grant_style,
+            launch_notes: launch_plan.notes.clone(),
         });
         // The sandbox heartbeat (issue #122): between the attempts the
         // lease is re-checked — a sandbox running out of life mid-run
@@ -881,22 +972,36 @@ pub fn run_one(
         let applied = enforced.applied();
         let effort_text = applied.map(EffortLevel::as_str);
         let ts = iso(Some(now())).unwrap_or_default();
-        append(
-            store,
-            &agent_exit_span(
-                item,
-                attempts - 1,
-                &display,
-                code,
-                duration_s,
-                session.as_deref(),
-                effort_text,
-                terminating_signal,
-                terminator.as_deref(),
-                &ts,
-                version,
-            ),
+        // Only the child's verified post-spawn attestation may claim a
+        // grant (issue #2200): a spawn failure, dropped overlay or a
+        // runner that cannot verify reports non-escalated with null grant.
+        let mut attempt_att = agent.last_launch_attestation().unwrap_or_else(|| {
+            LaunchAttestation::unescalated(launch_plan.mode, version, grant_style)
+        });
+        if restarted_on_switch && attempt_att.verified {
+            attempt_att.restarted = true;
+        }
+        if attempt_att.grant_id.is_some() {
+            last_attestation = attempt_att.clone();
+        } else {
+            last_attestation =
+                LaunchAttestation::unescalated(launch_plan.mode, version, grant_style);
+        }
+        let mut exit_span = agent_exit_span(
+            item,
+            attempts - 1,
+            &display,
+            code,
+            duration_s,
+            session.as_deref(),
+            effort_text,
+            terminating_signal,
+            terminator.as_deref(),
+            &ts,
+            version,
         );
+        stamp_span_attestation(&mut exit_span, &attempt_att);
+        append(store, &exit_span);
         tried.push((display.clone(), code));
 
         // The soft watchdog, at the whole ten-minute marks the attempt
@@ -1077,19 +1182,22 @@ pub fn run_one(
             ),
         );
     }
-    append(
-        store,
-        &run_finished_span(
-            run,
-            &status,
-            model.as_deref(),
-            session.as_deref(),
-            started_effort.map(EffortLevel::as_str),
-            t_end - job.queued_epoch,
-            &ts,
-            version,
-        ),
+    let mut finished_span = run_finished_span(
+        run,
+        &status,
+        model.as_deref(),
+        session.as_deref(),
+        started_effort.map(EffortLevel::as_str),
+        t_end - job.queued_epoch,
+        &ts,
+        version,
     );
+    if attempts == 0 {
+        stamp_span_attestation(&mut finished_span, &run_attestation);
+    } else {
+        stamp_span_attestation(&mut finished_span, &last_attestation);
+    }
+    append(store, &finished_span);
 
     // The sandbox's reclaim (issue #122): in every outcome — success,
     // failure or timeout — the lease is torn down and the sandbox goes

@@ -84,6 +84,7 @@ fn call(runner: &OpenCodeRunner, timeout_s: u64) -> spiral_exec::agent::AgentExi
         issue_url: Some("https://github.com/masoudghanbarii/spiral/issues/145".into()),
         labels: vec![],
         context_file: Some(String::new()),
+        ..Default::default()
     });
     runner
         .run_build(
