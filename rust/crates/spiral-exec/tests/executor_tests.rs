@@ -215,6 +215,7 @@ fn factory() -> Factory {
         },
         target: Vec::new(),
         quality_budget: None,
+        watchdog: Default::default(),
     }
 }
 

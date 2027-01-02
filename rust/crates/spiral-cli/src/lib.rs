@@ -35,3 +35,4 @@ pub mod test_support;
 pub mod triggers;
 pub mod update;
 pub mod verify;
+pub mod watchdog;

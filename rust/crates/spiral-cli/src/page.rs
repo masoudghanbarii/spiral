@@ -39,7 +39,7 @@ button.rbtn:disabled{cursor:not-allowed;color:var(--dim);opacity:.55}
 timeline{font-size:11px}
 </style></head><body>
 <h1>issue-agent — lifecycle</h1>
-<div class="sub">local · loopback 127.0.0.1 only · refreshes every 5s · <span id="refreshed">—</span></div>
+<div class="sub">local · loopback 127.0.0.1 only · refreshes every 5s · <span id="progressAge" title="main-process last-progress age">last progress —</span> · <span id="refreshed">—</span></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
@@ -116,6 +116,12 @@ if(d.parse_errors>0)bars.push('<div class="warnbar">⚠ '+esc(d.parse_errors)+
 const s=d.stream||{};
 if(s.health==='down')bars.push('<div class="warnbar">⚠ smee stream down — gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+shortIso(s.last_error)+')':'')+'</div>');
+const wd=d.watchdog||{};
+const pAge=(d.progress_age_seconds!=null?d.progress_age_seconds:wd.progress_age_seconds);
+const paEl=document.getElementById('progressAge');
+if(paEl)paEl.textContent='last progress '+(pAge!=null?fmtS(Math.round(pAge)):'—')+' ago';
+const stallMsg=d.stall_banner||(wd.notice&&wd.notice.message)||(wd.stalled?(wd.message||'main process stalled'):null);
+if(stallMsg)bars.unshift('<div class="warnbar" id="stallBanner" role="alert" style="border-color:var(--bad);color:var(--bad)">⚠ STALL: '+esc(stallMsg)+(wd.progress_age_seconds!=null?' (last progress '+fmtS(Math.round(wd.progress_age_seconds))+' ago)':'')+'</div>');
 document.getElementById('warnbar').innerHTML=bars.join('');
 const inf=document.getElementById('inflight');
 if(!d.in_flight.length)inf.innerHTML='<span class="dim">idle — no agent running</span>';

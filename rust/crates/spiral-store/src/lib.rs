@@ -14,6 +14,7 @@ pub mod ingest;
 pub mod intake_claims;
 pub mod migrate;
 pub mod owner_directory;
+pub mod progress;
 pub mod provenance;
 pub mod regressions;
 pub mod run_logs;

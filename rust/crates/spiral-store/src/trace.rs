@@ -150,6 +150,12 @@ impl TraceStore {
     /// created with mode `0600` on first append, its directory with
     /// `0700` (ADR-0001 D12).
     pub fn append(&self, span: &Span) -> io::Result<AppendStatus> {
+        // Progress heartbeat (issue #4420): every span append is forward
+        // progress, except the watchdog's own stall records, which must
+        // never reset a wedged process's progress age.
+        if span.attrs.get("watchdog_record").and_then(|v| v.as_bool()) != Some(true) {
+            crate::progress::global().touch_loop();
+        }
         // Nothing malformed may reach a file: a later read would count the
         // line as an error, so reject it here instead.
         span.validate()
@@ -180,7 +186,44 @@ impl TraceStore {
             })?;
         file.write_all(to_line(span).as_bytes())?;
         file.write_all(b"\n")?;
+        file.flush()?;
         Ok(AppendStatus::Appended)
+    }
+
+    /// Flush (`fsync`) every span file in the trace store to disk (issue
+    /// #4420). Called by the watchdog before a controlled self-restart so
+    /// the synthesized stall span and stack sample survive the restart.
+    pub fn flush(&self) -> io::Result<()> {
+        let traces_dir = self.home.join(TRACES);
+        let mut first_err: Option<io::Error> = None;
+        let sync_file = |path: &Path| -> io::Result<()> {
+            let f = fs::OpenOptions::new().append(true).open(path)?;
+            f.sync_all()
+        };
+        if let Ok(dirs) = fs::read_dir(&traces_dir) {
+            for dir in dirs.flatten() {
+                let dir_path = dir.path();
+                if !dir_path.is_dir() {
+                    continue;
+                }
+                if let Ok(files) = fs::read_dir(&dir_path) {
+                    for file in files.flatten() {
+                        let path = file.path();
+                        if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+                            if let Err(e) = sync_file(&path) {
+                                if first_err.is_none() {
+                                    first_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// Whether a parsed span in the file already carries this id. Lines

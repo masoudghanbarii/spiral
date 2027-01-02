@@ -139,5 +139,6 @@ fn test_factory() -> Factory {
             reviewers: vec![],
         }],
         quality_budget: None,
+        watchdog: Default::default(),
     }
 }

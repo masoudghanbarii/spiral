@@ -692,7 +692,43 @@ pub fn collect_payload(options: &Options) -> Value {
             );
         }
     }
+    // Progress heartbeat & stall notice (issue #4420): the JSON API and
+    // dashboard always carry the main-process last-progress age and any
+    // active stall banner/notice.
+    let watchdog = crate::watchdog::live_watchdog_payload(None);
+    if let Some(o) = payload.as_object_mut() {
+        let stalled = watchdog.get("stalled").and_then(|v| v.as_bool()) == Some(true);
+        o.insert("watchdog".into(), watchdog.clone());
+        o.insert(
+            "progress_age_seconds".into(),
+            watchdog["progress_age_seconds"].clone(),
+        );
+        o.insert(
+            "last_progress_age_seconds".into(),
+            watchdog["last_progress_age_seconds"].clone(),
+        );
+        o.insert("stall_notice".into(), watchdog["notice"].clone());
+        o.insert(
+            "stall_banner".into(),
+            if stalled {
+                watchdog["message"].clone()
+            } else {
+                Value::Null
+            },
+        );
+    }
     payload
+}
+
+/// GET /api/watchdog (issue #4420): last-progress age, thresholds, active
+/// stall notice and latest persisted stall span.
+fn api_watchdog() -> Vec<u8> {
+    let payload = crate::watchdog::live_watchdog_payload(None);
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
 }
 
 // --------------------------------------------------------------------------
@@ -2827,6 +2863,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
     };
     match (method, path) {
         ("GET", "/api/lifecycle") => resource_route("lifecycle"),
+        ("GET", "/api/watchdog") => resource_route("lifecycle"),
         ("GET", "/api/workitems") => resource_route("workitems"),
         ("GET", "/api/scorecards") => resource_route("scorecards"),
         ("GET", "/api/experiments") => resource_route("experiments"),
@@ -3339,6 +3376,9 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
     let Some(request) = parse_request(&mut stream) else {
         return;
     };
+    // Progress heartbeat (issue #4420): every dashboard request handler
+    // touches the shared progress timestamp.
+    spiral_store::progress::global().touch();
     // The path routes, the query string parameterises (`/api/metrics`,
     // issue #36); every other route ignores it as before.
     let (path, query) = match request.path.split_once('?') {
@@ -3427,6 +3467,8 @@ fn handle_conn(mut stream: TcpStream, options: &Options, retry_guard: &RetryGuar
         }
     } else if path == "/api/lifecycle" {
         api_lifecycle(options)
+    } else if path == "/api/watchdog" {
+        api_watchdog()
     } else if path == "/api/workitems" {
         // The field gate rides the caller's credential (issue #124):
         // every permission-mapped route computed one above, so the None
