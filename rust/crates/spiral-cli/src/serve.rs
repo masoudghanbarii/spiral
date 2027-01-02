@@ -877,7 +877,7 @@ pub fn collect_payload(options: &Options) -> Value {
         journal_fault::report(Path::new(path), reason);
         faults.push(json!({"path": path, "reason": reason}));
     };
-    let texts: Vec<String> = log_paths
+    let mut texts: Vec<String> = log_paths
         .iter()
         .map(|p| {
             try_read_text_tail(p, READ_TAIL_BYTES).unwrap_or_else(|e| {
@@ -886,6 +886,40 @@ pub fn collect_payload(options: &Options) -> Value {
             })
         })
         .collect();
+    // Reconciled in-flight runs (issue #841): items whose fold carries a live
+    // `resumed` admission surface in run pairing, the queue snapshot, stream
+    // health and the assignment map with their resumed marker.
+    if let Ok(store) = TraceStore::open(spiral_home()) {
+        if let Ok(items) = store.list_items() {
+            let mut lines = String::new();
+            for item in items {
+                let spans = store.read_item(&item).spans;
+                let view = spiral_core::state::fold(&spans);
+                if view.resumed {
+                    if let Some(rid) = view.runs.last() {
+                        lines.push_str(
+                            &json!({
+                                "kind": "run_resumed",
+                                "ts": spiral_core::lifecycle::iso(Some(now)).unwrap_or_default(),
+                                "run_id": rid,
+                                "repo": format!("{}/{}", item.owner, item.repo),
+                                "issue": item.issue,
+                                "event": "reconcile",
+                                "action": "resumed",
+                                "call_id": view.resumed_call_id,
+                                "resumed": true,
+                            })
+                            .to_string(),
+                        );
+                        lines.push('\n');
+                    }
+                }
+            }
+            if !lines.is_empty() {
+                texts.push(lines);
+            }
+        }
+    }
     let ledger_path = ledger_path_from(&ledger_sources);
     let ledger_data = load_ledger(ledger_path.as_deref()).unwrap_or_else(|reason| {
         let path = ledger_path.as_deref().unwrap_or_default();

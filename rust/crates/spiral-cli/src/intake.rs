@@ -200,6 +200,34 @@ pub fn run_with(home: &Path, repo_root: &Path, flags: &[String]) -> i32 {
         }
     };
 
+    // Restart reconciliation (issue #841): bounded pass over the durable
+    // dispatch roster BEFORE the runner queue accepts any new job or intake
+    // stream. Resurrects only verified live exact-bound child runs, defers on
+    // retryable metadata read failures, never resurrects explicit kills, and
+    // applies pending drained spans once after reconciliation.
+    match spiral_store::inflight_roster::run_reconciliation(
+        &store,
+        &version,
+        serve::system_now_f64(),
+    ) {
+        Ok(report)
+            if report.resurrected_count() > 0
+                || report.parked_unknown > 0
+                || report.deferred > 0
+                || report.refused_killed > 0 =>
+        {
+            eprintln!(
+                "spiral intake: restart reconciliation resumed {} run(s), deferred {}, unknown-parked {}, refused killed {}",
+                report.resurrected_count(),
+                report.deferred,
+                report.parked_unknown,
+                report.refused_killed
+            );
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("spiral intake: restart reconciliation failed: {e}"),
+    }
+
     // The load's plugin verdict (issue #293), recorded only for a
     // definition that carries references: the checked count and every
     // error whole on the attrs (the same whole-detail posture every

@@ -548,6 +548,25 @@ pub struct ItemView {
     /// supersession token an approval must carry to satisfy the gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_token: Option<String>,
+    /// A reconciled run re-entered live via the `run_resumed` transition
+    /// (issue #841) and has not since finished. Consumed by the desktop
+    /// fleet list as a distinct resumed marker.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resumed: bool,
+    /// Exact call identifier of the resumed binding (`attrs.call_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed_call_id: Option<String>,
+    /// Marked stopped by a restart rather than by a run outcome; stays on
+    /// the GitHub polling schedule past the activation grace window.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restart_stopped: bool,
+    /// Timestamp of the restart-stopped marker span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_stopped_ts: Option<String>,
+    /// An `assignment_unknown` reconciliation span marked this item's
+    /// assignment unknown and parked it (never transcript-derived).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub assignment_unknown: bool,
     /// Why an admitted job was cancelled before starting work (issue
     /// #6191): `attrs.reason` of the `job_cancelled` span that folded
     /// the item to [`ItemState::Cancelled`]. Unset for every other state.
@@ -1223,10 +1242,100 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                     attr_str(&span.attrs, "base_branch").filter(|branch| branch != "HEAD");
                 in_run_action_failed = false;
                 in_run_action_ambiguous = false;
+                view.resumed = false;
+                view.resumed_call_id = None;
+                view.restart_stopped = false;
+                view.restart_stopped_ts = None;
+                view.assignment_unknown = false;
                 // A new run starts its own turn rows (issue #4684):
                 // what ran before it carries over through the trail,
                 // not through this bookkeeping.
                 turn_rows.clear();
+            }
+            // Reconciled admission (issue #841): a verified live child
+            // re-enters building (or verifying when a PR/phase says so)
+            // cleanly — never seeded into a retired/terminal set — and
+            // clears restart-stopped and unknown-assignment markers.
+            crate::inflight_reconcile::RUN_RESUMED_KIND => {
+                if !matches!(
+                    state,
+                    Some(
+                        ItemState::Merged
+                            | ItemState::Released
+                            | ItemState::Live
+                            | ItemState::Closed
+                            | ItemState::RolledBack
+                            | ItemState::Archived
+                    )
+                ) {
+                    let phase = span.attrs.get("phase").and_then(Value::as_str);
+                    state = Some(
+                        if phase == Some("verifying") || (pr_seen && phase != Some("building")) {
+                            ItemState::Verifying
+                        } else {
+                            ItemState::Building
+                        },
+                    );
+                    view.resumed = true;
+                    view.resumed_call_id = span
+                        .attrs
+                        .get("call_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    view.restart_stopped = false;
+                    view.restart_stopped_ts = None;
+                    view.assignment_unknown = false;
+                    view.stop_pending = false;
+                    in_run_action_failed = false;
+                    in_run_action_ambiguous = false;
+                    if let Some(url) = attr_url(span) {
+                        view.issue_url = Some(url);
+                    }
+                }
+            }
+            // Restart-stopped (issue #841): stopped by the daemon restart,
+            // not by a run outcome. Never overrides a delivered terminal
+            // outcome, and stays on the polling schedule past the
+            // activation grace window (see `on_polling_schedule`).
+            crate::inflight_reconcile::RESTART_STOPPED_KIND => {
+                if matches!(
+                    state,
+                    None | Some(
+                        ItemState::Seen
+                            | ItemState::Queued
+                            | ItemState::Building
+                            | ItemState::Verifying
+                    )
+                ) {
+                    state = Some(ItemState::Parked);
+                    view.restart_stopped = true;
+                    view.restart_stopped_ts = Some(span.ts.clone());
+                    view.resumed = false;
+                    view.resumed_call_id = None;
+                    view.assignment_unknown = false;
+                    view.stop_pending = false;
+                }
+            }
+            // Unreadable / foreign / encrypted assignment record: mark
+            // the assignment unknown and park its work item — never
+            // recover from transcript text.
+            crate::inflight_reconcile::ASSIGNMENT_UNKNOWN_KIND => {
+                if !matches!(
+                    state,
+                    Some(
+                        ItemState::Merged
+                            | ItemState::Released
+                            | ItemState::Live
+                            | ItemState::Closed
+                            | ItemState::RolledBack
+                            | ItemState::Archived
+                    )
+                ) {
+                    view.assignment_unknown = true;
+                    view.resumed = false;
+                    view.resumed_call_id = None;
+                    state = Some(ItemState::Parked);
+                }
             }
             // Run control (issue #4678). A request alone never says the
             // run stopped; the runner's acknowledgement does.
@@ -1373,6 +1482,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
             // kinds unchanged.
             "verdict_score" | "verdict_aggregated" => {}
             "run_finished" => {
+                view.resumed = false;
+                view.resumed_call_id = None;
+                view.restart_stopped = false;
+                view.restart_stopped_ts = None;
+                view.assignment_unknown = false;
                 // Per-action mask (issue #151): a successful finish may
                 // only fold to `Answered` when the run's discrete actions
                 // neither failed nor ended ambiguously inside it - the

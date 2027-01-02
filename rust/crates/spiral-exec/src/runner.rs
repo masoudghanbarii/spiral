@@ -1464,6 +1464,38 @@ pub fn run_one(
     let Some(repo_dir) = config.home.repos.get(&repo_full) else {
         return RunOutcome::NoCheckout { repo: repo_full };
     };
+    // Restart reconciliation (issue #841): exact output-bound identifiers for
+    // this dispatch, checked against the admission fence BEFORE any lease,
+    // token, label, comment or run span is acquired. A dispatch refused after
+    // the fence closed is settled as proven non-delivery, never ambiguous.
+    let delivery_key = if job.delivery.is_empty() {
+        format!("run:{run}")
+    } else {
+        job.delivery.clone()
+    };
+    let roster_call_id = spiral_core::inflight_reconcile::dispatch_call_id(&delivery_key, run);
+    let roster_child_run = spiral_core::inflight_reconcile::child_run_id(&delivery_key, run);
+    if let Ok(mut fence) = spiral_store::inflight_roster::AdmissionFence::open(store.home()) {
+        let fence_ts = iso(Some(now())).unwrap_or_default();
+        if matches!(fence.try_admit(&roster_call_id, &fence_ts), Ok(false)) {
+            let t_refuse = now();
+            if let Err(e) = spiral_store::inflight_roster::settle_non_delivery(
+                store,
+                item,
+                run,
+                &roster_call_id,
+                &roster_child_run,
+                &config.factory_version,
+                t_refuse,
+            ) {
+                eprintln!("spiral runner: non-delivery settlement failed: {e}");
+            }
+            return RunOutcome::Denied {
+                repo: repo_full,
+                reason: "proven_non_delivery:admission_fence_closed".to_string(),
+            };
+        }
+    }
     // The run's base branch (issue #224): the checkout's current branch
     // at dispatch - the start span reports it and the branch watch
     // compares against it. A check that reads not runs branchless (the
@@ -2443,6 +2475,36 @@ pub fn run_one(
     // The CLI this run resolved and the factory's minimum (issue #5060).
     let cli = agent.cli_info();
     let min_cli = config.min_cli_versions.get(&repo_full).cloned();
+    // Durable dispatch roster record (issue #841), written BEFORE the run is
+    // spanned as started and before any child process spawns: exact call id to
+    // exact child run id, work item, factory version and dispatch timestamp.
+    // Never paired by task name or transcript.
+    let roster_owner = spiral_store::inflight_roster::owner_id_for_home(store.home());
+    let mut roster_rec = spiral_core::inflight_reconcile::RosterRecord::new(
+        &roster_call_id,
+        &roster_child_run,
+        item.clone(),
+        version,
+        &ts0,
+        &roster_owner,
+        run,
+    );
+    roster_rec.delivery = Some(job.delivery.clone());
+    match spiral_store::inflight_roster::append_roster_record(store.home(), &roster_rec) {
+        Ok(()) => {
+            if let Err(e) = spiral_store::inflight_roster::write_assignment_meta(
+                store.home(),
+                &spiral_core::inflight_reconcile::AssignmentMeta::running(
+                    &roster_call_id,
+                    &roster_child_run,
+                    &roster_owner,
+                ),
+            ) {
+                eprintln!("spiral runner: assignment meta write failed: {e}");
+            }
+        }
+        Err(e) => eprintln!("spiral runner: dispatch roster write failed: {e}"),
+    }
     let mut started = run_started_span(
         item,
         run,
@@ -2458,6 +2520,12 @@ pub fn run_one(
         job.owner.as_deref(),
         base_branch.as_deref(),
     );
+    started
+        .attrs
+        .insert("call_id".into(), json!(roster_call_id));
+    started
+        .attrs
+        .insert("child_run".into(), json!(roster_child_run));
     if let Some(stamp) = config.instructions.stamp() {
         started.attrs.insert("instruction_set".into(), json!(stamp));
     }
@@ -3011,6 +3079,7 @@ pub fn run_one(
                 );
                 if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished)
                 {
+                    mark_roster_exited(store, &roster_call_id);
                     append(store, &finished);
                 }
             }
@@ -3152,6 +3221,7 @@ pub fn run_one(
                 );
                 if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished)
                 {
+                    mark_roster_exited(store, &roster_call_id);
                     append(store, &finished);
                 }
             }
@@ -3493,6 +3563,7 @@ pub fn run_one(
                 );
                 if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished)
                 {
+                    mark_roster_exited(store, &roster_call_id);
                     append(store, &finished);
                 }
             }
@@ -4946,6 +5017,7 @@ pub fn run_one(
                 );
             }
             if fenced_run_finished(&ownership, store, item, run, ownership_epoch, &mut finished) {
+                mark_roster_exited(store, &roster_call_id);
                 append(store, &finished);
                 if let Some(Ok(path)) = &relayed {
                     append(
@@ -5652,6 +5724,23 @@ fn blocked_finish(
     span.attrs
         .insert(spiral_core::state::BLOCKED_ATTR.into(), json!(cause));
     span
+}
+
+/// Update a run's on-disk liveness metadata when its run finishes (issue #841)
+/// so a later daemon restart never resurrects a child that already exited.
+/// Read failures on the metadata leave the prior metadata untouched (never
+/// rewritten as dead on a failed read — here we already hold the run's truth).
+fn mark_roster_exited(store: &TraceStore, call_id: &str) {
+    let home = store.home();
+    if let spiral_core::inflight_reconcile::MetaRead::Found(mut meta) =
+        spiral_store::inflight_roster::read_assignment_meta(home, call_id)
+    {
+        meta.liveness = Some(0);
+        meta.state = "exited".into();
+        if let Err(e) = spiral_store::inflight_roster::write_assignment_meta(home, &meta) {
+            eprintln!("spiral runner: roster meta exit update failed: {e}");
+        }
+    }
 }
 
 fn append(store: &TraceStore, span: &spiral_core::span::Span) {
