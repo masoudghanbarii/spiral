@@ -170,6 +170,12 @@ impl TraceStore {
         TraceStoreReader::open(&self.home)
     }
 
+    /// Index of secret identifier → run ids it was in scope for (issue
+    /// #470), built from the ingested spans' `secret_scope` field.
+    pub fn secret_scope_index(&self) -> io::Result<std::collections::BTreeMap<String, Vec<u64>>> {
+        self.reader().secret_scope_index()
+    }
+
     /// The file holding one item's spans:
     /// `traces/<owner>__<repo>/<issue>.jsonl`.
     fn item_path(&self, item: &ItemRef) -> PathBuf {
@@ -593,6 +599,17 @@ impl TraceStoreReader {
     /// Unreadable or odd entries are skipped, never fatal.
     pub fn list_items(&self) -> io::Result<Vec<ItemRef>> {
         list_items_under(&self.home.join(TRACES))
+    }
+
+    /// Secret identifier → sorted run ids across every stored item span
+    /// (issue #470), read back from the persisted JSONL so it indexes
+    /// exactly what ingestion wrote.
+    pub fn secret_scope_index(&self) -> io::Result<std::collections::BTreeMap<String, Vec<u64>>> {
+        let mut spans = Vec::new();
+        for item in self.list_items()? {
+            spans.extend(self.read_item(&item).spans);
+        }
+        Ok(crate::trace_index::build_secret_scope_index(&spans))
     }
 
     /// The all-items bulk fetch (issue #179), through the reader: one

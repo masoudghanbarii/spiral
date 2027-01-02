@@ -42,6 +42,7 @@ use crate::serve;
 pub fn run(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
+        Some("secrets") => secrets(&args[1..]),
         Some("export") => export(&args[1..]),
         Some("validate") => validate(&args[1..]),
         Some("diff") => diff(&args[1..]),
@@ -65,9 +66,69 @@ pub fn run(args: &[String]) -> i32 {
         }
         None => {
             eprintln!(
-                "spiral: expected `factory check` (or validate, diff, merge, sync)\n\n{}",
+                "spiral: expected `factory check` (or secrets, validate, diff, merge, sync)\n\n{}",
                 serve::USAGE
             );
+            2
+        }
+    }
+}
+
+/// `spiral factory secrets [--root <dir>] [--data-root <dir>] [--known a,b]`
+/// (issue #470): print the effective secret scope per agent profile for
+/// auditing — identifiers only, never values. Uses the same report
+/// builder as `GET /api/factory/secrets`. `--known` overrides the store
+/// listing with a comma-separated known-identifier set for offline audit.
+fn secrets(flags: &[String]) -> i32 {
+    let mut root = PathBuf::from(".");
+    let mut data_root: Option<PathBuf> = None;
+    let mut known: Option<std::collections::BTreeSet<String>> = None;
+    let mut i = 0usize;
+    while i < flags.len() {
+        let flag = flags[i].as_str();
+        let Some(value) = flags.get(i + 1) else {
+            eprintln!("spiral factory secrets: {flag} requires a value");
+            return 2;
+        };
+        match flag {
+            "--root" => root = PathBuf::from(value),
+            "--data-root" => data_root = Some(PathBuf::from(value)),
+            "--known" => {
+                known = Some(
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                );
+            }
+            other => {
+                eprintln!("spiral factory secrets: unrecognized flag: {other}");
+                return 2;
+            }
+        }
+        i += 2;
+    }
+    let data_root = data_root.unwrap_or_else(|| {
+        std::env::var_os("SPIRAL_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(spiral_store::trace::spiral_home)
+    });
+    match crate::factory_secrets::secret_scope_report_value(&root, &data_root, known) {
+        Ok(value) => {
+            match serde_json::to_string_pretty(&value) {
+                Ok(text) => println!("{text}"),
+                Err(e) => {
+                    eprintln!("spiral factory secrets: serialize report: {e}");
+                    return 2;
+                }
+            }
+            0
+        }
+        Err(message) => {
+            let line = json!({"ok": false, "error": "invalid_factory", "message": message});
+            println!("{line}");
             2
         }
     }

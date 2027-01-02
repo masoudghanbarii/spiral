@@ -151,3 +151,70 @@ pub fn deliver_run_secret(
         }
     }
 }
+
+/// Resolve a run's allowed secret identifiers against the secret store
+/// (issue #470) into the exact environment map to inject. Reads ONLY the
+/// listed identifiers — never enumerates or injects the rest of the
+/// store. The returned map carries one entry per distinct identifier
+/// (trailing CR/LF stripped from file contents, values never logged) or
+/// errs if any in-scope secret cannot be read.
+pub fn resolve_scoped_secret_env(
+    secrets: &SecretsDir,
+    scope: &[String],
+) -> Result<std::collections::BTreeMap<String, String>, SecretsError> {
+    let ids: std::collections::BTreeSet<&str> = scope.iter().map(String::as_str).collect();
+    let mut env = std::collections::BTreeMap::new();
+    for id in ids {
+        let bytes = secrets.read_secret(id)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| SecretsError::Io(format!("secret {id:?} is not UTF-8: {e}")))?;
+        let value = text.trim_end_matches(['\r', '\n']).to_string();
+        env.insert(spiral_core::secret_scope::secret_env_var(id), value);
+    }
+    Ok(env)
+}
+
+/// Pure environment-map merge: removes every `SPIRAL_SECRET_*` entry from
+/// `base` and inserts exactly the `allowed` pairs (identifiers mapped to
+/// `secret_env_var` values by [`resolve_scoped_secret_env`]).
+pub fn scoped_secret_env_map(
+    base: &std::collections::BTreeMap<String, String>,
+    allowed: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut out: std::collections::BTreeMap<String, String> = base
+        .iter()
+        .filter(|(k, _)| !k.starts_with(spiral_core::secret_scope::SECRET_ENV_PREFIX))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, v) in allowed {
+        out.insert(k.clone(), v.clone());
+    }
+    out
+}
+
+/// Apply the exact scoped secret set to a child `Command`: strips every
+/// `SPIRAL_SECRET_*` variable (inherited from the parent process or set
+/// on the command earlier) and then sets ONLY `allowed`. A run whose
+/// scope is `["a"]` sees `SPIRAL_SECRET_A` and no other `SPIRAL_SECRET_*`
+/// variable — never more, never fewer.
+pub fn apply_scoped_secret_env_to_command(
+    cmd: &mut std::process::Command,
+    allowed: &std::collections::BTreeMap<String, String>,
+) {
+    let prefix = spiral_core::secret_scope::SECRET_ENV_PREFIX;
+    let explicit_keys: Vec<std::ffi::OsString> = cmd
+        .get_envs()
+        .map(|(k, _)| k)
+        .filter(|k| k.to_str().is_some_and(|s| s.starts_with(prefix)))
+        .map(std::ffi::OsString::from)
+        .collect();
+    for key in explicit_keys {
+        cmd.env_remove(key);
+    }
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(|s| s.starts_with(prefix)) {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.envs(allowed.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+}

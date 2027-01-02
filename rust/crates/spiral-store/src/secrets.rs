@@ -1491,6 +1491,36 @@ pub fn validate_secret_name(name: &str) -> Result<(), SecretsError> {
     Ok(())
 }
 
+/// List the secret identifiers stored under `<data_root>/secrets` without
+/// opening or re-hardening the store (issue #470): a read-only directory
+/// listing for validation, the dashboard API and the audit CLI. A missing
+/// or unreadable directory yields an empty set; non-regular files,
+/// symlinks and invalid file names are never listed.
+pub fn list_secret_names(data_root: &Path) -> std::collections::BTreeSet<String> {
+    list_names_in_dir(&data_root.join(SECRETS_DIR_NAME))
+}
+
+fn list_names_in_dir(dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return names;
+    };
+    for entry in rd.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            if validate_secret_name(name).is_ok() {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 fn existing_ancestor(path: &Path) -> PathBuf {
     let mut cur = path;
     loop {
@@ -1825,6 +1855,12 @@ impl SecretsDir {
             ));
         }
         Ok(target)
+    }
+
+    /// The identifiers of all regular secret files currently in the
+    /// secret store (issue #470): names only, never contents.
+    pub fn list_secrets(&self) -> std::collections::BTreeSet<String> {
+        list_names_in_dir(&self.dir)
     }
 
     /// Read a stored secret back as the current (daemon) user through the

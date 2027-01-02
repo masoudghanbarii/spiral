@@ -239,6 +239,9 @@ pub mod worktree_guard;
 /// the clock live in the serve layer (ADR-0001 D2).
 pub mod worktree_watch;
 
+// Issue #470 per-profile secret scoping (own group avoids sibling mod conflicts).
+pub mod secret_scope;
+
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
 /// tools that build spans can name it as `spiral_core::serde_json` without
 /// their own dependency on it.

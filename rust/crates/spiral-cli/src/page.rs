@@ -42,6 +42,9 @@ padding:5px 6px;margin:3px 2px;font-size:11px}
 button.lens{cursor:pointer;background:none;border:none;color:var(--acc);font:inherit;font-size:11px;padding:0}
 [aria-selected="true"]{outline:1px solid var(--acc)}
 .warnbar{border:1px solid var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;color:var(--warn)}
+.scope-lock{border:1px solid var(--bad);background:rgba(248,81,73,.08)}
+.scope-badge{display:inline-block;padding:3px 10px;border-radius:6px;font-size:12px;font-weight:700;
+background:rgba(248,81,73,.2);color:var(--bad);border:1px solid var(--bad)}
 a{color:var(--acc);text-decoration:none}
 button.rbtn{cursor:pointer;background:var(--panel);color:var(--acc);border:1px solid var(--line);
 border-radius:4px;font-size:11px;padding:1px 8px}
@@ -101,6 +104,7 @@ aria-labelledby="failLogTitle" aria-describedby="failLogMeta" tabindex="-1">
 <button id="failLogOlder" type="button" class="lens" style="display:none;margin-top:4px">older lines…</button></div>
 <h2>Run scorecards</h2><div class="panel" id="scorecards"></div>
 <h2>Factory metrics</h2><div class="panel" id="metrics"></div>
+<h2>Factory secret scopes</h2><div class="dim" style="font-size:12px;margin-bottom:4px">Per-profile secret scope from factory.toml. Profiles marked <span class="scope-badge">SCOPED DOWN</span> are restricted to exactly the listed secrets; omitted lists follow the default policy (none). Excluded secrets are never injected.</div><div class="panel" id="factorySecretScopes" data-testid="factory-secret-scopes"></div>
 <h2>Usage by agent</h2><div class="panel"><label>from <input id="usageFrom" type="date"></label> <label>to <input id="usageTo" type="date"></label> <span class="dim">UTC days, both included</span><div id="usage"></div></div>
 <h2>Skill usage</h2><div class="panel"><input id="skillProject" placeholder="owner/repo" aria-label="skill project"> <input id="skillProvider" placeholder="provider" aria-label="skill provider"> <input id="skillModel" placeholder="model" aria-label="skill model"> <label>from <input id="skillFrom" type="date"></label> <label>to <input id="skillTo" type="date"></label><div id="skills"></div></div>
 <h2>Run cap forecast</h2><div class="panel" id="forecast"></div>
@@ -1119,6 +1123,22 @@ el.innerHTML='<div style="padding:6px 8px">pending '+pill('warn',c.pending||0)+'
 pill('ok',c.sent||0)+' · dead-letter '+pill('bad',c.dead_letter||0)+'</div>'+
 (rows?'<table><tr><th>item</th><th>event</th><th>channel</th><th>state</th><th>attempts</th><th>last error</th></tr>'+rows+'</table>':'')+
 '<div class="dim" style="padding:6px 8px 0">delivery history from the outbox store (issue #1594)</div>';}
+function renderFactorySecretScopes(d){
+ const el=document.getElementById('factorySecretScopes');if(!el)return;
+ const cards=(d.profiles||[]).map(p=>{
+  const down=!!p.scoped_down;
+  const badge=down?'<span class="scope-badge">SCOPED DOWN · RESTRICTED</span>':'<span class="pill ok">UNRESTRICTED</span>';
+  const inc=(p.scoped_in||[]).map(s=>'<code>'+esc(s)+'</code>').join(' ')||'<span class="dim">none</span>';
+  const exc=(p.excluded||[]).map(s=>'<code>'+esc(s)+'</code>').join(' ')||'<span class="dim">none</span>';
+  const mode=p.explicit?'explicit secrets list':'default policy: '+esc(p.default_policy||'none');
+  return '<div class="card'+(down?' scope-lock':'')+'" data-profile="'+esc(p.profile)+'" data-scoped-down="'+(down?'true':'false')+'" style="padding:10px;margin:6px 0">'+
+   '<div style="font-size:13px;margin-bottom:6px"><b>'+esc(p.profile)+'</b> '+badge+' <span style="font-size:12px;color:var(--dim)">'+esc(mode)+'</span></div>'+
+   '<div style="font-size:12px;margin:4px 0"><b>In scope ('+(p.scoped_in||[]).length+'):</b> '+inc+'</div>'+
+   '<div style="font-size:12px;margin:4px 0"><b>Excluded ('+(p.excluded||[]).length+'):</b> '+exc+'</div></div>';
+ }).join('');
+ el.innerHTML=cards||'<span class="dim">no agent profiles configured</span>';
+}
+function pollFactorySecretScopes(){return latest('factorySecretScopes',()=>getJson('/api/factory/secrets'),renderFactorySecretScopes,panelFailed('factorySecretScopes','factory secret scopes'));}
 function pollOutbox(){return latest('outbox',()=>getJson('/api/outbox'),renderOutbox,panelFailed('outbox','outbox'));}
 poll();
 // The running-agents poll rides the lifecycle poll's backoff schedule
@@ -1139,6 +1159,7 @@ initControlEvents();
 initArchiveEvents();
 pollScorecards();every(pollScorecards,5000);
 pollMetrics();every(pollMetrics,5000);
+pollFactorySecretScopes();every(pollFactorySecretScopes,10000);
 pollPipelines();every(pollPipelines,5000);
 pollAutomations();every(pollAutomations,5000);
 pollProviders();every(pollProviders,10000);

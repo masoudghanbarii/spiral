@@ -913,6 +913,15 @@ fn build_runner_wiring<'a>(
                     .map(|version| (target.repo.clone(), version))
             })
             .collect(),
+        // Per-profile secret scope (issue #470): each target's resolved
+        // effective secret set (omitted `secrets` resolves to the
+        // documented default policy `none` — an empty list). The runner
+        // injects only these identifiers and records them on the span.
+        secret_scopes: factory
+            .target
+            .iter()
+            .map(|target| (target.repo.clone(), factory.secret_scope(&target.repo)))
+            .collect(),
         // The credit ledger's home (issue #1866): the spiral home's
         // `credits/` directory, where usage-credit records live. The
         // runner gates dequeued jobs on window-valid credits before

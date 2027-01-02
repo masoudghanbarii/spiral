@@ -144,7 +144,26 @@ pub fn load_factory_for_daemon(
     backend: Arc<dyn AclBackend>,
 ) -> Result<(LoadedFactory, SecretsHardening), LoadError> {
     let loaded = load_factory_with_hints(repo_root)?;
-    let hardening = validate_secrets_startup(data_root, backend)?;
+    let hardening = validate_secrets_startup(data_root, backend.clone())?;
+    // Issue #470: every secret identifier a profile declares must exist
+    // in the known secret store. Reject the definition at load time
+    // rather than dispatching runs whose editor scope and runtime
+    // credentials could diverge.
+    if spiral_core::secret_scope::declares_secret_scopes(&loaded.factory) {
+        let secrets = SecretsDir::open_with(data_root, backend).map_err(|e| LoadError {
+            errors: vec![format!(
+                "secret store unavailable to validate agent secret scopes: {e}"
+            )],
+            kind: LoadErrorKind::Invalid,
+        })?;
+        let known = secrets.list_secrets();
+        spiral_core::secret_scope::validate_known_secrets(&loaded.factory, &known).map_err(
+            |errors| LoadError {
+                errors,
+                kind: LoadErrorKind::Invalid,
+            },
+        )?;
+    }
     Ok((loaded, hardening))
 }
 
