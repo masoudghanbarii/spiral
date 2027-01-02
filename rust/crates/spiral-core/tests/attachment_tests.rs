@@ -13,7 +13,6 @@ use spiral_core::scorecard::{scorecards, Outcome};
 use spiral_core::span::{parse_line, to_line, ItemRef, Span, Stage};
 use spiral_core::state::{fold, ItemState};
 
-const TS: &str = "2027-01-02T03:04:05Z";
 const FACTORY_V: &str = "0123456789ab";
 
 fn item(n: u64) -> ItemRef {
