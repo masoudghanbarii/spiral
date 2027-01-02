@@ -1,6 +1,6 @@
 ---
 issue: 3154
-pr: 3154
+pr: 7361
 area: factory
 status: shipped
 date: 2027-01-02
