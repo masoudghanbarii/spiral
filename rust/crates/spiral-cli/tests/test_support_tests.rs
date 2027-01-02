@@ -1,4 +1,4 @@
-//! Test-support regressions (issue #143): the isolation helpers hold —
+//! Test-support regressions (issue #143): the isolation helpers hold -
 //! order independence, reset-on-panic, no leaked connections, and the
 //! fresh-store truncation equivalent.
 
@@ -20,7 +20,7 @@ fn the_guard_restores_globals_through_a_panic() {
     });
     let result = std::panic::catch_unwind(|| {
         let _guard = GlobalGuard::new();
-        panic!("deliberate — the guard must still clean up");
+        panic!("deliberate - the guard must still clean up");
     });
     assert!(result.is_err(), "the panic did propagate");
     reset_globals();
@@ -28,7 +28,7 @@ fn the_guard_restores_globals_through_a_panic() {
 }
 
 /// The JSONL fresh-store is the truncation equivalent (handoff step 3):
-/// rows written by "test A" never appear in "test B"'s fresh store — no
+/// rows written by "test A" never appear in "test B"'s fresh store - no
 /// order dependence (handoff step 7c).
 #[test]
 fn fresh_store_truncates_between_tests_regardless_of_order() {
@@ -64,7 +64,7 @@ fn fresh_store_truncates_between_tests_regardless_of_order() {
             .expect("appends");
         assert_eq!(fresh.store().list_items().expect("items read").len(), 1);
     }
-    // "Test C" (A's order again) still sees nothing of B's rows — the
+    // "Test C" (A's order again) still sees nothing of B's rows - the
     // state never accumulates across tests.
     {
         let fresh = FreshStore::new("order-a2");

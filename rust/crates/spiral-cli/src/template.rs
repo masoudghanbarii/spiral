@@ -1,4 +1,4 @@
-//! spiral_cli::template — the workspace template lifecycle commands
+//! spiral_cli::template - the workspace template lifecycle commands
 //! (issue #128):
 //!
 //! ```text
@@ -19,9 +19,9 @@
 //! `workspace init` allocates the name under the advisory lease,
 //! materialises the files, runs the script steps (script-only setups
 //! clear no model or billing gate), and opens the pull request with
-//! conflict retry — the orchestration in `spiral_exec::workspace`.
+//! conflict retry - the orchestration in `spiral_exec::workspace`.
 //! `workspace migrate` is the two artifacts' up/down pair: `up` builds
-//! the registry and the setups index, `down` removes both whole — no
+//! the registry and the setups index, `down` removes both whole - no
 //! orphaned schema after a rollback.
 //!
 //! Exit codes: 0 success, 1 I/O or a refused setup, 2 usage.
@@ -110,7 +110,7 @@ fn template_cmd(argv: &[String]) -> i32 {
 
 /// The registered template from a template directory: `template.toml`
 /// plus the `files/` and `scripts/` trees. The structure is validated
-/// here and again at the store — the edge refuses, the store refuses,
+/// here and again at the store - the edge refuses, the store refuses,
 /// nothing lands.
 pub fn template_from_dir(dir: &Path) -> Result<TemplateManifest, String> {
     let descriptor = dir.join("template.toml");
@@ -149,7 +149,7 @@ pub fn template_from_dir(dir: &Path) -> Result<TemplateManifest, String> {
     Ok(manifest)
 }
 
-/// The `/`-joined relative walk of `dir`, files only, sorted — (the
+/// The `/`-joined relative walk of `dir`, files only, sorted - (the
 /// path as the manifest names it, the real path to read).
 fn collect_rel(dir: &Path, prefix: &str) -> Result<Vec<(String, PathBuf)>, String> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
@@ -198,7 +198,7 @@ fn register_cmd(rest: &[String], home: &Path) -> i32 {
         }
     };
     // The store stamps the content hash and refuses a manifest that
-    // validate already refused — belt and braces at the edge.
+    // validate already refused - belt and braces at the edge.
     manifest.created_at = now_at();
     match store.register(manifest) {
         Ok(stamped) => {
@@ -265,6 +265,32 @@ fn workspace_cmd(argv: &[String]) -> i32 {
     }
 }
 
+/// The ignored-flags list of an init re-run over an already-completed
+/// setup (issue #155): every flag this run did not read, named with the
+/// value the operator passed. The workspace positional and the
+/// idempotency key were the lookup - never ignored themselves; a
+/// default that was never overridden is nobody's ignored flag.
+fn ignored_init_flags(
+    repo: &str,
+    base: Option<&str>,
+    branch: Option<&str>,
+    dest: Option<&str>,
+    template_name: &str,
+) -> Vec<String> {
+    let mut ignored = vec![format!("--repo {repo}")];
+    if let Some(base) = base {
+        ignored.push(format!("--base {base}"));
+    }
+    if let Some(branch) = branch {
+        ignored.push(format!("--branch {branch}"));
+    }
+    if let Some(dest) = dest {
+        ignored.push(format!("--dest {dest}"));
+    }
+    ignored.push(format!("the template positional {template_name:?}"));
+    ignored
+}
+
 fn init_cmd(argv: &[String], home: &Path) -> i32 {
     let mut positional: Vec<String> = Vec::new();
     let mut idempotency_key: Option<String> = None;
@@ -272,6 +298,12 @@ fn init_cmd(argv: &[String], home: &Path) -> i32 {
     let mut base = "master".to_string();
     let mut branch: Option<String> = None;
     let mut dest: Option<PathBuf> = None;
+    // The flags the operator passed explicitly (issue #155): on a
+    // re-run over an already-completed setup they are all ignored, so
+    // they must be named, never dropped silently.
+    let mut passed_base = false;
+    let mut passed_branch = false;
+    let mut passed_dest = false;
     let mut i = 0usize;
     while i < argv.len() {
         let flag = argv[i].clone();
@@ -300,18 +332,21 @@ fn init_cmd(argv: &[String], home: &Path) -> i32 {
             "--base" => match takes_value(&flag, &mut i) {
                 Some(v) => {
                     base = v;
+                    passed_base = true;
                 }
                 None => return 2,
             },
             "--branch" => match takes_value(&flag, &mut i) {
                 Some(v) => {
                     branch = Some(v);
+                    passed_branch = true;
                 }
                 None => return 2,
             },
             "--dest" => match takes_value(&flag, &mut i) {
                 Some(v) => {
                     dest = Some(PathBuf::from(v));
+                    passed_dest = true;
                 }
                 None => return 2,
             },
@@ -361,9 +396,9 @@ fn init_cmd(argv: &[String], home: &Path) -> i32 {
         }
     };
     let request = PrRequest {
-        repo,
-        branch,
-        base,
+        repo: repo.clone(),
+        branch: branch.clone(),
+        base: base.clone(),
         title: format!("workspace {workspace} from template {template_name}"),
         body: format!("Initialized from the `{template_name}` workspace template.\n\nRefs #128"),
     };
@@ -385,6 +420,38 @@ fn init_cmd(argv: &[String], home: &Path) -> i32 {
     );
     match outcome {
         Ok(outcome) => {
+            if outcome.already_completed {
+                // The issue #155 pitfall: this run acted on nothing -
+                // the flags that would have shaped a fresh setup were
+                // never read. Name each ignored flag with its value;
+                // silent drops hide operator mistakes.
+                let dest_flag = if passed_dest {
+                    Some(dest.display().to_string())
+                } else {
+                    None
+                };
+                let ignored = ignored_init_flags(
+                    &repo,
+                    if passed_base {
+                        Some(base.as_str())
+                    } else {
+                        None
+                    },
+                    if passed_branch {
+                        Some(branch.as_str())
+                    } else {
+                        None
+                    },
+                    dest_flag.as_deref(),
+                    template_name,
+                );
+                eprintln!(
+                    "spiral workspace init: the setup for workspace {workspace:?} is already \
+                     completed; this run changed nothing, so these were ignored: {} \
+                     (initialize a fresh workspace, with a new idempotency key, to apply them)",
+                    ignored.join("; ")
+                );
+            }
             print_json(&serde_json::json!({
                 "ok": true,
                 "workspace": workspace,
@@ -498,7 +565,7 @@ usage: spiral workspace migrate up|down [--home <dir>]
 
 the workspace artifacts' migration (issue #128): up creates or
 refreshes the templates registry and the setups artifact (records,
-indexes, locks), down removes both whole — no orphaned schema after a
+indexes, locks), down removes both whole - no orphaned schema after a
 rollback; both print one JSON line
 ";
 
@@ -507,7 +574,7 @@ mod tests {
     use super::*;
     use spiral_store::setup_store::{SetupStore, DIR};
 
-    /// A temporary directory, removed on drop — even when the test
+    /// A temporary directory, removed on drop - even when the test
     /// body panics.
     struct TempDir(PathBuf);
 
@@ -550,7 +617,7 @@ mod tests {
             "name = \"blueprint\"\ndescription = \"the base blueprint\"\n",
         );
         // Leading/trailing whitespace inside a template file is its
-        // bytes — the reader never trims anything.
+        // bytes - the reader never trims anything.
         write(
             &dir.0.join("files/README.md"),
             "  leading and trailing kept  \n",
@@ -629,7 +696,7 @@ mod tests {
             listed.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
             vec!["alpha", "blueprint"]
         );
-        // What list reads is what register stamped — the executed
+        // What list reads is what register stamped - the executed
         // script's whitespace untouched.
         let loaded = store.load("blueprint").expect("load").expect("present");
         assert_eq!(loaded.scripts[0].contents, "\n   echo padded  \n");
@@ -667,7 +734,7 @@ mod tests {
             .expect("create");
         assert!(setups_store.by_workspace_name("ws-check").is_some());
 
-        // Down removes both artifacts whole — the templates registry
+        // Down removes both artifacts whole - the templates registry
         // too, so no rollback residue.
         let templates = template_store::migrate_down(&home.0).expect("down");
         let setups = setup::migrate_down(&home.0).expect("down");
@@ -678,6 +745,41 @@ mod tests {
             store.load("blueprint").expect("load"),
             None,
             "the down migration removed the template too"
+        );
+    }
+
+    /// The ignored-flags warning (issue #155): a re-run over an already
+    /// completed setup named every flag it did not read, with the value
+    /// the operator passed - never a silent drop.
+    #[test]
+    fn the_completed_rerun_names_its_ignored_flags() {
+        // Every flag passed: all named, in flag order, the template
+        // positional last.
+        assert_eq!(
+            ignored_init_flags(
+                "ac/repo",
+                Some("main"),
+                Some("workspace/w"),
+                Some("somewhere/w"),
+                "blueprint",
+            ),
+            vec![
+                "--repo ac/repo".to_string(),
+                "--base main".to_string(),
+                "--branch workspace/w".to_string(),
+                "--dest somewhere/w".to_string(),
+                "the template positional \"blueprint\"".to_string(),
+            ]
+        );
+        // Nothing optional passed: only the required repo and the
+        // template positional are named - a default that was never
+        // overridden is nobody's ignored flag.
+        assert_eq!(
+            ignored_init_flags("ac/repo", None, None, None, "blueprint"),
+            vec![
+                "--repo ac/repo".to_string(),
+                "the template positional \"blueprint\"".to_string(),
+            ]
         );
     }
 }

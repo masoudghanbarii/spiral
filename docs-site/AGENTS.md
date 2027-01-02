@@ -1,4 +1,4 @@
-# Spiral docs site — agent + contributor rules
+# Spiral docs site - agent + contributor rules
 
 1. Docs live next to the code: one repo, one PR flow, same review rules.
 2. Data, not typed facts: reusable lists/counts live in `src/data/**/*.yaml`

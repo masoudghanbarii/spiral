@@ -1,4 +1,4 @@
-//! spiral-app::components::loading::geometry — the Spiral mark of issue #46
+//! spiral-app::components::loading::geometry - the Spiral mark of issue #46
 //! as paint: the logarithmic spiral `r = 5·e^(0.19·θ)` for `θ ∈ [0, 5π]`
 //! (about 2.5 turns), sampled as a polyline (the issue #49 rule: use the
 //! formula, never the PNG), rounded caps, the stroke about 7% of the mark's
@@ -21,7 +21,7 @@ pub(crate) const SPIRAL_RADIUS0: f32 = 5.0;
 /// The spiral's growth rate: issue #49's `r = 5·e^(0.19·θ)`.
 pub(crate) const SPIRAL_GROWTH: f32 = 0.19;
 
-/// `5·π` — 2.5 turns (`5π / 2π`), the issue's `θ` range.
+/// `5·π` - 2.5 turns (`5π / 2π`), the issue's `θ` range.
 pub(crate) const THETA_MAX: f32 = 5.0 * std::f32::consts::PI;
 
 /// The stroke's width as a fraction of the mark's width: "about 7%".
@@ -46,16 +46,16 @@ pub(crate) fn outer_radius() -> f32 {
 
 /// Paint the Spiral mark.
 ///
-/// * `center`  — the mark's core (the spiral's origin), where it turns about.
-/// * `size`    — the mark's width; the spiral fills a circle half that
+/// * `center`  - the mark's core (the spiral's origin), where it turns about.
+/// * `size`    - the mark's width; the spiral fills a circle half that
 ///   diameter inside it, `2·outer_radius·scale = size`.
-/// * `turn`    — the rotation in radians about `center`.
-/// * `alpha`   — the stroke's opacity, 0..1.
-/// * `theta`   — how much of the spiral is painted, 0..=[`THETA_MAX`] (the
+/// * `turn`    - the rotation in radians about `center`.
+/// * `alpha`   - the stroke's opacity, 0..1.
+/// * `theta`   - how much of the spiral is painted, 0..=[`THETA_MAX`] (the
 ///   angular wipe of the reveal; [`THETA_MAX`] paints the whole mark).
 ///
 /// egui strokes end flat, so the two ends get their round caps as tiny
-/// filled circles — the mark's round caps, not an approximation it has to
+/// filled circles - the mark's round caps, not an approximation it has to
 /// explain.
 pub(crate) fn paint_mark(
     painter: &Painter,

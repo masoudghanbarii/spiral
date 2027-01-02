@@ -1,7 +1,7 @@
 //! `spiral metrics` and `GET /api/metrics` end-to-end (issue #36,
 //! ADR-0001 D8.2). Runs the real binary against a temp store and a live
-//! HTTP server on an ephemeral port — the house contract-test shapes of
-//! `score_contract.rs` and `server_contract.rs` — and pins the parity
+//! HTTP server on an ephemeral port - the house contract-test shapes of
+//! `score_contract.rs` and `server_contract.rs` - and pins the parity
 //! acceptance item: the CLI and the API return the same numbers for the
 //! same store.
 
@@ -22,10 +22,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp path; cleaned up by each test's own remove_dir_all.
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-metrics-cli-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 const A: &str = "octo/sp#7";
@@ -52,7 +55,7 @@ fn sp(item: &str, ts: &str, kind: &str, run: Option<u64>, factory: &str, attrs: 
     )
 }
 
-/// One runless GitHub fact — `pr_merged` inside a run's window (the id
+/// One runless GitHub fact - `pr_merged` inside a run's window (the id
 /// seed needs a distinct kind per call), or the item's `escaped_defect`
 /// marker (issue #35).
 fn fact(item: &str, ts: &str, kind: &str, attrs: Value) -> Span {
@@ -72,7 +75,7 @@ fn fact(item: &str, ts: &str, kind: &str, attrs: Value) -> Span {
 /// Item `octo/sp#7` (factory A): run 1 shipped green (09:00→10:00,
 /// 3600 s, escaped), run 2 failed red (11:00→13:00, 7200 s), run 3 in
 /// flight; item `octo/sp#8` (factory B): run 4 shipped green
-/// (08:00→09:00, 3600 s) — finished before everything of #7.
+/// (08:00→09:00, 3600 s) - finished before everything of #7.
 fn seed(store: &TraceStore) {
     for span in [
         sp(
@@ -113,7 +116,7 @@ fn seed(store: &TraceStore) {
             "escaped_defect",
             serde_json::json!({}),
         ),
-        // Run 2 of the item: a red CI, a failed finish — and no PR.
+        // Run 2 of the item: a red CI, a failed finish - and no PR.
         sp(
             A,
             "2026-12-10T11:00:00Z",
@@ -138,7 +141,7 @@ fn seed(store: &TraceStore) {
             FACTORY_A,
             serde_json::json!({"status": "failure"}),
         ),
-        // Run 3 stays in flight: a start, no finish — new factory B.
+        // Run 3 stays in flight: a start, no finish - new factory B.
         sp(
             A,
             "2026-12-10T14:00:00Z",
@@ -201,6 +204,8 @@ fn json(out: &Output) -> Value {
 
 fn make_options(home: &str) -> Options {
     Options {
+        client_dir: String::new(),
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -208,7 +213,10 @@ fn make_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
+        factory_root: String::new(),
+        requested_port: 0,
     }
 }
 
@@ -224,7 +232,7 @@ fn serve(home: &Path) -> u16 {
 fn get(port: u16, path: &str) -> (u16, Value) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
     let mut buf = Vec::new();
@@ -246,7 +254,7 @@ fn get(port: u16, path: &str) -> (u16, Value) {
     (status, serde_json::from_str(&body).expect("a JSON body"))
 }
 
-/// The expected fleet over `seed`'s store: 3 finished runs of 2 items —
+/// The expected fleet over `seed`'s store: 3 finished runs of 2 items -
 /// run 1 shipped (3600 s, green, escaped), run 2 failed (7200 s), run 4
 /// shipped (3600 s, green). Run 3 is in flight and out of every field.
 const EXPECTED: &str = r#"{
@@ -255,9 +263,14 @@ const EXPECTED: &str = r#"{
     "verifier_pass_rate": 1.0,
     "park_rate": 0.0,
     "fail_rate": 0.3333333333333333,
+    "no_change_rate": 0.0,
+    "interrupted_rate": 0.0,
+    "split_rate": 0.0,
     "escaped_defect_rate": 0.5,
     "runs_per_shipped_item": 1.5,
-    "median_duration_s": 3600.0
+    "median_duration_s": 3600.0,
+    "pool_hit_rate": null,
+    "cold_start_rate": null
 }"#;
 
 fn expected_metrics() -> Value {
@@ -271,7 +284,7 @@ fn cli_metrics_prints_the_fleet_is_read_only_and_rejects_bad_flags() {
         let store = TraceStore::open(&home).unwrap();
         seed(&store);
     }
-    // The store's files before the command — `spiral metrics` must not
+    // The store's files before the command - `spiral metrics` must not
     // touch them.
     let trace = home.join("traces/octo__sp/7.jsonl");
     let before = fs::read_to_string(&trace).unwrap();
@@ -369,6 +382,17 @@ fn cli_last_narrows_to_the_latest_items() {
     let _ = fs::remove_dir_all(&home);
 }
 
+/// The GET's payload with the response envelope (issue #292) taken
+/// off - the envelope is the transport's, and the CLI-vs-API parity
+/// asserts the payload numbers, not the transport.
+fn unsealed(payload: Value) -> Value {
+    let mut exposed = payload;
+    if let Value::Object(fields) = &mut exposed {
+        fields.remove("schema_version");
+    }
+    exposed
+}
+
 /// GET /api/metrics returns `{"metrics": {...}, "by_factory": [...]}`,
 /// honours `?last=<n>`, and the CLI prints the same numbers for the
 /// same store (the acceptance parity item).
@@ -401,12 +425,20 @@ fn http_metrics_matches_the_cli_for_the_same_store() {
     assert_eq!(status, 200);
     assert_eq!(api_bad["metrics"], expected_metrics());
 
-    // The parity acceptance item: the same store, the same numbers.
+    // The parity acceptance item: the same store, the same numbers,
+    // minus the transport's sealed envelope (issue #292).
     let out = run_metrics(&home, &["--by-factory"]);
-    assert_eq!(json(&out), api, "CLI --by-factory vs GET /api/metrics");
+    assert_eq!(
+        json(&out),
+        unsealed(api),
+        "CLI --by-factory vs GET /api/metrics"
+    );
     let out = run_metrics(&home, &["--by-factory", "--last", "1"]);
-    assert_eq!(json(&out), api_last, "CLI --last vs GET /api/metrics?last");
-
+    assert_eq!(
+        json(&out),
+        unsealed(api_last),
+        "CLI --last vs GET /api/metrics?last"
+    );
     // The dashboard page carries the Factory metrics section.
     let page = spiral_cli::page::PAGE;
     assert!(page.contains("Factory metrics"));
@@ -434,6 +466,9 @@ fn empty_store_yields_null_rates_on_both_surfaces() {
             "verifier_pass_rate",
             "park_rate",
             "fail_rate",
+            "no_change_rate",
+            "interrupted_rate",
+            "split_rate",
             "escaped_defect_rate",
             "runs_per_shipped_item",
             "median_duration_s",
@@ -448,12 +483,12 @@ fn empty_store_yields_null_rates_on_both_surfaces() {
     let _ = fs::remove_dir_all(&home);
 }
 
-/// The intake-source segmentation (issue #106) is always on — no flag,
+/// The intake-source segmentation (issue #106) is always on - no flag,
 /// on both surfaces (the parity contract needs one shape). An
 /// unattributed store classifies every finished run under the
 /// migration's `unknown` bucket; an attributed store classifies its
-/// runs under the stable `source_identity` — the rename regression's
-/// key — and a pre-#106 item still lands under `unknown` next to it.
+/// runs under the stable `source_identity` - the rename regression's
+/// key - and a pre-#106 item still lands under `unknown` next to it.
 #[test]
 fn by_source_is_on_both_surfaces_without_a_flag() {
     // The seeded store carries no attribution: one `unknown` bucket
@@ -486,7 +521,7 @@ fn by_source_is_on_both_surfaces_without_a_flag() {
     let out_factory = run_metrics(&home, &["--by-factory"]);
     assert_eq!(
         json(&out_factory),
-        api,
+        unsealed(api),
         "parity holds with the source dimension on"
     );
     let _ = fs::remove_dir_all(&home);
@@ -525,7 +560,7 @@ fn by_source_is_on_both_surfaces_without_a_flag() {
                 serde_json::json!({"pr": 23}),
             ))
             .unwrap();
-        // A second run of the renamed automation: same identity only —
+        // A second run of the renamed automation: same identity only -
         // in flight, so it shapes no metrics.
         let mut renamed = sp(
             A,
@@ -594,17 +629,18 @@ fn by_source_is_on_both_surfaces_without_a_flag() {
     // `--by-factory` changes nothing about the source dimension.
     let with_factory = json(&run_metrics(&home, &["--by-factory"]));
     assert_eq!(with_factory["by_source"], cli["by_source"]);
-    // And the API still mirrors the CLI exactly (the parity pin) —
+    // And the API still mirrors the CLI exactly (the parity pin) -
     // with `--by-factory` since the API's object always carries it.
     let port = serve(&home);
     let (status, api) = get(port, "/api/metrics");
     assert_eq!(status, 200);
+    // The source dimension is identical on every surface shape (read
+    // before the parity compare - the compare takes the payload).
+    assert_eq!(api["by_source"], cli["by_source"]);
     assert_eq!(
         json(&run_metrics(&home, &["--by-factory"])),
-        api,
+        unsealed(api),
         "CLI (flags) vs GET /api/metrics"
     );
-    // The source dimension is identical on every surface shape.
-    assert_eq!(api["by_source"], cli["by_source"]);
     let _ = fs::remove_dir_all(&home);
 }

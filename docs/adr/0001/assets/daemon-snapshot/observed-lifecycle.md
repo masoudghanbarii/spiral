@@ -11,7 +11,7 @@ fail / summary), each carrying the anti-loop marker.
 
 ## Observed cadence on masoudghanbarii/spiral#40
 
-Six consecutive runs (ledger rows, wall `duration_s` counted from ENQUEUE —
+Six consecutive runs (ledger rows, wall `duration_s` counted from ENQUEUE -
 it includes queue wait, not only execution):
 
 | run | finished (UTC) | duration_s |
@@ -24,11 +24,11 @@ it includes queue wait, not only execution):
 | 411 | 17:33:32 | 11035.9 |
 
 - Every run ended `success` (exit 0) with the same verdict: *"Not actionable
-  yet — precondition NOT met — docs/adr/0001/assets/daemon-snapshot/ does not
+  yet - precondition NOT met - docs/adr/0001/assets/daemon-snapshot/ does not
   exist on master"* (the ADR-0001 line 432 owner prerequisite). No branch, no
-  PR, no CI run — correctness per the issue's own "no partial work" rule.
+  PR, no CI run - correctness per the issue's own "no partial work" rule.
 - ~3 h 03 m cadence, driven by re-triggers (`issues/labeled` fired once per
-  cycle at the run's end) while the cooldown (420 s) had long expired — the
+  cycle at the run's end) while the cooldown (420 s) had long expired - the
   cooldown bounds frequency, it does not dedupe content.
 - Queue-wait share dominates: the runner is strictly serial and the queue
   held other issues' work; wall ≈ 2 h 20 m queue + ≈ 40 m execution per run.
@@ -39,10 +39,10 @@ it includes queue wait, not only execution):
   cutoff → `TypeError` on every webhook with recorded runs; the daemon was
   dead to events for ~22 h before a user report. Repair: read `ts_epoch`
   (float) with ISO-string fallback + malformed-row skip. **D1 lesson: the
-  Rust intake must type-coerce persisted counters defensively — a poisoned
+  Rust intake must type-coerce persisted counters defensively - a poisoned
   ledger field must skip the row, never kill the handler.**
 - The handler's errors are caught per-event (`handler_error` logged, event
-  dropped) — a poisoned event never wedges the stream loop.
+  dropped) - a poisoned event never wedges the stream loop.
 
 ## Runtime posture
 

@@ -1,4 +1,4 @@
-//! spiral_core::workspace — the pure model of workspace templates and
+//! spiral_core::workspace - the pure model of workspace templates and
 //! their setup runs (issue #128).
 //!
 //! A template is the reusable blueprint of a workspace: a list of files
@@ -8,8 +8,8 @@
 //! whose steps the runner admits and executes in order.
 //!
 //! The admission gate (issue #128's runner point): a setup step is
-//! either [`SetupStep::Script`] — plain `sh -c`, no model invocation,
-//! consuming no model resources — or [`SetupStep::Model`], which
+//! either [`SetupStep::Script`] - plain `sh -c`, no model invocation,
+//! consuming no model resources - or [`SetupStep::Model`], which
 //! dispatches an agent run. A script-only setup's admission carries no
 //! model or billing precondition at all: the runner proceeds straight
 //! to execution even when no model chain is configured and no catalog
@@ -21,7 +21,7 @@
 //!   - [`valid_workspace_name`], the shape a workspace name must have
 //!     before any allocation claim is made;
 //!   - [`resume_plan`], the idempotency rule (issue #128's interrupted
-//!     setup): completed steps never re-run — the resume continues at
+//!     setup): completed steps never re-run - the resume continues at
 //!     the first incomplete step, so a re-run with the same
 //!     idempotency key repeats no side effect;
 //!   - [`backoff_secs`] and [`is_pr_conflict`], the pull-request
@@ -29,14 +29,14 @@
 //!     retry with capped exponential backoff, everything else fails on
 //!     the first attempt.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no process
+//! Pure: takes data and returns data - no I/O, no clock, no process
 //! spawning (ADR-0001 D2).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// One file of a template: repository-relative path and the contents
-/// the setup writes byte-exact (issue #128's whitespace pitfall —
+/// the setup writes byte-exact (issue #128's whitespace pitfall -
 /// nothing here trims, normalises or re-encodes a manifest).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateFile {
@@ -47,7 +47,7 @@ pub struct TemplateFile {
     pub contents: String,
 }
 
-/// One setup script of a template. `contents` is executed as provided —
+/// One setup script of a template. `contents` is executed as provided -
 /// leading and trailing whitespace included (issue #128: the script is
 /// never trimmed on storage or execution; only its bytes are trusted).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +74,7 @@ pub struct TemplateDescriptor {
 
 impl TemplateDescriptor {
     /// `template.toml`'s parse: a descriptor with a non-empty name.
-    /// The file is plain TOML — unknown keys are refused, because a
+    /// The file is plain TOML - unknown keys are refused, because a
     /// typo'd descriptor should fail loudly at registration, not
     /// describe a slightly different template.
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -106,7 +106,7 @@ pub struct TemplateManifest {
     #[serde(default)]
     pub created_at: String,
     /// The content hash the registration computed (the hash of the
-    /// canonical manifest bytes — a template's identity for resume
+    /// canonical manifest bytes - a template's identity for resume
     /// checks).
     #[serde(default)]
     pub content_sha256: String,
@@ -114,7 +114,7 @@ pub struct TemplateManifest {
 
 impl TemplateManifest {
     /// The canonical bytes the content hash covers: the files in order,
-    /// then the scripts in order, each with its byte length — a swap of
+    /// then the scripts in order, each with its byte length - a swap of
     /// two scripts, a trimmed script or one changed file all move the
     /// hash.
     pub fn content_bytes(&self) -> Vec<u8> {
@@ -199,7 +199,7 @@ impl TemplateManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SetupStep {
     /// A script-only step: `sh -c` over byte-exact contents; no model
-    /// invocation and no billing — the step that must never wait
+    /// invocation and no billing - the step that must never wait
     /// behind a model admission check.
     Script {
         /// The step's name (the script's).
@@ -240,7 +240,7 @@ impl SetupStep {
 /// What the runner must satisfy before a setup's steps move.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SetupAdmission {
-    /// Script-only: no model check and no billing check attach — the
+    /// Script-only: no model check and no billing check attach - the
     /// runner proceeds straight to execution with neither configured.
     ScriptOnly,
     /// Model-dependent: the named chain entry must clear the catalog
@@ -253,7 +253,7 @@ pub enum SetupAdmission {
 }
 
 /// The admission of one setup step (issue #128: script-only automations
-/// are not blocked by billing or model admission checks — their
+/// are not blocked by billing or model admission checks - their
 /// admission names no precondition at all).
 pub fn admit(step: &SetupStep) -> SetupAdmission {
     match step {
@@ -267,7 +267,7 @@ pub fn admit(step: &SetupStep) -> SetupAdmission {
 /// The admission of a whole setup run: `None` when every step is
 /// script-only (the setup runs with no model or billing precondition);
 /// `Some(model)` when any step depends on the named model. The runner
-/// gates the whole run on the strictest step — a setup is never half
+/// gates the whole run on the strictest step - a setup is never half
 /// admitted.
 pub fn run_admission(steps: &[SetupStep]) -> Option<String> {
     steps.iter().find_map(|step| match admit(step) {
@@ -296,7 +296,7 @@ pub fn valid_workspace_name(name: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumePlan {
     /// The indices the resume skips (already completed on the
-    /// interrupted run — their side effects are settled).
+    /// interrupted run - their side effects are settled).
     pub skipped: Vec<usize>,
     /// The indices the resume still runs, in order, starting at the
     /// first incomplete step.
@@ -320,8 +320,8 @@ impl ResumePlan {
 }
 
 /// The resume plan of a recorded step state, in template order:
-/// completed steps are skipped, everything else — pending or
-/// interrupted mid-way — re-runs without touching the skipped side
+/// completed steps are skipped, everything else - pending or
+/// interrupted mid-way - re-runs without touching the skipped side
 /// effects.
 pub fn resume_plan(done: &[bool]) -> ResumePlan {
     let mut plan = ResumePlan::fresh(done.len());
@@ -357,7 +357,7 @@ pub fn backoff_secs(attempt: u32) -> f64 {
 
 /// Whether one gh failure is a pull-request creation race (issue
 /// #128): the PR or its head branch was created by an attempt that
-/// also completed — `already exists`, an explicit `conflict`, or a
+/// also completed - `already exists`, an explicit `conflict`, or a
 /// `422`/`409` response with a matching message. Retryable; everything
 /// else (auth, network, rate limits, a missing repo) is not.
 pub fn is_pr_conflict(stderr: &str) -> bool {
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn scripts_survive_a_manifest_roundtrip_untouched() {
         // The whitespace regression (issue #128): leading and trailing
-        // spaces, tabs and blank lines are bytes of the script —
+        // spaces, tabs and blank lines are bytes of the script -
         // storage and loading change nothing.
         let raw = "\n\n   echo '  padded  '  \t\n";
         let manifest = TemplateManifest {

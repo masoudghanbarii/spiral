@@ -1,4 +1,4 @@
-//! spiral_cli::triggers — the trigger engine's command (issue #131):
+//! spiral_cli::triggers - the trigger engine's command (issue #131):
 //!
 //! ```text
 //! spiral triggers up [--home <dir>]
@@ -7,7 +7,7 @@
 //! ```
 //!
 //! `up` creates (or refreshes, in place) the `triggers/` artifact of the
-//! store home — the schema declaration, the rules table, the handoff
+//! store home - the schema declaration, the rules table, the handoff
 //! pointers, the stage and dispatch tables with their per-stage-key
 //! indexes, and the non-retroactivity bootstrap of the event pass.
 //! `down` removes the artifact whole: no orphaned table after a
@@ -121,6 +121,6 @@ const USAGE_TRIGGERS: &str = "usage: spiral triggers up|down|list [--home <dir>]
 
 the trigger engine's command (issue #131): up creates or refreshes the
 triggers artifact (schema, rules, handoff pointers, stage and dispatch
-tables with their stage-key indexes), down removes it whole — no orphans
+tables with their stage-key indexes), down removes it whole - no orphans
 after a rollback; list prints the rules table and the counts
 ";

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Decider:** repo owner
 - **Backlog:** [`docs/adr/0001/issues/`](0001/issues/) (one file per issue, opened on GitHub in waves)
-- **Reference flow:** [`docs/adr/0001/assets/reference-flow.mmd`](0001/assets/reference-flow.mmd) (the full target flow for one pipeline, NyxProtocol)
+- **Reference flow:** the target flow for one pipeline (the Mermaid asset was removed from the public tree - local topology)
 
 ## 1. Context
 
@@ -12,9 +12,9 @@
 
 | Piece | Where | What it does |
 |---|---|---|
-| `issue-agent` daemon | `~/repositories/issue-agent` (Python, outside this repo) | Receives GitHub `issues` and `issue_comment` webhooks through a relay, verifies the HMAC signature, dedupes, applies a per-issue cooldown and an hourly cap, queues, then runs one headless OpenCode agent at a time with a model fallback chain. The agent branches, opens a PR, waits for CI, merges, and closes the issue. |
+| `issue-agent` daemon | <local checkout path> (Python, outside this repo) | Receives GitHub `issues` and `issue_comment` webhooks through a relay, verifies the HMAC signature, dedupes, applies a per-issue cooldown and an hourly cap, queues, then runs one headless OpenCode agent at a time with a model fallback chain. The agent branches, opens a PR, waits for CI, merges, and closes the issue. |
 | Spiral dashboard | this repo, `scripts/` (Python), being ported to `rust/` by issue #7 | Read-only, loopback-only view of the daemon's `daemon.jsonl` and `ledger.json`: queue, in-flight runs, finished runs, stream health. |
-| Target pipelines | each watched repo | CI on pull requests. Some repos also have a release step and a deploy step (NyxProtocol: GitHub Release, then a deploy workflow with a release gate and a health check). |
+| Target pipelines | each watched repo | CI on pull requests. Some repos also have a release step and a deploy step (a release workflow with a release gate and a health check). |
 
 So the **event loop** (webhook to agent run) and the **agent loop** (model plus tools) already work. Three things are missing:
 
@@ -28,7 +28,7 @@ A fourth gap is the product shape. Spiral today is a web page served on loopback
 
 - **Autonomy is the goal.** No human approval is required to ship a change or to apply a factory improvement. Humans can comment, steer, or pause at any time, and that input is never a blocker.
 - **Rust is the implementation language** for all new code, including the desktop UI.
-- **CI runs locally.** CI is one script, `scripts/ci.sh`. A self-hosted runner on the owner's machine runs it for every pull request and every merge, as in NyxProtocol. GitHub schedules the job and shows the result. Until the runner and a Rust toolchain are set up on that machine, the same script runs on a GitHub-hosted runner.
+- **CI runs locally.** CI is one script, `scripts/ci.sh`. A self-hosted runner on the owner's machine runs it for every pull request and every merge, as the parent project does. GitHub schedules the job and shows the result. Until the runner and a Rust toolchain are set up on that machine, the same script runs on a GitHub-hosted runner.
 - **The implementing agents cannot edit CI.** The daemon's prompt forbids changes to `.github/workflows/**`, secrets, and CI configuration.
 - **The daemon is what builds Spiral.** Replacing it early would remove the tool doing the work.
 - **Local-first and private.** Traces contain repository content. Everything binds to loopback and stays on the machine.
@@ -73,6 +73,8 @@ rust/
 ### D3. One event stream; human input is an event
 
 Everything that happens is a **span** in the trace store: a webhook delivery, a run start, a model retry, a CI result, a verifier verdict, a release, a health probe, a human comment. Each span has a `source` (`daemon`, `github`, `ci`, `deploy`, `runtime`, `spiral`, `human`).
+
+A runner span's `attrs.model` is the model that answered, read from the attempt's transcript; `attrs.requested_model` is the chain entry that was asked for. When the transcript names no model, `model` is the requested name, so it is never empty on a span that had one. This covers `agent_exit`, `model_retry`, `model_turns` and `run_finished`; `run_started` is written before any answer and names the requested model only. The verifier's `verdict` carries the model it asked for, plus `model_source` (`verify` or `chain`) and `model_position` in that list.
 
 Human input is the subset with `source = "human"` from a login in `trusted_authors`. It steers work in flight (the daemon already re-runs the agent on a new comment) and it is the strongest learning signal, since it marks where the factory got something wrong. It never gates anything.
 
@@ -141,6 +143,7 @@ Work item states: `Seen`, `Queued`, `Building`, `Verifying`, `Merged`, `Released
   - every unreleased item has a passing verifier verdict,
   - no rollback inside `release.quiet_minutes`,
   - every unreleased change that touches a `soak_paths` entry has completed its soak.
+- **Merge gating.** Before a merge lands the feature-flag gate ([flags], D17) can hold a user-facing pull request behind a defaulted-off flag: merge is not release, and the flip is the auditable policy edit.
 - The executor ships with the target repo's own mechanism (a GitHub Release, or a tag for repos without CD). Existing gates in the target pipeline stay as they are.
 - **Post-release watch.** For targets with a deploy step, Spiral probes health for `watch.minutes` and compares against the pre-release baseline. On degradation it rolls back by re-releasing the previous tag through the same pipeline, records the event, and opens an issue that links the release and the items in it.
 - **Irreversible effects.** A rollback cannot undo side effects such as executed trades or destructive data changes. Paths that can cause them are listed per target in `soak_paths` and must pass an automated soak first. This is a rule the system enforces. It is not an approval.
@@ -182,6 +185,10 @@ runs_per_hour = 10
 
 [models]
 chain = ["ollama-cloud/glm-5.3-flash:cloud", "llamacpp/qwen4"]
+# Optional: the verifier's own models, tried in order. Each is a chain entry
+# or a model of a provider the chain or [[providers]] names. Absent, the
+# verifier uses the chain's first two.
+# verify = ["llamacpp/qwen4"]
 
 [release]
 quiet_minutes = 60
@@ -295,7 +302,7 @@ Any other crate needs an amendment to this ADR. The HTTP server stays on `std::n
 
 ### D16. CI/CD
 
-The design follows NyxProtocol's pipeline: full checks once on the pull request, fast checks on `master`, a release gate that proves the released tree was tested, and delivery by the runner on the owner's machine. Three workflows and two scripts, all owner-maintained (D11).
+The design follows the parent project's pipeline: full checks once on the pull request, fast checks on `master`, a release gate that proves the released tree was tested, and delivery by the runner on the owner's machine. Three workflows and two scripts, all owner-maintained (D11).
 
 **Where jobs run.** Every job uses `runs-on: ${{ fromJSON(vars.CI_RUNNER || '["ubuntu-latest"]') }}`. The owner sets the repository variable `CI_RUNNER` to `["self-hosted","hmac"]` once a runner is registered for this repository (`docs/runner-setup.md`). From then on CI, the release build and delivery all run on the owner's machine. Without the variable they run on GitHub-hosted runners, so the pipeline works before the runner exists and a missing runner never leaves pull requests queued.
 
@@ -318,18 +325,20 @@ On the self-hosted runner the build cache persists in `~/.cache/spiral-ci/target
 
 **`guard.yml`**, on `pull_request_target`. It fails a pull request from an `agent/*` branch that changes a frozen path. The workflow definition and the frozen list come from the base branch, and the pull request's code is never checked out, so a pull request cannot change its own guard.
 
-**`scripts/release_gate.sh <sha> <repo>`**, adapted from NyxProtocol's deploy gate. A commit passes when one of these holds:
+**`scripts/release_gate.sh <sha> <repo>`**, adapted from the parent project's deploy gate. A commit passes when one of these holds:
 
 1. it is the merge commit of a pull request whose final head commit has a green `ci` run with a successful `ci ok` job, and that head already contained `master`'s tip when it was merged, so the tested tree is the tree that landed, or
 2. a manually dispatched (full) `ci` run is green on the commit itself.
 
-A fast run on `master` is never accepted as proof. Agent pull requests are often merged slightly behind `master`, so the usual route to a release is `scripts/release.sh <tag>`: it dispatches the full CI on `master`'s tip, waits for green, runs the gate, and creates the release.
+A fast run on `master` is never accepted as proof. Agent pull requests are often merged slightly behind `master`, so the usual route to a release is `scripts/release.sh preview`: it dispatches the full CI on `master`'s tip, waits for green, runs the gate, and creates the release.
 
-**`release.yml`**, on a published GitHub Release. Pre-releases never build. Releases run one at a time.
+**Two channels.** A preview (`vX.Y.Z-preview.N`, a pre-release) ships after any merge, any number of times a day, and goes live on the owner's machine. A stable release (`vX.Y.Z`) is for users: `stable.yml` promotes, every Wednesday, the newest preview that is at least two days old. Agents ship previews only.
 
-1. **Gate:** the tag has the form `vMAJOR.MINOR.PATCH`, its commit is on `master`, and `release_gate.sh` passes. The gate script is read from `master`, not from the tag.
+**`release.yml`**, on a published GitHub Release. `stable.yml` starts it by hand for the release it makes. Previews build one at a time and only the newest one waits.
+
+1. **Gate:** the tag has the form `vX.Y.Z` or `vX.Y.Z-preview.N`, a stable release is the commit of a preview, the commit is on `master`, and `release_gate.sh` passes. The gate script is read from `master`, not from the tag.
 2. **Build and publish:** universal macOS binaries for the CLI and, once it exists, the desktop app bundle. The tag is injected at build time as `SPIRAL_VERSION`, so no version file has to be edited to release. The archives and `SHA256SUMS` are attached to the release.
-3. **Deliver** (self-hosted runner only, once `scripts/install.sh` exists): install the release, check that `spiral --version` matches the tag, and move the `deployed` marker tag to the released commit. If the check fails, `scripts/rollback.sh` runs and the job fails. `git log deployed..origin/master` lists what is merged and not yet delivered.
+3. **Deliver** (self-hosted runner only, once `scripts/install.sh` exists): `scripts/deliver.sh` installs a preview, checks that `spiral --version` matches the tag, and moves the `deployed` marker tag to the released commit; it never replaces a newer version with an older one. If the check fails, `scripts/rollback.sh` runs and the job fails. A stable release is only test-installed into a temporary folder. `git log deployed..origin/master` lists what is merged and not yet delivered.
 
 | Asset | Content |
 |---|---|
@@ -341,7 +350,17 @@ A fast run on `master` is never accepted as proof. Agent pull requests are often
 
 **What this accepts.** A self-hosted runner executes pull-request code on the owner's machine as the owner's user. That is already true of the builder agents, which run there with the same access. The repository stays private, pull requests from forks are not accepted, and agents cannot change the workflows, `scripts/ci.sh` or the release gate.
 
-End to end, for one change: issue, builder run, pull request, `ci.yml` (full) and `guard.yml`, verifier status, merge, `ci.yml` (fast), release policy, GitHub Release, `release.yml` gate, build, publish, deliver, health check, `deployed` marker or rollback.
+End to end, for one change: issue, builder run, pull request, `ci.yml` (full) and `guard.yml`, verifier status, feature-flag gate (D17), merge, `ci.yml` (fast), release policy, GitHub Release, `release.yml` gate, build, publish, deliver, health check, `deployed` marker or rollback.
+
+### D17. Feature-flag gate: a merge is not a release (issue #238)
+
+A pull request that changes user-facing behavior is held behind a named, defaulted-off flag, so an agent merge can land green and still ship nothing users can see until the flag is deliberately flipped.
+
+- **The policy is factory code.** The gate's settings are the `[flags]` table of `factory.toml` (D9): the `user_paths` globs that make a diff user-facing, `exempt_paths` subtracted from them, the `naming` glob a flag name must match, `require` (off = observe, the same promotion shape as D10), and `enabled` - the single auditable site of every flip, one deliberate edit per release.
+- **The declaration is the pull request.** The builder declares its gates with one `Flags:` line in the pull-request body, comma-separated names. A user-facing diff that declares nothing, or names something off the convention, parks the run (issue #238): a `flag_gate_parked` span records the hold, no `pr_merged` fact follows, and the item never reaches the release - so the issue stays open, the same no-close path the daemon guarantees (#16).
+- **Flags evaluate strictly: absent means off.** The registry reads the policy's `enabled` list, `SPIRAL_FLAG_<NAME>` environment variables, or a `name = <bool>` config file; an empty registry (the default) keeps every feature dark, and a feature whose flag is configured nowhere can never become visible from its own merge.
+- **The darkness is audited.** A gated merge appends a `flag_evaluated` companion to its `pr_merged` fact recording the flag and whether it was dark at merge time. The release audit trail answers "when did this turn on?" with the trace's dark-merge record plus the `factory.toml` diff that flipped it. `auto_flip` only computes when a flip is due; no flip is ever automatic.
+- **The gate is opt-in per definition.** A factory with no `[flags]` table folds exactly as before, so existing definitions need no edit and the gate cannot appear uninvited.
 
 ## 3. Architecture
 
@@ -452,7 +471,7 @@ Owner tasks that agents cannot do (D11):
 - **Metrics at low volume are noisy.** Experiment decisions use trial windows counted in shipped items, and a small effect will not be detectable.
 - **Two runtimes until Phase 5** (Python daemon and Rust Spiral), joined only by files and GitHub.
 - **macOS only.** Release assets are built for macOS. There is no Linux build.
-- **Unsigned app.** The bundle is signed ad hoc. A downloaded copy is quarantined by macOS until the attribute is cleared. Developer ID signing and notarisation are not in the plan.
+- **Unsigned app.** The bundle is signed ad hoc. A downloaded copy is quarantined by macOS until the attribute is cleared. Developer ID signing and notarisation are not in the plan. *Amended 2026-12-25 (owner decision):* the release workflow signs and notarizes once the signing secrets are set (`docs/runner-setup.md`), and stays ad hoc until then.
 - **The UI framework changes between versions.** It is pinned to an exact version, and upgrades are their own issue.
 - **Bounded polling of GitHub until Phase 5.**
 
@@ -470,8 +489,8 @@ Owner tasks that agents cannot do (D11):
 | Iced (Elm-style, pure Rust) | A good architectural match, but its API changes a lot between releases, which costs build round trips for the builders. |
 | GPUI (Zed's framework) | Closest to Warp's feel, but pre-1.0, thinly documented, and the hardest for the current models to write blind. |
 | Dioxus desktop, Slint | A webview underneath (Dioxus), or a separate UI language and licence terms to manage (Slint). |
-| CI on GitHub-hosted runners only | The owner wants CI to run locally, as in NyxProtocol: no hosted minutes, a warm build cache, and delivery to the same machine. Hosted runners stay as the fallback while `CI_RUNNER` is unset. |
-| A container-based local CI script outside GitHub Actions (NyxProtocol's older `local-ci.sh`) | Its result is not attached to the pull request, so the builder's wait for green checks and the release gate would have nothing to read. The self-hosted runner gives local execution with the result on the pull request. |
+| CI on GitHub-hosted runners only | The owner wants CI to run locally, as the parent project does: no hosted minutes, a warm build cache, and delivery to the same machine. Hosted runners stay as the fallback while `CI_RUNNER` is unset. |
+| A container-based local CI script outside GitHub Actions (the parent project's older `local-ci.sh`) | Its result is not attached to the pull request, so the builder's wait for green checks and the release gate would have nothing to read. The self-hosted runner gives local execution with the result on the pull request. |
 | Human approval gates for plan, release, or improvements | Rejected by the autonomy goal. Replaced by verification, shadow modes, budgets, and rollback. |
 | Adopt a hosted factory product | Local models, private repos, and loopback-only operation are requirements. |
 

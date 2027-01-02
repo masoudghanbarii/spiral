@@ -7,8 +7,8 @@ date: 2026-12-13
 ---
 # Webhook loop guard: the daemon never re-triggers itself
 
-The daemon now recognizes its own webhook activity — and that of known
-bots — by stable numeric account id, so renaming or display-name clashes
+The daemon now recognizes its own webhook activity - and that of known
+bots - by stable numeric account id, so renaming or display-name clashes
 cannot smuggle a self-trigger back in, and a per-issue/PR run-count
 ceiling bounds any runaway conversation within a time window. Every
 blocked event is recorded on a `loop_guard_rejection` span that names

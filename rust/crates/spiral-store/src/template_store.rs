@@ -1,4 +1,4 @@
-//! spiral_store::template_store — the registered workspace templates
+//! spiral_store::template_store - the registered workspace templates
 //! (issue #128), under the store home:
 //!
 //! ```text
@@ -8,21 +8,21 @@
 //! ```
 //!
 //! The manifests themselves are pure data (`spiral_core::workspace`):
-//! this module is the I/O half — the registry read and write, and the
+//! this module is the I/O half - the registry read and write, and the
 //! migration pair. The migration contract follows the store's other
 //! artifacts (the stage context of issue #103, the catalog cache of
 //! issue #105):
 //!
 //!   - [`migrate_up`] creates the `templates/` directory (owner-only,
-//!     ADR-0001 D12) and stamps `schema.json`; idempotent — a second
+//!     ADR-0001 D12) and stamps `schema.json`; idempotent - a second
 //!     call rebuilds the stamp in place and keeps the registry.
-//!   - [`migrate_down`] removes the artifact whole — every registered
+//!   - [`migrate_down`] removes the artifact whole - every registered
 //!     manifest and the schema stamp too (issue #128's rollback
 //!     pitfall: a down migration that leaves residue needs manual
 //!     cleanup). Idempotent: `Ok(false)` when absent.
 //!
 //! A reader of a future schema refuses a manifest instead of trusting
-//! a shape this build does not know — the next `up` re-stamps nothing
+//! a shape this build does not know - the next `up` re-stamps nothing
 //! the registry itself did not write.
 
 use spiral_core::workspace::TemplateManifest;
@@ -89,8 +89,8 @@ impl TemplateStore {
     }
 
     /// Register (or replace) one template: the manifest is validated
-    /// first — a manifest that leaves the workspace root or carries a
-    /// duplicate script name is refused, never stored — then stamped
+    /// first - a manifest that leaves the workspace root or carries a
+    /// duplicate script name is refused, never stored - then stamped
     /// with its content hash and written atomically.
     pub fn register(&self, mut manifest: TemplateManifest) -> io::Result<TemplateManifest> {
         manifest.content_sha256 = manifest.content_hash();
@@ -114,7 +114,7 @@ impl TemplateStore {
     }
 
     /// One registered template by name; `None` when not registered. A
-    /// file with an unknown schema stamp reads as absent — the next
+    /// file with an unknown schema stamp reads as absent - the next
     /// registration rebuilds it.
     pub fn load(&self, name: &str) -> io::Result<Option<TemplateManifest>> {
         let text = match fs::read_to_string(self.path(name)) {
@@ -192,7 +192,7 @@ pub struct UpReport {
     pub templates: usize,
 }
 
-/// The up migration: create (or refresh) the template artifact — the
+/// The up migration: create (or refresh) the template artifact - the
 /// directory, its owner-only mode and the schema stamp. Idempotent.
 pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
     let refreshed = present(store_home);
@@ -203,8 +203,8 @@ pub fn migrate_up(store_home: &Path) -> io::Result<UpReport> {
     })
 }
 
-/// The down migration: remove the artifact whole — the directory (with
-/// every registered manifest and the schema stamp inside) — so a build
+/// The down migration: remove the artifact whole - the directory (with
+/// every registered manifest and the schema stamp inside) - so a build
 /// that predates the templates finds no residue and no rollback needs
 /// manual cleanup (issue #128). Idempotent: `Ok(false)` when absent.
 pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
@@ -220,7 +220,7 @@ pub fn migrate_down(store_home: &Path) -> io::Result<bool> {
 }
 
 /// Keep a file owner-only: written `0600` through a temporary file and
-/// a rename — a reader sees the old file or the new one, never a
+/// a rename - a reader sees the old file or the new one, never a
 /// half-written artifact.
 fn write_private_atomic(path: &Path, body: &str) -> io::Result<()> {
     let temp = path.with_extension("tmp");
@@ -260,7 +260,7 @@ mod tests {
     use spiral_core::workspace::{SetupScript, TemplateFile};
 
     /// A temporary store home, unique per construction, removed on
-    /// drop — even when the test body panics.
+    /// drop - even when the test body panics.
     struct TempHome(PathBuf);
 
     impl TempHome {
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn the_migration_up_creates_the_stamp_and_down_removes_everything() {
-        // The rollback regression (issue #128): down leaves no residue —
+        // The rollback regression (issue #128): down leaves no residue -
         // no schema file, no manifests, no directory.
         let home = TempHome::new();
         let up = migrate_up(&home.0).expect("up");

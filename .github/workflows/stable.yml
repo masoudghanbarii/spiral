@@ -1,0 +1,47 @@
+# The weekly stable release (docs/runner-setup.md, "Releasing").
+# Owner-maintained: agents must not edit workflows (ADR-0001, D11).
+#
+# Every Wednesday it promotes the newest preview that is at least two days old, or does
+# nothing when there is none newer than the last stable release. By hand, `preview` names
+# one to promote now. The repository variable STABLE_HOLD=true pauses the schedule.
+name: stable
+
+on:
+  schedule:
+    - cron: "0 9 * * 3"
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: Preview tag to promote now (empty = the newest that is two days old)
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: stable
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: ${{ github.event_name != 'schedule' || vars.STABLE_HOLD != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Promote a preview
+        id: promote
+        env:
+          PREVIEW: ${{ inputs.preview }}
+        run: bash scripts/release.sh stable ${PREVIEW:+"$PREVIEW"}
+      - name: Build it
+        if: steps.promote.outputs.tag != ''
+        env:
+          TAG: ${{ steps.promote.outputs.tag }}
+        run: gh workflow run release.yml --repo "$REPO" --ref master -f tag="$TAG"

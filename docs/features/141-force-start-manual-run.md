@@ -14,5 +14,5 @@ the fleet app's inspector carries a Force start button that folds from the very
 same status read the endpoint answers. A refused press explains itself (run in
 flight, already queued, trigger gone, wrong state); a queued one pulses its
 confirmation, records the operator and note on the trace, and the runner picks
-it up ahead of every waiting run — restart-safe, never enqueueing the same
+it up ahead of every waiting run - restart-safe, never enqueueing the same
 request twice.
