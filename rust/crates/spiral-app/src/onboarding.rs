@@ -1,11 +1,11 @@
-//! spiral-app::onboarding — the six first-run onboarding screens (design
+//! spiral-app::onboarding - the six first-run onboarding screens (design
 //! system D6, issue #50), the window's whole content while
 //! [`AppState::onboarding`] holds: **Welcome** (the launch reveal, once),
 //! **Pick your shell**, **Make it yours**, **Open your first project**,
 //! **Three keys** and **Ready**. One centered 540 px column, a six-dot
 //! progress strip on top, Back/Continue at the bottom and a Skip ghost
 //! top-right; every screen paints [`AppState`]'s onboarding state and
-//! forwards the interaction as [`Msg`]s, exactly like [`crate::ui`] — no
+//! forwards the interaction as [`Msg`]s, exactly like [`crate::ui`] - no
 //! state is mutated here, and no shell file is ever touched: the
 //! shell-integration toggle on Three keys only previews what a later
 //! installer would change (issue #50's hard line).
@@ -122,7 +122,7 @@ fn keyboard_msgs(ui: &Ui) -> Vec<Msg> {
 }
 
 /// The screen's heading and its one line of copy, centered in the
-/// column — the words every screen opens with (issue #50's copy).
+/// column - the words every screen opens with (issue #50's copy).
 fn heading(ui: &mut Ui, title: &str, line: &str) {
     ui.label(egui::RichText::new(title).heading());
     ui.add_space(t::SPACE_1);
@@ -144,8 +144,8 @@ fn step_title(step: Step) -> &'static str {
 
 /// The six-dot progress strip (issue #50): a small dot for each of
 /// [`Step::ALL`], the current one a 22 px gold pill. One painted, labeled
-/// element ("Step N of 6 — <screen>") so the headless tests — and screen
-/// readers — can read where the flow stands.
+/// element ("Step N of 6 - <screen>") so the headless tests - and screen
+/// readers - can read where the flow stands.
 fn progress_strip(ui: &mut Ui, onboarding: &OnboardingState) {
     let lanes = Step::ALL.len() as f32;
     let (rect, response) = ui.allocate_exact_size(vec2(COLUMN_WIDTH, STRIP_HEIGHT), Sense::hover());
@@ -168,7 +168,7 @@ fn progress_strip(ui: &mut Ui, onboarding: &OnboardingState) {
             Role::Label,
             true,
             format!(
-                "Step {} of 6 — {}",
+                "Step {} of 6 - {}",
                 onboarding.step.index() + 1,
                 step_title(onboarding.step)
             ),
@@ -176,8 +176,8 @@ fn progress_strip(ui: &mut Ui, onboarding: &OnboardingState) {
     });
 }
 
-/// The bottom row: Back on the left (inert on Welcome — nowhere to go),
-/// and the primary on the right — "Open Spiral" on Ready, where the flow
+/// The bottom row: Back on the left (inert on Welcome - nowhere to go),
+/// and the primary on the right - "Open Spiral" on Ready, where the flow
 /// ends, "Continue" everywhere else. The fold enforces one screen per
 /// Continue; this paint can only ever ask for what the design shows.
 fn nav(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
@@ -210,7 +210,7 @@ fn nav(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
 
 // -- Welcome -----------------------------------------------------------
 
-/// The first screen (issue #50): the launch reveal — played once — one
+/// The first screen (issue #50): the launch reveal - played once - one
 /// line of copy and "Get started".
 fn welcome(ui: &mut Ui, msgs: &mut Vec<Msg>) {
     welcome_reveal(ui);
@@ -228,8 +228,8 @@ fn welcome(ui: &mut Ui, msgs: &mut Vec<Msg>) {
     }
 }
 
-/// The reveal the Welcome screen holds. It sweeps in once — the first
-/// [`Step::Welcome`] pass — and from then on the complete mark is held
+/// The reveal the Welcome screen holds. It sweeps in once - the first
+/// [`Step::Welcome`] pass - and from then on the complete mark is held
 /// still, so walking Back never replays the intro. Reduced motion skips
 /// the sweep entirely: the mark is still from the first pass. The one
 /// clock touch is egui's own animation time; the pure core never sees it.
@@ -250,8 +250,8 @@ fn welcome_reveal(ui: &mut Ui) {
         return;
     }
 
-    // The sweep. As soon as its wipe has reached the tip — or motion is
-    // reduced, where the reveal paints the complete mark every pass —
+    // The sweep. As soon as its wipe has reached the tip - or motion is
+    // reduced, where the reveal paints the complete mark every pass -
     // the sweep is called done and the still mark takes over.
     let _ = spiral_reveal(ui, REVEAL_SIZE);
     if reduced_motion(ui.ctx()) || ui.ctx().input(|input| input.time) as f32 >= REVEAL_WIPE_S {
@@ -262,7 +262,7 @@ fn welcome_reveal(ui: &mut Ui) {
 // -- Pick your shell ---------------------------------------------------
 
 /// The Shell screen (issue #50): every shell `/etc/shells` and `$SHELL`
-/// offered — one row each, the detected one preselected by the fold —
+/// offered - one row each, the detected one preselected by the fold -
 /// plus a "Custom path…" row with its own field, and the "Import
 /// profiles from Terminal.app" toggle. The rows are the kit's
 /// [`list_row`]s: one focusable, clickable surface apiece, reachable and
@@ -296,7 +296,7 @@ fn shell_screen(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) 
     }
 
     // The custom row: picked, it spreads open the path field whose every
-    // keystroke rides the same OnboardingChooseShell message — no extra
+    // keystroke rides the same OnboardingChooseShell message - no extra
     // field anywhere, the draft *is* the choice.
     let custom = list_row(ui, onboarding.shell.custom, |ui| {
         ui.horizontal(|ui| {
@@ -360,19 +360,19 @@ fn import_profiles_row(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec
 
 /// The Look screen (issue #50): a live mono preview card whose cursor
 /// takes the chosen shape, and the segmented Block / Bar / Underline
-/// control. The theme is the one gold-on-dark look — there is no light
+/// control. The theme is the one gold-on-dark look - there is no light
 /// theme in Spiral, and this screen's copy says so.
 fn look(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     heading(
         ui,
         "Make it yours",
-        "One look — gold on dark. The cursor is yours to shape.",
+        "One look - gold on dark. The cursor is yours to shape.",
     );
 
     preview_card(onboarding, ui);
     ui.add_space(t::SPACE_2);
     ui.label(
-        egui::RichText::new("Live preview — the cursor follows your choice.")
+        egui::RichText::new("Live preview - the cursor follows your choice.")
             .weak()
             .small(),
     );
@@ -395,9 +395,9 @@ fn look(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
 }
 
 /// The preview card: "$ spiral status" in mono on surface 2, with the
-/// chosen cursor drawn at the line's end — block, bar or underline, all
+/// chosen cursor drawn at the line's end - block, bar or underline, all
 /// still: one shape per [`CursorStyle`], no animation, no repaint ask
-/// (headless-stable). It reads itself "Preview — cursor <shape>" for the
+/// (headless-stable). It reads itself "Preview - cursor <shape>" for the
 /// tests and assistive tech.
 fn preview_card(onboarding: &OnboardingState, ui: &mut Ui) {
     let (rect, response) = ui.allocate_exact_size(vec2(COLUMN_WIDTH, 64.0), Sense::hover());
@@ -446,7 +446,7 @@ fn preview_card(onboarding: &OnboardingState, ui: &mut Ui) {
         WidgetInfo::labeled(
             Role::Label,
             true,
-            format!("Preview — cursor {}", onboarding.cursor.title()),
+            format!("Preview - cursor {}", onboarding.cursor.title()),
         )
     });
 }
@@ -454,7 +454,7 @@ fn preview_card(onboarding: &OnboardingState, ui: &mut Ui) {
 // -- Open your first project -------------------------------------------
 
 /// The Project screen (issue #50): a drop zone for a folder, plus the
-/// machine's repos — the home scan's answer (`Msg::ProjectsFound`,
+/// machine's repos - the home scan's answer (`Msg::ProjectsFound`,
 /// depth ≤ 3, off the window thread). The picked row is the choice;
 /// picking it again lets it go (the fold deselects).
 fn project(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
@@ -475,7 +475,7 @@ fn project(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
         );
     } else if onboarding.projects.is_empty() {
         ui.label(
-            egui::RichText::new("No repos found — drop a folder above, or Continue.")
+            egui::RichText::new("No repos found - drop a folder above, or Continue.")
                 .weak()
                 .small(),
         );
@@ -506,7 +506,7 @@ fn project(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
 /// The drop zone: a quiet framed area, gold-edged while folders hover
 /// over the window (egui's own drag-and-drop input); a dropped folder
 /// becomes the project. Nothing is accepted beyond a dropped path that
-/// exists as a directory — a dropped file is ignored, not guessed about.
+/// exists as a directory - a dropped file is ignored, not guessed about.
 fn drop_zone(ui: &mut Ui, msgs: &mut Vec<Msg>) {
     let dropped = ui.ctx().input(|input| {
         input.raw.dropped_files.iter().find_map(|file| {
@@ -547,20 +547,20 @@ fn drop_zone(ui: &mut Ui, msgs: &mut Vec<Msg>) {
 // -- Three keys --------------------------------------------------------
 
 /// The Keys screen (issue #50): ⌘K / ⌘D / ⌘R as three cards, then the
-/// "Add shell integration" toggle — which only ever previews what it
+/// "Add shell integration" toggle - which only ever previews what it
 /// would change (issue #50's hard line: no shell file is edited on this
 /// flow's word, so the preview says that, in so many words).
 fn keys(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
     heading(
         ui,
         "Three keys",
-        "The only keys worth memorizing — everything else finds you.",
+        "The only keys worth memorizing - everything else finds you.",
     );
 
     for (cap, blurb) in [
-        ("⌘K", "Command palette — find any item, run anything."),
-        ("⌘D", "Details — the selected item, one glance."),
-        ("⌘R", "Re-run — send the selected item again."),
+        ("⌘K", "Command palette - find any item, run anything."),
+        ("⌘D", "Details - the selected item, one glance."),
+        ("⌘R", "Re-run - send the selected item again."),
     ] {
         Frame::default()
             .fill(t::SURFACE_2)
@@ -598,13 +598,13 @@ fn keys(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
             ui.set_width(ui.available_width());
             let lines: &[&str] = if onboarding.shell_integration {
                 &[
-                    "// preview — on your confirm, and only then,",
+                    "// preview - on your confirm, and only then,",
                     "// Spiral adds its keys to your shell's config",
                     "// (for example ~/.zshrc). Nothing is written here.",
                 ]
             } else {
                 &[
-                    "// preview — off: Spiral will not touch any shell file.",
+                    "// preview - off: Spiral will not touch any shell file.",
                     "// Turning it on above shows what would be added.",
                 ]
             };
@@ -617,7 +617,7 @@ fn keys(onboarding: &OnboardingState, ui: &mut Ui, msgs: &mut Vec<Msg>) {
 // -- Ready -------------------------------------------------------------
 
 /// The Ready screen (issue #50): the checklist of every choice, the
-/// flow's own progress bar standing at 100%, and "Open Spiral" — the
+/// flow's own progress bar standing at 100%, and "Open Spiral" - the
 /// door out, carrying every choice into the settings file on the fold's
 /// [`Msg::OnboardingFinished`].
 fn ready(onboarding: &OnboardingState, ui: &mut Ui) {

@@ -1,4 +1,4 @@
-//! spiral-app::components::icon_button — the 36px square glyph-only
+//! spiral-app::components::icon_button - the 36px square glyph-only
 //! button (issue #48). Its accessible label lives in the signature: an
 //! icon button without a name does not compile, so no icon-only control
 //! can reach a screen reader unnamed. Styled like the ghost button (no
@@ -26,7 +26,7 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, accessible_label: &str) -> egui::Re
         .widget_info(|| WidgetInfo::labeled(Role::Button, enabled, accessible_label.to_owned()));
 
     let (fill, color) = if !enabled {
-        // Disabled: surface2 fill, muted glyph — the kit-wide rule.
+        // Disabled: surface2 fill, muted glyph - the kit-wide rule.
         (t::SURFACE_2, t::TEXT_MUTED)
     } else if response.is_pointer_button_down_on() {
         // Pressed: the gold selection wash.

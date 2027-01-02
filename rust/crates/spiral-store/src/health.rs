@@ -1,4 +1,4 @@
-//! spiral_store::health — the per-repo health URLs the post-release
+//! spiral_store::health - the per-repo health URLs the post-release
 //! watch probes (ADR-0001 D7, issue #34). The `$SPIRAL_HOME/local.toml`
 //! file holds a `[health]` table mapping `owner/repo` to the URL every
 //! watch probe of that target calls:
@@ -9,7 +9,7 @@
 //! ```
 //!
 //! The URL is local configuration, not telemetry: it never lands in a
-//! span (issue #34) — the watch records `attrs.repo`, `attrs.tag` and
+//! span (issue #34) - the watch records `attrs.repo`, `attrs.tag` and
 //! the probe result only. A missing or unparsable `local.toml` is an
 //! empty map: nothing is watched, and nothing fails.
 
@@ -19,7 +19,7 @@ use std::path::Path;
 
 /// The `[health]` table of the home's `local.toml`: `owner/repo` → the
 /// health URL the target's watch probes. A file that cannot be read or
-/// parsed is an empty map — watching off, never a crash (issue #34).
+/// parsed is an empty map - watching off, never a crash (issue #34).
 pub fn health_urls_from_home(home: &Path) -> HashMap<String, String> {
     match std::fs::read_to_string(home.join("local.toml")) {
         Ok(text) => health_urls(&text),

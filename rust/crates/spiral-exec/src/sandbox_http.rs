@@ -1,9 +1,9 @@
-//! spiral_exec::sandbox_http — the HTTP edge of the fleet sandbox
+//! spiral_exec::sandbox_http - the HTTP edge of the fleet sandbox
 //! provider (issue #122). Like every effect in this crate it sits
 //! behind a trait: [`HttpTransport`] carries one request and answers
 //! one response, the tests' [`FakeHttpTransport`] records requests and
 //! replays scripted answers, and the shipped [`CurlTransport`] runs one
-//! bounded `curl` per call — `gh`'s shape, and the prober's
+//! bounded `curl` per call - `gh`'s shape, and the prober's
 //! (`crate::prober::CurlProber`).
 //!
 //! The redirect rule lives here by construction: the transport never
@@ -29,7 +29,7 @@ pub struct HttpRequest {
     pub method: String,
     /// The absolute URL.
     pub url: String,
-    /// Headers in the order they matter — `Authorization` first.
+    /// Headers in the order they matter - `Authorization` first.
     pub headers: Vec<(String, String)>,
     /// The body, for methods that carry one.
     pub body: Option<String>,
@@ -38,7 +38,7 @@ pub struct HttpRequest {
 }
 
 impl Default for HttpResponse {
-    /// The nominal ok answer: `200`, an empty body, JSON content —
+    /// The nominal ok answer: `200`, an empty body, JSON content -
     /// fakes and tests.
     fn default() -> Self {
         HttpResponse {
@@ -82,7 +82,7 @@ impl HttpRequest {
 
 impl HttpResponse {
     /// An error body, as the content type names it (`""` when the
-    /// content type never arrived — the classifier then trusts only
+    /// content type never arrived - the classifier then trusts only
     /// the body's bounded prefix).
     pub fn new(status: u16, body: impl Into<String>) -> Self {
         HttpResponse {
@@ -102,7 +102,7 @@ impl HttpResponse {
 }
 
 /// One provider response: the status, the content type and the raw
-/// body. Redirects ride through as ordinary responses — the caller
+/// body. Redirects ride through as ordinary responses - the caller
 /// refuses them (issue #122), the transport itself never follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
@@ -121,7 +121,7 @@ pub struct HttpResponse {
 /// curl's stderr names URLs and errors, not this layer's headers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportError {
-    /// The curl failure's words (trimmed) — `000` for a connect failure.
+    /// The curl failure's words (trimmed) - `000` for a connect failure.
     pub detail: String,
 }
 
@@ -138,7 +138,7 @@ pub trait HttpTransport: Send {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError>;
 }
 
-/// Any `Arc<T>` of a transport is a transport too — the tests keep a
+/// Any `Arc<T>` of a transport is a transport too - the tests keep a
 /// handle on the fake while the provider owns the box.
 impl<T: HttpTransport + ?Sized> HttpTransport for std::sync::Arc<T>
 where
@@ -149,7 +149,7 @@ where
     }
 }
 
-/// The shipped [`HttpTransport`]: one `curl` per call —
+/// The shipped [`HttpTransport`]: one `curl` per call -
 ///
 /// ```text
 /// curl -sS --max-redirs 0 --max-time <t> -X <method> -H … --data … <url> -o - -w "\n%{http_code}"
@@ -277,7 +277,7 @@ pub struct FakeHttpTransport {
     script: std::sync::Mutex<std::collections::VecDeque<Result<HttpResponse, String>>>,
     /// The answer after the script runs dry.
     fallback: std::sync::Mutex<HttpResponse>,
-    /// Every request, in call order — the tests' evidence.
+    /// Every request, in call order - the tests' evidence.
     requests: std::sync::Mutex<Vec<HttpRequest>>,
 }
 
@@ -301,7 +301,7 @@ impl FakeHttpTransport {
         self
     }
 
-    /// The answer after the script runs dry — a failed probe's twin:
+    /// The answer after the script runs dry - a failed probe's twin:
     /// tests that do not script a redirect answer never see one.
     pub fn with_fallback(self, response: HttpResponse) -> Self {
         *self

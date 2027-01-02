@@ -1,4 +1,4 @@
-//! spiral_store::intake_claims — the file side of the cross-definition
+//! spiral_store::intake_claims - the file side of the cross-definition
 //! intake registry (issue #127): the append-only `intake/claims.jsonl`
 //! log under the store home, the first record for a key as the forever
 //! authority, the verdict naming the true claimant either way, and the
@@ -17,10 +17,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// conventions; each test owns its own.
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-intake-claims-{label}-{}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// The registry of `home`, failing the test when the open cannot.
@@ -115,7 +118,7 @@ fn a_second_claim_is_held_by_the_first_claimant() {
     );
     assert_eq!(records_of(&store).len(), 1);
 
-    // Even the winner re-asking: held, by itself, still one record — a
+    // Even the winner re-asking: held, by itself, still one record - a
     // re-declaration cannot sneak a duplicate or reset the authority.
     assert_eq!(
         claim_of(&store, KEY, "/checkouts/a", "t2"),
@@ -192,7 +195,7 @@ fn malformed_lines_are_skipped_never_fatal() {
 #[test]
 fn a_preexisting_foreign_claim_holds_a_fresh_registry_handle() {
     // One daemon claims from its own handle; a second daemon (a fresh
-    // store open at the same home — the cross-definition case of two
+    // store open at the same home - the cross-definition case of two
     // checkouts) consults the same file and is held.
     let home = temp_dir("foreign");
     let first = claims_of(&home);

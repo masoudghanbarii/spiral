@@ -1,4 +1,4 @@
-# Feature records — project configuration.
+# Feature records - project configuration.
 #
 # Portable by design: the scripts in scripts/ read every project-specific
 # value from this file, so another repository only edits this YAML.

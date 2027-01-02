@@ -8,7 +8,7 @@ date: 2026-12-13
 # Signal forensics for agent runs
 
 Run spans now record how an agent attempt ended: the terminating POSIX
-signal and who sent it — `runner` (the timeout kill) or `external`
+signal and who sent it - `runner` (the timeout kill) or `external`
 (anything else: an operator, a resource killer). The forensic record
 lands in the trace store through the `agent_exit` span, so fleet
 reliability work can tell a timeout from an external termination just

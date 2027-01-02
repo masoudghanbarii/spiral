@@ -15,7 +15,7 @@ on green.
 ## Feature records
 
 A pull request that changes product code (`rust/`, `scripts/`, `factory/`,
-`design/`, `labels.yml` — exact paths in `docs/features/config.yml`) must add
+`design/`, `labels.yml` - exact paths in `docs/features/config.yml`) must add
 `docs/features/<issue>-<slug>.md` and regenerate the capability index:
 
 ```bash
@@ -29,15 +29,18 @@ description instead:
 no-feature-record: <reason>
 ```
 
+`scripts/ci.sh fast` checks this before you push, against `origin/master`. It cannot
+see the description yet, so put the opt-out line in a commit message as well.
+
 `scripts/check_feature_record.py` enforces both routes; `docs/features/README.md`
 has the field table and examples.
 
 ## Architecture and design
 
-- [ADR-0001](docs/adr/0001-software-factory-in-rust.md) — the accepted design.
-- [DESIGN.md](DESIGN.md) — design tokens and the component rules.
-- [docs/capabilities.md](docs/capabilities.md) — what the product can do today.
-- [docs/INDEX.md](docs/INDEX.md) — handoffs and decision records.
+- [ADR-0001](docs/adr/0001-software-factory-in-rust.md) - the accepted design.
+- [DESIGN.md](DESIGN.md) - design tokens and the component rules.
+- [docs/capabilities.md](docs/capabilities.md) - what the product can do today.
+- [docs/INDEX.md](docs/INDEX.md) - handoffs and decision records.
 
 The Rust workspace lives in `rust/`; `scripts/ci.sh` is the single CI entry
 point. Do not weaken a check in `scripts/ci.sh` to make a pull request green.
@@ -45,6 +48,7 @@ point. Do not weaken a check in `scripts/ci.sh` to make a pull request green.
 ## Commit and release
 
 Commits are conventional (`feat(area):`, `fix(area):`, `docs:`). Merging to
-`master` does not deploy: releases are cut from a green `master` by
-`scripts/release.sh`, and the release pipeline (ADR-0001 D14-D16) proves the
-commit before it goes live.
+`master` does not deploy. `scripts/release.sh preview` ships a green `master` to
+the owner's machine, any number of times a day. Users get a stable release once a
+week, on Wednesday, promoted from a preview that is at least two days old. The
+release pipeline (ADR-0001 D14-D16) proves the commit either way.

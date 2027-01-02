@@ -1,11 +1,11 @@
 //! Spiral's structured error classification regression tests (issue
 //! #123): one test per known pitfall, over the public contract of
 //! [`spiral_core::error_classification`] and the span it feeds. Pure
-//! data in, pure data out — no test touches a network (ADR-0001 D2).
+//! data in, pure data out - no test touches a network (ADR-0001 D2).
 //!
 //! The six pitfalls under regression guard:
 //!
-//!   1. generic messages hide root causes — firewall blocks get
+//!   1. generic messages hide root causes - firewall blocks get
 //!      specific words, never a catch-all;
 //!   2. an HTML error page is never mistaken for an application error;
 //!   3. an infrastructure 403 (HTML) and an API 403 (JSON) are
@@ -83,7 +83,7 @@ fn an_infrastructure_403_and_an_api_403_classify_differently() {
         Some("fleet-api"),
     );
     assert_eq!(page.class, ErrorClass::InfrastructureBlock);
-    assert_eq!(api.class, ErrorClass::AuthError);
+    assert_eq!(api.class, ErrorClass::PermissionDenied);
     assert_ne!(
         page.class, api.class,
         "the load balancer's verdict and the API's verdict are not the same failure"
@@ -111,7 +111,7 @@ fn the_original_status_rides_every_classification_as_a_typed_field() {
             401,
             Some("application/json"),
             br#"{"error":"unauthorized"}"#,
-            ErrorClass::AuthError,
+            ErrorClass::AuthenticationFailed,
         ),
         (
             429,
@@ -208,4 +208,34 @@ fn the_transport_classes_classify_the_no_response_failures() {
     let unknown = classify_transport("curl_exit_56", None);
     assert_eq!(unknown.class, ErrorClass::Unknown);
     assert_eq!(unknown.status, 0);
+}
+
+#[test]
+fn a_rejected_token_is_authentication_failed_never_unknown_or_permission() {
+    for (status, body) in [
+        (401, r#"{"error":"unauthorized"}"#),
+        (403, r#"{"error":"expired_token"}"#),
+        (403, r#"{"message":"Bad credentials"}"#),
+        (400, r#"{"error":"invalid_grant"}"#),
+    ] {
+        let c = classify(status, Some("application/json"), body.as_bytes(), None);
+        assert_eq!(c.class, ErrorClass::AuthenticationFailed, "{status} {body}");
+        assert!(c.message.contains("re-authentication is required"), "{c:?}");
+        assert_eq!(c.to_attrs()["class"], "authentication_failed");
+    }
+}
+
+#[test]
+fn a_permission_refusal_and_a_throttle_are_not_sign_in_failures() {
+    let denied = classify(403, None, br#"{"error":"insufficient_scope"}"#, None);
+    assert_eq!(denied.class, ErrorClass::PermissionDenied);
+    assert!(!denied.message.contains("re-authentication"), "{denied:?}");
+    for body in [
+        r#"{"message":"API rate limit exceeded"}"#,
+        r#"{"message":"You have exceeded a secondary rate limit."}"#,
+        r#"{"error":"rate_limit_exceeded"}"#,
+    ] {
+        let throttled = classify(403, None, body.as_bytes(), None);
+        assert_eq!(throttled.class, ErrorClass::RateLimited, "{body}");
+    }
 }

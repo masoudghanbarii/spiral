@@ -1,44 +1,48 @@
-//! spiral_core::capabilities — the model capability catalog (issue #105).
+//! spiral_core::capabilities - the model capability catalog (issue #105).
 //!
 //! The factory's model chain (`factory.models.chain`) names models by
-//! `provider/model` id — e.g. `ollama-cloud/glm-5.3-flash:cloud` — plus
+//! `provider/model` id - e.g. `ollama-cloud/glm-5.3-flash:cloud` - plus
 //! `""`, opencode's default. Issue #105 gives the factory a structured
 //! answer to "what can this model actually do": per model, its provider,
 //! the effort levels it supports, whether it does extended thinking and
-//! which other provider-specific reasoning capabilities it carries —
+//! which other provider-specific reasoning capabilities it carries -
 //! validated before a run is dispatched and re-checked at the moment of
 //! invocation, wherever the fallback chain has moved to.
 //!
 //! The pieces and their jobs:
 //!
-//!   - [`EffortLevel`] — the reasoning-effort vocabulary, ordered;
-//!   - [`Presence`] — the three-state field: absent ≠ null ≠ value. A
+//!   - [`EffortLevel`] - the reasoning-effort vocabulary, ordered;
+//!   - [`Presence`] - the three-state field: absent ≠ null ≠ value. A
 //!     provider response that omits a field, names it null, or names it
 //!     an empty list says three different things, and conflating them is
 //!     how a catalog starts "knowing" what it was never told;
-//!   - [`ModelEntry`], [`ModelCatalog`] — the per-model record and the
+//!   - [`ModelEntry`], [`ModelCatalog`] - the per-model record and the
 //!     catalog keyed by `(provider, model)` so the same model id on two
 //!     providers never collapses into one entry, and duplicates inside
 //!     one provider's listing merge instead of hiding the model;
 //!   - [`CatalogFetcher`], [`CatalogPage`], [`ScanBudget`],
-//!     [`refresh_catalog`] — the provider-metadata cache walk: cursor
+//!     [`refresh_catalog`] - the provider-metadata cache walk: cursor
 //!     pagination under a bounded per-cycle budget, so a huge provider
 //!     listing cannot starve everything else, with merge-on-refresh
-//!     semantics — an incomplete response never overwrites a complete
+//!     semantics - an incomplete response never overwrites a complete
 //!     cached entry;
-//!   - [`RefreshLock`], [`RefreshTicket`], [`MemoryRefreshLock`] — replica
+//!   - [`RefreshLock`], [`RefreshTicket`], [`MemoryRefreshLock`] - replica
 //!     coordination: only one replica performs a refresh at a time (the
 //!     file-backed lock lives in `spiral_store::catalog`);
-//!   - [`EffortPolicy`], [`EffortDecision`], [`check_effort`] — pre-run
+//!   - [`EffortPolicy`], [`EffortDecision`], [`check_effort`] - pre-run
 //!     validation of a configured effort level against the target model;
-//!   - [`enforce_effort`], [`EnforcedRun`], [`enforce_chain`] — the
+//!   - [`plan_source_switch`] - validation of a model-source switch
+//!     (issue #258): the provider-specific effort setting is carried
+//!     only when the destination proves it, else reset to the
+//!     destination's default or dropped;
+//!   - [`enforce_effort`], [`EnforcedRun`], [`enforce_chain`] - the
 //!     execution-time safety net: the model actually invoked, after a
 //!     fallback-chain transition, is re-checked before dispatch;
-//!   - [`SavedEffortRow`], [`saved_effort_rows`] — the desktop's saved
+//!   - [`SavedEffortRow`], [`saved_effort_rows`] - the desktop's saved
 //!     effort settings as the UI must show them: a model that has left
 //!     the provider listing keeps its saved row.
 //!
-//! Pure: takes data and returns data — no I/O, no clock, no spawning
+//! Pure: takes data and returns data - no I/O, no clock, no spawning
 //! (ADR-0001 D2). The file-backed catalog cache, the file refresh lock
 //! and the saved-effort reader live in `spiral-store`; the runner wiring
 //! (pre-run validation, per-attempt enforcement, usage-record stamping)
@@ -50,7 +54,7 @@ use std::collections::BTreeMap;
 // --------------------------------------------------------------- effort
 
 /// A reasoning-effort level (issue #105), ordered: `minimal` < `low` <
-/// `medium` < `high`. The vocabulary is the provider-agnostic contract —
+/// `medium` < `high`. The vocabulary is the provider-agnostic contract -
 /// a provider's own names map onto it when its page is merged in, and an
 /// unknown name is rejected rather than guessed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -63,7 +67,7 @@ pub enum EffortLevel {
 }
 
 impl EffortLevel {
-    /// Every level, low to high — [`check_effort`]'s downgrade walk.
+    /// Every level, low to high - [`check_effort`]'s downgrade walk.
     pub const ALL: [EffortLevel; 4] = [
         EffortLevel::Minimal,
         EffortLevel::Low,
@@ -105,14 +109,14 @@ impl std::fmt::Display for EffortLevel {
 // -------------------------------------------------------------- presence
 
 /// One provider-reported field's three states (issue #105): absent, and
-/// null, and a value — three different things.
+/// null, and a value - three different things.
 ///
 /// The pitfall this guards: "null", "empty collection" and "omitted
 /// field" each carry different meaning, and conflating them is how a
 /// catalog invents facts. An **absent** field (`Absent`) says the
-/// response said nothing — never authoritative over a cached value
+/// response said nothing - never authoritative over a cached value
 /// ([`Presence::merge`]); **null** (`Null`) is the provider *stating*
-/// the value is unset; a **value** is the provider's answer — for
+/// the value is unset; a **value** is the provider's answer - for
 /// collection fields an empty `Vec` *is* the empty collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Presence<T> {
@@ -133,7 +137,7 @@ impl<T> Default for Presence<T> {
 }
 
 impl<T> Presence<T> {
-    /// `true` only for [`Presence::Absent`] — the state serde omits from
+    /// `true` only for [`Presence::Absent`] - the state serde omits from
     /// serialised objects (`skip_serializing_if`) and a `default`ing
     /// field reads back (`#[serde(default)]`).
     #[must_use]
@@ -142,7 +146,7 @@ impl<T> Presence<T> {
     }
 
     /// The value, `None` for both [`Presence::Absent`] and
-    /// [`Presence::Null`] — *what* the field is absent about stays
+    /// [`Presence::Null`] - *what* the field is absent about stays
     /// distinguishable on the `Presence` itself.
     #[must_use]
     pub fn value(&self) -> Option<&T> {
@@ -154,7 +158,7 @@ impl<T> Presence<T> {
 
     /// The merge of `self` (the refresh) over `cached`: a refresh that
     /// named the field (`Null` or `Value`) is authoritative; an `Absent`
-    /// field is not — the cached value survives a partial response, and
+    /// field is not - the cached value survives a partial response, and
     /// a complete cached entry is never overwritten with less.
     #[must_use]
     pub fn merge(self, cached: Presence<T>) -> Presence<T>
@@ -172,7 +176,7 @@ impl<T: Serialize> Serialize for Presence<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             // Absent is omitted at the field level; serialised bare (a
-            // whole-object round-trip) it reads back as null — the state
+            // whole-object round-trip) it reads back as null - the state
             // still round-trips because the reader of the field is the
             // entry's `#[serde(default)]`, not that bare spelling.
             Presence::Absent => serializer.serialize_none(),
@@ -199,7 +203,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Presence<T> {
 
 /// One model's capabilities (issue #105): its provider, the effort
 /// levels it supports, whether extended thinking is on the table, and
-/// the other provider-specific reasoning capabilities it carries — every
+/// the other provider-specific reasoning capabilities it carries - every
 /// reported field a [`Presence`], so "omitted", "null" and "empty" stay
 /// three answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,7 +214,7 @@ pub struct ModelEntry {
     pub provider: String,
     /// The effort levels the model supports. `Absent` = not reported;
     /// `Null` = the provider states effort does not apply to this model;
-    /// `Value([])` = reported and empty — none of them.
+    /// `Value([])` = reported and empty - none of them.
     #[serde(default, skip_serializing_if = "Presence::is_absent")]
     pub efforts: Presence<Vec<EffortLevel>>,
     /// The effort level the model defaults to.
@@ -226,7 +230,7 @@ pub struct ModelEntry {
 }
 
 impl ModelEntry {
-    /// An entry with every reported field [`Presence::Absent`] — a
+    /// An entry with every reported field [`Presence::Absent`] - a
     /// partial listing row the refresh will fill in.
     #[must_use]
     pub fn new(provider: impl Into<String>, model: impl Into<String>) -> ModelEntry {
@@ -240,14 +244,14 @@ impl ModelEntry {
         }
     }
 
-    /// The catalog's key: `(provider, model)` — the pair that keeps the
+    /// The catalog's key: `(provider, model)` - the pair that keeps the
     /// same model id on two providers two distinct entries.
     #[must_use]
     pub fn key(&self) -> (String, String) {
         (self.provider.clone(), self.model.clone())
     }
 
-    /// Whether every reported field is a value — a *complete* entry,
+    /// Whether every reported field is a value - a *complete* entry,
     /// the only kind a partial refresh may not overwrite with less.
     #[must_use]
     pub fn is_complete(&self) -> bool {
@@ -258,9 +262,9 @@ impl ModelEntry {
     }
 
     /// `refreshed` merged over `self` (the cached entry): per field,
-    /// [`Presence::merge`] — a refresh that **named** the field (`Null`
+    /// [`Presence::merge`] - a refresh that **named** the field (`Null`
     /// or a `Value`) is authoritative, an `Absent` field never
-    /// overwrites the cache — and, the identity fields, a refresh row
+    /// overwrites the cache - and, the identity fields, a refresh row
     /// blank about them keeps the cached name. A partial response
     /// (fields omitted) therefore adds to the cache instead of
     /// replacing it; a complete cached entry survives a partial
@@ -291,7 +295,7 @@ impl ModelEntry {
     }
 }
 
-/// `provider`/`model` — the chain-entry shape
+/// `provider`/`model` - the chain-entry shape
 /// (`ollama-cloud/glm-5.3-flash:cloud`). `""` (opencode's default) and
 /// anything that is not the two-part shape is no catalog id: `None`.
 #[must_use]
@@ -340,7 +344,7 @@ impl ModelCatalog {
         parse_model_ref(model_ref).and_then(|(provider, model)| self.get(provider, model))
     }
 
-    /// Replace-or-set with `entry`. The raw shape of the catalog —
+    /// Replace-or-set with `entry`. The raw shape of the catalog -
     /// merging lives in [`ModelCatalog::merge_insert`], what every
     /// refresh uses.
     pub fn insert(&mut self, entry: ModelEntry) {
@@ -348,7 +352,7 @@ impl ModelCatalog {
     }
 
     /// `entry` merged into the catalog: a fresh pair is inserted, a
-    /// known pair is [`ModelEntry::merge`]d — so a partial refresh
+    /// known pair is [`ModelEntry::merge`]d - so a partial refresh
     /// response adds to the cached entry instead of replacing it.
     pub fn merge_insert(&mut self, entry: ModelEntry) {
         let key = entry.key();
@@ -387,10 +391,10 @@ pub struct CatalogPage {
 }
 
 /// One provider's catalog listing (issue #105): a cursor-walked reader.
-/// The trait is the I/O boundary — the provider API's client lives with
+/// The trait is the I/O boundary - the provider API's client lives with
 /// the callers; the store and the tests bring their own.
 pub trait CatalogFetcher {
-    /// One listing page. `None` is the provider call *failing* — the
+    /// One listing page. `None` is the provider call *failing* - the
     /// refresh then keeps the cache exactly as it is.
     fn fetch(&mut self, cursor: Option<&str>) -> Option<CatalogPage>;
 }
@@ -433,13 +437,13 @@ pub struct RefreshReport {
     pub items_seen: usize,
     /// Rows merged into the catalog (fresh or merged-over).
     pub entries_merged: usize,
-    /// Where the listing stands when a budget stopped the cycle — the
+    /// Where the listing stands when a budget stopped the cycle - the
     /// next cycle's start cursor. `None`: the listing was swept whole,
     /// the cycle never started, or the provider failed.
     pub next_cursor: Option<String>,
     /// `true` when a budget stopped the cycle early (rows remain).
     pub budget_reached: bool,
-    /// `true` when the provider call failed. The cache is untouched —
+    /// `true` when the provider call failed. The cache is untouched -
     /// an incomplete response never replaces it.
     pub provider_failed: bool,
 }
@@ -505,7 +509,7 @@ impl RefreshTicket {
         &self.holder
     }
 
-    /// A ticket for `holder` — the constructor a file-backed lock
+    /// A ticket for `holder` - the constructor a file-backed lock
     /// needs to mint the disk's leaf name into the returned ticket.
     /// The ticket is not a secret: it is a release handle a holder
     /// keeps, and every lock verifies the release against the holder
@@ -520,7 +524,7 @@ impl RefreshTicket {
 
 /// The refresh coordination (issue #105): worker replicas calling the
 /// provider one at a time. A replica that cannot take the lock skips its
-/// refresh cycle — no wasted provider quota, no racing merges.
+/// refresh cycle - no wasted provider quota, no racing merges.
 pub trait RefreshLock {
     /// Take the lock for `holder`: `Some(ticket)` when taken, `None`
     /// while another replica holds it.
@@ -531,7 +535,7 @@ pub trait RefreshLock {
     fn release(&mut self, ticket: RefreshTicket);
 }
 
-/// The in-process [`RefreshLock`] — the reference coordination one
+/// The in-process [`RefreshLock`] - the reference coordination one
 /// replica set shares one memory. The file-backed cross-process lock is
 /// `spiral_store::catalog::FileRefreshLock`.
 #[derive(Debug, Default)]
@@ -565,7 +569,7 @@ impl RefreshLock for MemoryRefreshLock {
 // -------------------------------------------------------------- decisions
 
 /// How [`check_effort`] answers an unsupported configured level (issue
-/// #105). `Downgrade` is the runner's posture — a run with a level the
+/// #105). `Downgrade` is the runner's posture - a run with a level the
 /// catalog cannot prove is sent with the greatest provable level (or
 /// none) and the warning logged; `Reject` fails the run instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -586,8 +590,8 @@ pub enum EffortDecision {
         requested: Option<EffortLevel>,
         applied: Option<EffortLevel>,
     },
-    /// The requested level is unsupported; `applied` — when not `None`
-    /// — is the greatest provable level strictly below it.
+    /// The requested level is unsupported; `applied` - when not `None`
+    /// is the greatest provable level strictly below it.
     Downgraded {
         requested: EffortLevel,
         applied: Option<EffortLevel>,
@@ -609,7 +613,7 @@ impl EffortDecision {
         }
     }
 
-    /// The warning a check that changed or dropped the request carries —
+    /// The warning a check that changed or dropped the request carries -
     /// logged, never silent ([`EffortPolicy::Downgrade`]'s contract).
     #[must_use]
     pub fn warning(&self) -> Option<String> {
@@ -629,7 +633,7 @@ impl EffortDecision {
 }
 
 /// The pre-run check (issue #105): the configured `requested` effort
-/// level — `None` when the run carries no override — against the target
+/// level - `None` when the run carries no override - against the target
 /// model's catalog entry. The model's answer decides:
 ///
 /// - listed and supported → [`EffortDecision::Applied`];
@@ -638,7 +642,7 @@ impl EffortDecision {
 ///   reason names the change ([`EffortPolicy::Downgrade`]) or the check
 ///   fails ([`EffortPolicy::Reject`]);
 /// - `Null`/`Absent`/unknown model → the override dropped (or the check
-///   failed) — a catalog that cannot prove a level never sends one.
+///   failed) - a catalog that cannot prove a level never sends one.
 pub fn check_effort(
     entry: Option<&ModelEntry>,
     requested: Option<EffortLevel>,
@@ -656,14 +660,14 @@ pub fn check_effort(
         .map(Vec::as_slice);
     let Some(proven) = proven else {
         // Unknown model, or the provider named efforts null/absent: the
-        // requested level cannot be proven — dropping it is the honest
+        // requested level cannot be proven - dropping it is the honest
         // downgrade, rejecting it the strict policy's answer.
         return match policy {
             EffortPolicy::Downgrade => EffortDecision::Downgraded {
                 requested,
                 applied: None,
                 reason: format!(
-                    "the catalog cannot prove the effort level `{requested}` for this model — \
+                    "the catalog cannot prove the effort level `{requested}` for this model - \
                      running with the model's own default instead"
                 ),
             },
@@ -696,13 +700,13 @@ pub fn check_effort(
                     requested,
                     applied: Some(applied),
                     reason: format!(
-                        "{reason} — downgraded to `{applied}`, its greatest listed level below"
+                        "{reason} - downgraded to `{applied}`, its greatest listed level below"
                     ),
                 },
                 None => EffortDecision::Downgraded {
                     requested,
                     applied: None,
-                    reason: format!("{reason} — running with the model's own default instead"),
+                    reason: format!("{reason} - running with the model's own default instead"),
                 },
             }
         }
@@ -710,7 +714,7 @@ pub fn check_effort(
 }
 
 /// The execution-time check (issue #105, the safety net): the model
-/// *actually invoked* — whatever the fallback chain did to get there —
+/// *actually invoked* - whatever the fallback chain did to get there -
 /// against the catalog, at the moment of dispatch. `None` catalog is a
 /// cold cache; the check then reads the unknown-model answer.
 pub fn enforce_effort(
@@ -733,7 +737,7 @@ pub struct EnforcedRun {
 }
 
 /// The whole chain walked ahead of a run (issue #105): each entry's own
-/// verdict, in attempt order — `requested` is the model's own saved
+/// verdict, in attempt order - `requested` is the model's own saved
 /// level from `saved` (keyed by the chain-entry text), so a fallback
 /// transition re-checks the level of whichever model it landed on.
 pub fn enforce_chain(
@@ -754,15 +758,130 @@ pub fn enforce_chain(
         .collect()
 }
 
+// ------------------------------------------------------ source switching
+
+/// What validating one model-source switch (issue #258) keeps and
+/// changes: the provider-specific settings the switch carries are
+/// compatible → preserved; incompatible → reset to the destination's
+/// default; nothing provable → dropped. The plan is what both the live
+/// config and the persisted definition must adopt (the caller writes
+/// them together or not at all).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelSwitchPlan {
+    /// The switch's origin, as named.
+    pub from: String,
+    /// The switch's destination, as named.
+    pub to: String,
+    /// The effort level carried over unchanged (compatible with the
+    /// destination, or no level was saved and none applies).
+    pub preserved: Option<EffortLevel>,
+    /// The level the saved one reset to (the destination's default):
+    /// set exactly when the saved level is unsupported by the
+    /// destination and a default could prove it.
+    pub reset: Option<EffortLevel>,
+    /// The explanation for the operator (an empty string when nothing
+    /// changed).
+    pub note: String,
+}
+
+impl ModelSwitchPlan {
+    /// Whether the switch changed any provider-specific setting.
+    #[must_use]
+    pub fn is_changed(&self) -> bool {
+        !self.note.is_empty()
+    }
+}
+
+/// Validate a model-source switch before it is applied (issue #258):
+/// the provider-specific settings live with the source's provider, and
+/// carrying them across unvalidated is how a run fails before it
+/// starts. `saved_effort_name` is the level the source's settings
+/// spell (the run-only or saved override); the catalog's destination
+/// entry decides:
+///
+/// - listed and supported → the level is **preserved**;
+/// - listed but unsupported → reset to the destination's default level
+///   (when the entry proves one), otherwise dropped;
+/// - the destination unknown, or its efforts null/absent → the level
+///   is dropped (a catalog that cannot prove a level never sends one).
+///
+/// `to == from` or an empty destination is a no-op plan.
+pub fn plan_source_switch(
+    catalog: Option<&ModelCatalog>,
+    from_ref: &str,
+    to_ref: &str,
+    saved_effort_name: Option<&str>,
+) -> ModelSwitchPlan {
+    let plan = ModelSwitchPlan {
+        from: from_ref.to_string(),
+        to: to_ref.to_string(),
+        preserved: None,
+        reset: None,
+        note: String::new(),
+    };
+    if to_ref.is_empty() || from_ref == to_ref {
+        return plan;
+    }
+    let Some(requested) = saved_effort_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .and_then(EffortLevel::parse_name)
+    else {
+        return plan;
+    };
+    let entry = catalog.and_then(|catalog| catalog.get_ref(to_ref));
+    let proven = entry.map(|entry| &entry.efforts).and_then(Presence::value);
+    match proven {
+        Some(levels) if levels.contains(&requested) => ModelSwitchPlan {
+            note: String::new(),
+            preserved: Some(requested),
+            ..plan
+        },
+        Some(_) => {
+            let default = entry.and_then(|entry| entry.default_effort.clone().value().copied());
+            match default {
+                Some(default) => ModelSwitchPlan {
+                    note: format!(
+                        "the level `{requested}` is unsupported by {to_ref} - reset to its \
+                         default `{default}`"
+                    ),
+                    preserved: None,
+                    reset: Some(default),
+                    ..plan
+                },
+                None => ModelSwitchPlan {
+                    note: format!(
+                        "the level `{requested}` is unsupported by {to_ref} and no default is \
+                         listed - the level is dropped (the model's own default applies)"
+                    ),
+                    preserved: None,
+                    reset: None,
+                    ..plan
+                },
+            }
+        }
+        None => ModelSwitchPlan {
+            note: format!(
+                "the catalog cannot prove which effort levels {to_ref} supports - the level \
+                 `{requested}` is dropped (the model's own default applies)"
+            ),
+            preserved: None,
+            reset: None,
+            ..plan
+        },
+    }
+}
+
 // ------------------------------------------------------- desktop settings
 
 /// One saved effort setting as the desktop UI shows it (issue #105).
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedEffortRow {
-    /// The model the setting names — the chain-entry text.
+    /// The model the setting names - the chain-entry text.
     pub model: String,
     /// The saved level's name, as saved (an unparseable name stays
-    /// visible as itself — never silently dropped).
+    /// visible as itself - never silently dropped).
     pub effort_name: String,
     /// Whether the current provider listing still names the model. A
     /// `false` row stays visible: the saved configuration is never
@@ -772,7 +891,7 @@ pub struct SavedEffortRow {
 
 /// The saved effort settings as the UI display (issue #105): every saved
 /// model, in model order, with `listed` saying whether the current
-/// provider catalog still names it — the models that left the listing
+/// provider catalog still names it - the models that left the listing
 /// keep their rows (and stay editable).
 pub fn saved_effort_rows(
     saved: &BTreeMap<String, String>,
@@ -806,7 +925,7 @@ mod tests {
     #[test]
     fn the_three_field_states_are_stored_and_read_back_distinctly() {
         // The provider said nothing / said null / named an empty list /
-        // named levels — four records, four distinct answers (issue
+        // named levels - four records, four distinct answers (issue
         // #105's pitfall: never conflate absent, null and empty).
         let mut catalog = ModelCatalog::new();
         catalog.insert(entry("p", "absent-model", Presence::Absent));
@@ -891,7 +1010,7 @@ mod tests {
         assert!(catalog.get("p", "m").unwrap().is_complete());
 
         // A partial response: it names efforts (and an empty
-        // capabilities list), and says nothing of the other fields —
+        // capabilities list), and says nothing of the other fields -
         // the named ones are authoritative, the silent ones keep the
         // cache. Nothing the entry knew is lost to silence.
         let mut refresh = ModelCatalog::new();
@@ -905,18 +1024,18 @@ mod tests {
             catalog.merge_insert(entry.clone());
         }
         let merged = catalog.get("p", "m").unwrap();
-        // Efforts: the refresh NAMED the field — its answer is
+        // Efforts: the refresh NAMED the field - its answer is
         // authoritative, shorter or not.
         assert_eq!(
             merged.efforts,
             Presence::Value(vec![EffortLevel::Medium]),
             "the refresh's value wins: it named the field"
         );
-        // The rest: the refresh was silent — the cache stands.
+        // The rest: the refresh was silent - the cache stands.
         assert_eq!(
             merged.default_effort,
             Presence::Value(EffortLevel::Medium),
-            "the refresh was absent here — the cache stands"
+            "the refresh was absent here - the cache stands"
         );
         assert_eq!(
             merged.extended_thinking,
@@ -925,14 +1044,14 @@ mod tests {
         assert_eq!(
             merged.capabilities,
             Presence::Value(vec![]),
-            "named, and empty — the refresh's"
+            "named, and empty - the refresh's"
         );
     }
 
     #[test]
     fn an_explicit_null_refresh_clears_a_field_a_blank_one_cannot() {
         // Null is authoritative (the provider states "not applicable");
-        // Absent is silence (the cache stands) — the two never conflate.
+        // Absent is silence (the cache stands) - the two never conflate.
         let mut catalog = ModelCatalog::new();
         catalog.merge_insert(ModelEntry {
             efforts: Presence::Value(vec![EffortLevel::High]),
@@ -1018,7 +1137,7 @@ mod tests {
             None,
         );
         // The item budget cuts the walk: the first page leaves 10 rows
-        // (< 20), the second reaches 20 — the boundary — and the cycle
+        // (< 20), the second reaches 20 - the boundary - and the cycle
         // stops there, cursor handed to the next cycle.
         assert!(report.budget_reached);
         assert_eq!(report.pages_read, 2);
@@ -1026,7 +1145,7 @@ mod tests {
         assert_eq!(report.next_cursor, Some("page-20".to_string()));
         assert!(!report.provider_failed);
         // And the entries the sweep never reached stay exactly as they
-        // are — a partial sweep does not starve the rest of the cache.
+        // are - a partial sweep does not starve the rest of the cache.
         assert_eq!(
             catalog.get("provider", "unlisted-model").unwrap().efforts,
             Presence::Value(vec![EffortLevel::High])
@@ -1095,7 +1214,7 @@ mod tests {
     #[test]
     fn duplicate_rows_across_pages_merge_not_hide() {
         // The same (provider, model) row on two pages: one entry, merged
-        // — the model stays visible, no duplicate, no disappearance.
+        // - the model stays visible, no duplicate, no disappearance.
         struct Doubled;
         impl CatalogFetcher for Doubled {
             fn fetch(&mut self, cursor: Option<&str>) -> Option<CatalogPage> {
@@ -1159,7 +1278,7 @@ mod tests {
         let two = lock.try_acquire("replica-2");
         assert!(two.is_none(), "the second finds it held");
         // Each replica's cycle takes the lock first and refreshes only
-        // when it holds it — the shape `spiral_store::catalog`'s file
+        // when it holds it - the shape `spiral_store::catalog`'s file
         // lock wraps. Replica two, having found the lock held, makes
         // no provider call at all (issue #105).
         let mut catalog_one = ModelCatalog::new();
@@ -1256,7 +1375,7 @@ mod tests {
         assert_eq!(dropped.applied(), None);
         assert!(dropped.is_downgraded());
 
-        // No request: nothing asked, nothing rejected — every policy.
+        // No request: nothing asked, nothing rejected - every policy.
         assert_eq!(
             check_effort(None, None, EffortPolicy::Reject),
             EffortDecision::Applied {
@@ -1381,7 +1500,7 @@ mod tests {
         assert_eq!(gone.effort_name, "high");
         assert!(
             !gone.listed,
-            "its model is not in the listing — still shown"
+            "its model is not in the listing - still shown"
         );
         assert!(rows[1].listed, "the listed model's row is marked listed");
         let typo = &rows[2];
@@ -1409,5 +1528,154 @@ mod tests {
         assert!(catalog.get_ref("p/m").is_some());
         assert!(catalog.get_ref("").is_none());
         assert!(catalog.get_ref("p/other").is_none());
+    }
+
+    // --------------------------------------------------- source switch
+
+    fn switch_catalog() -> ModelCatalog {
+        let mut catalog = ModelCatalog::new();
+        catalog.merge_insert(ModelEntry {
+            efforts: Presence::Value(vec![EffortLevel::Low, EffortLevel::Medium]),
+            ..ModelEntry::new("prov-b", "model-b")
+        });
+        catalog.merge_insert(ModelEntry {
+            efforts: Presence::Value(vec![EffortLevel::Minimal]),
+            default_effort: Presence::Value(EffortLevel::Minimal),
+            ..ModelEntry::new("prov-c", "model-c")
+        });
+        catalog.merge_insert(entry(
+            "prov-d",
+            "model-d",
+            Presence::Value(vec![EffortLevel::Minimal]),
+        ));
+        catalog
+    }
+
+    #[test]
+    fn a_compatible_level_is_preserved_across_a_source_switch() {
+        let catalog = switch_catalog();
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-b/model-b",
+            Some("low"),
+        );
+        assert_eq!(plan.from, "prov-a/model-a");
+        assert_eq!(plan.to, "prov-b/model-b");
+        assert_eq!(plan.preserved, Some(EffortLevel::Low));
+        assert_eq!(plan.reset, None);
+        assert_eq!(plan.note, "");
+        assert!(!plan.is_changed(), "a preserved setting is not a change");
+    }
+
+    #[test]
+    fn an_unsupported_level_resets_to_the_destination_default() {
+        let catalog = switch_catalog();
+        // model-c supports only `minimal` and proves `minimal` as its
+        // default: the carried `high` resets to it (issue #258).
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-c/model-c",
+            Some("high"),
+        );
+        assert_eq!(plan.preserved, None);
+        assert_eq!(plan.reset, Some(EffortLevel::Minimal));
+        assert!(plan.is_changed());
+        assert!(plan.note.contains("minimal"), "the note names the reset");
+        assert!(plan.note.contains("prov-c/model-c"));
+    }
+
+    #[test]
+    fn an_unsupported_level_without_a_provable_default_is_dropped() {
+        let catalog = switch_catalog();
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-d/model-d",
+            Some("high"),
+        );
+        assert_eq!(plan.preserved, None, "carried, not proven - dropped");
+        assert_eq!(plan.reset, None, "no default listed - nothing to reset to");
+        assert!(plan.is_changed());
+        assert!(plan.note.contains("dropped"));
+    }
+
+    #[test]
+    fn a_level_no_catalog_can_prove_is_dropped_never_carried() {
+        // The destination is not in the listing at all (issue #258):
+        // an unvalidated carry would fail the run before it starts.
+        let catalog = switch_catalog();
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-x/model-x",
+            Some("high"),
+        );
+        assert_eq!(plan.preserved, None);
+        assert_eq!(plan.reset, None);
+        assert!(plan.is_changed());
+        // And the no-catalog case answers the same - never a carry.
+        let plan = plan_source_switch(None, "prov-a/model-a", "prov-b/model-b", Some("high"));
+        assert_eq!(plan.preserved, None);
+        assert!(plan.is_changed());
+    }
+
+    #[test]
+    fn a_null_or_absent_effort_list_proves_nothing_so_the_level_is_dropped() {
+        let mut catalog = ModelCatalog::new();
+        let null = ModelEntry {
+            efforts: Presence::Null,
+            ..ModelEntry::new("prov-n", "model-n")
+        };
+        catalog.merge_insert(null.clone());
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-n/model-n",
+            Some("low"),
+        );
+        assert_eq!(plan.preserved, None);
+        assert!(plan.is_changed());
+        // Absent is a third state, not null's twin (issue #105): the
+        // same answer.
+        catalog.merge_insert(ModelEntry {
+            efforts: Presence::Absent,
+            ..null
+        });
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-n/model-n",
+            Some("low"),
+        );
+        assert_eq!(plan.preserved, None);
+    }
+
+    #[test]
+    fn a_switch_with_no_saved_level_or_no_move_is_a_no_op() {
+        let catalog = switch_catalog();
+        // No level saved: nothing to validate, nothing changed.
+        let plan = plan_source_switch(Some(&catalog), "prov-a/model-a", "prov-b/model-b", None);
+        assert!(!plan.is_changed());
+        assert_eq!(plan.preserved, None);
+        // Unparseable saved name: not guessed about, unchanged.
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-b/model-b",
+            Some("sideways"),
+        );
+        assert!(!plan.is_changed());
+        // Destination empty or the same source: not a switch at all.
+        let plan = plan_source_switch(Some(&catalog), "prov-a/model-a", "", Some("high"));
+        assert!(!plan.is_changed());
+        let plan = plan_source_switch(
+            Some(&catalog),
+            "prov-a/model-a",
+            "prov-a/model-a",
+            Some("high"),
+        );
+        assert!(!plan.is_changed());
     }
 }

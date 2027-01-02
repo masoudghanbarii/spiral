@@ -1,0 +1,48 @@
+# Docs site: build + publish the static docs (Starlight) to GitHub Pages.
+# The features page mirrors docs/capabilities.md at build time
+# (docs-site build = sync-features + astro build), so the published site
+# tracks every shipped feature as soon as master moves.
+name: docs
+
+on:
+  push:
+    branches: [master]
+    paths: ["docs/features/**", "docs/capabilities.md", "docs/digest/**", "docs-site/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: docs-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: build and publish docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: docs-site/package-lock.json
+      - run: npm ci
+        working-directory: docs-site
+      - name: Mirror the capability index into the site
+        run: npm run sync-features
+        working-directory: docs-site
+      - name: Build
+        run: npm run build
+        working-directory: docs-site
+      - name: Publish to Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ github.token }}
+          publish_dir: docs-site/dist
+          publish_branch: gh-pages
+          keep_files: false

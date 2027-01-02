@@ -1,9 +1,9 @@
-//! `spiral owner` — the operator edge of the account directory (issue
+//! `spiral owner` - the operator edge of the account directory (issue
 //! #126): add, remove and show the accounts the factory's `owner`
 //! resolution validates against. Every account is one member of the
 //! directory with its opaque numeric id (the account system's, carried
 //! but never surfaced), the email the factory speaks (the portable
-//! spelling — never a bare id), the display name, and the three
+//! spelling - never a bare id), the display name, and the three
 //! conditions resolution checks: account type (only a human may own
 //! work), membership status (active) and subscription connection
 //! (connected).
@@ -29,7 +29,7 @@ const OWNER_USAGE: &str =
        spiral owner show [--home <dir>]
 
 the account directory (issue #126): the accounts the target `owner`
-resolution validates against — one row per account, keyed by its email
+resolution validates against - one row per account, keyed by its email
 (the portable spelling the factory serialises; an opaque internal id is
 never accepted as an owner). `add` records one account (a duplicate
 email or id is refused), with the account's type (default human; only
@@ -69,7 +69,7 @@ fn has_switch(argv: &[String], switch: &str) -> bool {
     argv.iter().any(|a| a == switch)
 }
 
-/// The positionals — every token that is neither a known value-flag nor
+/// The positionals - every token that is neither a known value-flag nor
 /// its value nor a boolean switch.
 fn positional(argv: &[String]) -> Vec<String> {
     let value_flags = ["--home", "--id", "--name", "--type", "--status"];

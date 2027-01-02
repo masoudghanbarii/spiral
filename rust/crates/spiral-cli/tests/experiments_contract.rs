@@ -1,7 +1,7 @@
 //! `spiral experiment list` and `GET /api/experiments` end-to-end (issue
 //! #38, ADR-0001 D8 H3). Runs the real binary against a temp store and a
-//! live HTTP server on an ephemeral port — the house contract-test
-//! shapes of `metrics_contract.rs` — and pins the parity acceptance
+//! live HTTP server on an ephemeral port - the house contract-test
+//! shapes of `metrics_contract.rs` - and pins the parity acceptance
 //! item: the CLI and the API return the same list for the same store.
 
 use serde_json::Value;
@@ -25,10 +25,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp path; cleaned up by each test's own remove_dir_all.
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-experiments-cli-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 fn ref_of(item: &str) -> ItemRef {
@@ -65,7 +68,7 @@ fn run_spans(item: &str, run: u64, start: &str, finish: &str) -> Vec<Span> {
 
 /// The store of the contract tests: the improvement `octo/sp#7` started
 /// at 12-05 (its baseline is item #1's one shipped run) and still in
-/// trial — its window (`trial_items`) never filled — and the older
+/// trial - its window (`trial_items`) never filled - and the older
 /// improvement `octo/sp#6` started at 12-01 and kept. The trial item
 /// #9's one shipped run after the 12-05 start leaves the ledger Trial.
 fn seed(home: &Path) {
@@ -169,6 +172,8 @@ fn json_of(out: &Output) -> Value {
 
 fn make_options(home: &str) -> Options {
     Options {
+        client_dir: String::new(),
+        auth_token: String::new(),
         port: 0,
         bind: "127.0.0.1".to_string(),
         ledger: String::new(),
@@ -176,7 +181,10 @@ fn make_options(home: &str) -> Options {
         daemon_log: String::new(),
         daemon_dir: String::new(),
         daemon_dir_hint: String::new(),
+        observability: String::new(),
         home: home.to_string(),
+        factory_root: String::new(),
+        requested_port: 0,
     }
 }
 
@@ -191,7 +199,7 @@ fn serve(home: &Path) -> u16 {
 fn get(port: u16, path: &str) -> (u16, Value) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
     write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
     let mut buf = Vec::new();

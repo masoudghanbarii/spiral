@@ -1,5 +1,5 @@
 //! `spiral owner` end-to-end (issue #126): the operator verbs against
-//! the real binary over a temp home — add, show, remove; a duplicate
+//! the real binary over a temp home - add, show, remove; a duplicate
 //! email or id and a non-email address are validation refusals (exit
 //! 2); the directory document is owner-only. No test touches the
 //! network.
@@ -14,10 +14,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// A unique temp home per test.
 fn temp_home(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-owner-cli-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 /// Run `spiral owner <args>` with `SPIRAL_HOME`/`HOME` at `home`.

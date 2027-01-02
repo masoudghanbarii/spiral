@@ -1,4 +1,4 @@
-//! spiral_store::stage_history — the file-side half of stage-scoped run
+//! spiral_store::stage_history - the file-side half of stage-scoped run
 //! visibility (issue #103). The spans are already first-class staged
 //! (each carries the `stage` column of ADR-0001 D4); this module scans
 //! the trace store, hands them to the pure
@@ -27,7 +27,7 @@ use std::io;
 
 /// One stage-scoped query's answer. `runs` is the page (already
 /// ordered), `total` the full filtered count (all pages together), and
-/// `next_cursor` the resume token — `None` at the tail.
+/// `next_cursor` the resume token - `None` at the tail.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageHistoryPage {
     /// The stage the query scoped to.
@@ -56,10 +56,14 @@ pub struct StageHistoryPage {
 pub fn scan_rows(store: &TraceStore) -> io::Result<(Vec<spiral_core::span::Span>, usize)> {
     let mut rows = Vec::new();
     let mut parse_errors = 0usize;
-    for item in store.list_items()? {
-        let trace = store.read_item(&item);
-        parse_errors += trace.parse_errors;
-        rows.extend(trace.spans);
+    // The batch fetch (issue #179): one bulk pass over every item's
+    // trace - the same reader-ordered spans the per-item loop produced,
+    // in the same canonical order, minus the per-item queries.
+    let batch = store.read_all_items()?;
+    let (spans_by_item, item_errors) = batch.into_spans();
+    parse_errors += item_errors;
+    for spans in spans_by_item.into_values() {
+        rows.extend(spans);
     }
     for date in store.fleet_dates() {
         let trace = store.read_fleet(&date);

@@ -1,9 +1,9 @@
-//! spiral_core::context — automatic context propagation for agent steps
+//! spiral_core::context - automatic context propagation for agent steps
 //! (issue #136). Every agent invocation a run dispatches receives the
 //! work item's context without any wiring: the run pipeline assembles a
-//! [`ContextEnvelope`] — identity, the folded state, acceptance
+//! [`ContextEnvelope`] - identity, the folded state, acceptance
 //! criteria, the diff reference, CI results, the prior span history and
-//! the relevant configuration — serialises it as a structured payload
+//! the relevant configuration - serialises it as a structured payload
 //! for the agent invocation, and records a [`CONTEXT_ASSEMBLED_KIND`]
 //! span for observability.
 //!
@@ -12,11 +12,11 @@
 //! fields in the prompt templates' `{{placeholder}}` language. It is
 //! either added onto the default (`augment`) or substituted for the
 //! default's derived context (`replace`). An override that renders to
-//! nothing falls back to the full default envelope — the caller never
-//! silently loses context — and the dispatch records a
+//! nothing falls back to the full default envelope - the caller never
+//! silently loses context - and the dispatch records a
 //! [`CONTEXT_WARNING_KIND`] span with [`EMPTY_OVERRIDE_REASON`].
 //!
-//! Pure: assembly is data in, data out — no I/O, no clock. The same
+//! Pure: assembly is data in, data out - no I/O, no clock. The same
 //! trace state assembles the same envelope twice (spans are sorted by
 //! timestamp then id before the history is cut), so retries produce
 //! consistent context. The envelope carries no timestamp of its own;
@@ -62,7 +62,7 @@ pub const SPAN_HISTORY_MAX: usize = 20;
 /// reconstructs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextConfig {
-    /// The builder prompt's character budget — the same value the
+    /// The builder prompt's character budget - the same value the
     /// prompt fit was cut to.
     pub prompt_budget_chars: usize,
     /// The whole run's soft budget: each attempt's enforced limit,
@@ -73,12 +73,19 @@ pub struct ContextConfig {
     pub model_chain: Vec<String>,
     /// The factory version stamped on the run's spans.
     pub factory_version: String,
-    /// The factory's frozen paths (ADR-0001 D11) — the paths the
+    /// The factory's frozen paths (ADR-0001 D11) - the paths the
     /// agents must not edit.
     pub frozen_paths: Vec<String>,
     /// The capability modes, capability → `off`/`shadow`/`on`
     /// (ADR-0001 D10), as the factory declares them.
     pub capability_modes: BTreeMap<String, String>,
+    /// The `[runbook.scheduled]` recipe's constraints (issue #231) -
+    /// the schedule, its breakers and the two distinct authorities -
+    /// injected into every run's config. `None` when the factory has
+    /// no `[runbook.scheduled]`: the envelope carries nothing new and
+    /// agents read exactly the context they read before #231.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook_scheduled: Option<crate::runbook::ScheduledRunbookNote>,
 }
 
 /// One acceptance criterion as the body carries it (issue #136): the
@@ -90,6 +97,37 @@ pub struct CriterionNote {
     pub text: String,
     /// Whether the body's checkbox was ticked.
     pub checked: bool,
+}
+
+/// The selected skill's note (issue #153): what the router routed the
+/// item to, carried into the agent's context. Injected only when the
+/// decision was a real selection - a halt or a no-match injects
+/// nothing (see [`crate::skills::inject`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillNote {
+    /// The skill's name.
+    pub name: String,
+    /// The skill's version active at the selection.
+    pub version: u64,
+    /// What the skill is for.
+    pub description: String,
+    /// The matched selection condition's index, file order.
+    pub condition: usize,
+    /// The stop rules, named as their reasons - the agent watches
+    /// these during the run and halts when one fires.
+    pub stop_rules: Vec<String>,
+}
+
+/// One principle of the registry (issue #153): the declarative
+/// statement the agent receives as context, never a procedure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrincipleNote {
+    /// The principle's unique id.
+    pub id: String,
+    /// The principle's version.
+    pub version: u64,
+    /// The statement.
+    pub statement: String,
 }
 
 /// One prior-span entry of the history (issue #136): the trail's
@@ -133,7 +171,7 @@ pub struct DiffNote {
 
 /// The context envelope (issue #136): the work-item state one agent
 /// invocation receives automatically. Every field is derived from the
-/// queued material, the trace state and the run's configuration —
+/// queued material, the trace state and the run's configuration -
 /// never invented. Serialized and passed to the agent invocation as a
 /// structured payload, not interpolated into a prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +209,14 @@ pub struct ContextEnvelope {
     pub diff: DiffNote,
     /// The CI results attached to the item, oldest first.
     pub ci: Vec<CiNote>,
+    /// The structured recovery instructions (issue #169): the newest
+    /// `agent_startup_failed` span's `attrs.recovery`, carried to the
+    /// next attempt - an agent whose last invocation never started
+    /// reads what to fix (the required dirs, the suggested env
+    /// fixes) before it runs. Absent while the item never saw a
+    /// startup failure, never an empty string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
     /// The recent span history for the item (at most
     /// [`SPAN_HISTORY_MAX`]), oldest first.
     pub span_history: Vec<SpanNote>,
@@ -183,6 +229,15 @@ pub struct ContextEnvelope {
     /// rode; none when the default envelope passed untouched or the
     /// override fell back.
     pub override_mode: Option<String>,
+    /// The selected skill (issue #153), when the router routed the item
+    /// to one and no stop rule fired; absent otherwise. `assemble`
+    /// never sets it - the runner injects the routing's outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<SkillNote>,
+    /// The principle registry (issue #153), injected as context
+    /// whenever the startup loaded principles; empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub principles: Vec<PrincipleNote>,
 }
 
 impl ContextEnvelope {
@@ -199,9 +254,9 @@ impl ContextEnvelope {
 /// What a caller's override does to the default envelope (issue #136).
 /// `augment` adds the rendered content to the default envelope
 /// untouched; `replace` substitutes the rendered content for the
-/// default's derived context (the identity block — schema, item,
+/// default's derived context (the identity block - schema, item,
 /// repo, issue, title, body, event, action, author, labels, URL,
-/// state — and the pipeline configuration always stay, so the
+/// state - and the pipeline configuration always stay, so the
 /// replacement can never leave the agent unable to name its work).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -253,7 +308,7 @@ pub struct ContextOverrideSpec {
 /// The context-propagation wiring a run carries (issue #136): the
 /// factory's frozen paths and capability modes the envelope's config
 /// names, and the optional caller override. The default is the full
-/// default envelope with no override — zero configuration.
+/// default envelope with no override - zero configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextPropagationConfig {
     /// The optional caller override; none is the default envelope.
@@ -262,6 +317,10 @@ pub struct ContextPropagationConfig {
     pub frozen_paths: Vec<String>,
     /// The capability modes the envelope's config carries.
     pub capability_modes: BTreeMap<String, String>,
+    /// The `[runbook.scheduled]` recipe's constraints the envelope's
+    /// config carries (issue #231); `None` - no injection - when the
+    /// factory has no scheduled recipe.
+    pub runbook_scheduled: Option<crate::runbook::ScheduledRunbookNote>,
 }
 
 /// The default envelope's fields an override expression may name:
@@ -270,7 +329,7 @@ pub struct ContextPropagationConfig {
 /// `{{labels}}`, `{{criteria}}`, `{{runs}}`, `{{pr}}`,
 /// `{{head_sha}}`, `{{factory}}`, `{{frozen_paths}}` and
 /// `{{capability_modes}}`. A placeholder for an unset detail turns
-/// over empty; an unknown placeholder stays verbatim — the prompt
+/// over empty; an unknown placeholder stays verbatim - the prompt
 /// templates' way.
 pub fn render_override(expression: &str, default: &ContextEnvelope, max_chars: usize) -> String {
     let list = |values: &[String]| {
@@ -328,7 +387,7 @@ pub fn render_override(expression: &str, default: &ContextEnvelope, max_chars: u
 /// `None` is the empty fallback: the expression rendered to nothing,
 /// so the default envelope must ride unchanged and the dispatch warns
 /// (the caller never silently gets an empty context where the default
-/// would have been non-empty). `Some` is the envelope as it rides —
+/// would have been non-empty). `Some` is the envelope as it rides -
 /// augmented or substituted per the spec's mode.
 pub fn apply_override(
     default: &ContextEnvelope,
@@ -343,7 +402,7 @@ pub fn apply_override(
     envelope.caller_context = Some(rendered);
     envelope.override_mode = Some(spec.mode.as_str().to_string());
     if spec.mode == ContextOverrideMode::Replace {
-        // The substitution: the derived context is the caller's — the
+        // The substitution: the derived context is the caller's - the
         // identity block and the configuration stay.
         envelope.runs = Vec::new();
         envelope.criteria = Vec::new();
@@ -380,7 +439,7 @@ pub fn assemble(
             checked: criterion.checked,
         })
         .collect::<Vec<_>>();
-    // The trail, the store's order: timestamp then id — the same
+    // The trail, the store's order: timestamp then id - the same
     // order the fold reads, whatever order the caller read them in.
     let mut ordered = spans.to_vec();
     ordered.sort_by(|left, right| (left.ts_key(), &left.id).cmp(&(right.ts_key(), &right.id)));
@@ -414,6 +473,18 @@ pub fn assemble(
             run: span.run,
         })
         .collect::<Vec<_>>();
+    // The recovery instructions (issue #169): the newest
+    // `agent_startup_failed` span's own words - the ordered trail's
+    // last readable `recovery`, empty never carried. A retry assembles
+    // this envelope per attempt, so the next invocation of a chain
+    // whose earlier attempt never started reads the why and the fix.
+    let recovery = ordered
+        .iter()
+        .filter(|span| span.kind == "agent_startup_failed")
+        .filter_map(|span| span.attrs.get("recovery").and_then(Value::as_str))
+        .next_back()
+        .filter(|recovery| !recovery.is_empty())
+        .map(str::to_string);
     ContextEnvelope {
         schema: CONTEXT_SCHEMA,
         item,
@@ -434,10 +505,13 @@ pub fn assemble(
             head_sha: view.and_then(|view| view.head_sha.clone()),
         },
         ci,
+        recovery,
         span_history,
         config,
         caller_context: None,
         override_mode: None,
+        skill: None,
+        principles: Vec::new(),
     }
 }
 
@@ -450,8 +524,8 @@ fn stage_name(stage: &Stage) -> String {
 }
 
 /// The snake_case name of a lifecycle state (the spans' serialized
-/// shape) — `building`, `merged`, ….
-fn item_state_name(state: ItemState) -> String {
+/// shape) - `building`, `merged`, ….
+pub fn item_state_name(state: ItemState) -> String {
     match serde_json::to_value(state) {
         Ok(Value::String(name)) => name,
         _ => String::new(),
@@ -459,7 +533,7 @@ fn item_state_name(state: ItemState) -> String {
 }
 
 /// The capability modes map from the factory's declaration
-/// (issue #136): every capability the factory names, `off` included —
+/// (issue #136): every capability the factory names, `off` included -
 /// the envelope carries what the factory declares, no inference.
 pub fn modes_map(modes: &crate::factory::Modes) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
@@ -470,6 +544,8 @@ pub fn modes_map(modes: &crate::factory::Modes) -> BTreeMap<String, String> {
     map.insert("intake".into(), modes.intake.to_string());
     map.insert("delivery".into(), modes.delivery.to_string());
     map.insert("optimize".into(), modes.optimize.to_string());
+    map.insert("result_delivery".into(), modes.result_delivery.to_string());
+    map.insert("subagent".into(), modes.subagent.to_string());
     map
 }
 
@@ -485,13 +561,13 @@ fn envelope_fields(envelope: &ContextEnvelope) -> String {
     }
 }
 
-/// The source label of the context spans — the runner's (ADR-0001 D3),
+/// The source label of the context spans - the runner's (ADR-0001 D3),
 /// the same label [`crate::runner`] writes with, so an item file's
 /// spans agree on their source.
 const CONTEXT_SOURCE: &str = crate::runner::RUNNER_SOURCE;
 
 /// `context_assembled` (issue #136): what the dispatch assembled and
-/// injected — the schema, the serialized envelope's field names, the
+/// injected - the schema, the serialized envelope's field names, the
 /// override that rode (`none`, or the applied mode), the JSON's byte
 /// size and its content hash (the same digest the span ids use). The
 /// envelope's JSON itself travels in the payload file, never in the
@@ -529,7 +605,7 @@ pub fn context_assembled_span(
 }
 
 /// `context_warning` (issue #136): the dispatch's override evaluated
-/// to nothing and the default envelope rode instead — the fallback
+/// to nothing and the default envelope rode instead - the fallback
 /// that keeps the agent's context non-empty.
 pub fn context_fallback_span(
     item: &ItemRef,
@@ -558,7 +634,7 @@ pub fn context_fallback_span(
 
 /// The span constructor behind the context spans, built like
 /// [`crate::runner::run_started_span`]: same source, same stage, same
-/// attribution shape — the two span writers of an item file agree.
+/// attribution shape - the two span writers of an item file agree.
 fn runner_span(
     key: String,
     ts: &str,
@@ -585,7 +661,7 @@ fn runner_span(
     span
 }
 
-/// The `owner/repo#issue` an item displays as — the span-id key form
+/// The `owner/repo#issue` an item displays as - the span-id key form
 /// (the runner's own display).
 fn item_key(item: &ItemRef) -> String {
     format!("{item}")

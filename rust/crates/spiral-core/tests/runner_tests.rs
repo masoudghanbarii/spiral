@@ -1,8 +1,8 @@
 //! The runner's paired-fixture parity test (issue #41): one fixture of
-//! daemon JSONL records, each record turned into a span twice — through
+//! daemon JSONL records, each record turned into a span twice - through
 //! [`spiral_core::ingest_daemon`] (what the ingest folds today) and
 //! through [`spiral_core::runner`]'s constructors (what the Rust runner
-//! builds) — must fold to the same item states and score the same
+//! builds) - must fold to the same item states and score the same
 //! scorecards. A run's trail reads the same whichever runner produced
 //! it.
 //!
@@ -21,7 +21,7 @@ use spiral_core::span::ItemRef;
 use spiral_core::state::fold;
 
 // The factory version both sides stamp; fold and scorecards read it but
-// only through equality — one shared value is what matters.
+// only through equality - one shared value is what matters.
 const VERSION: &str = "v0.2.0";
 const TS: [&str; 10] = [
     "2026-12-10T20:56:55Z", // run 1 start
@@ -63,7 +63,7 @@ fn daemon_records() -> Vec<String> {
         r#"{{"ts":"{}","kind":"run_finished","run_id":1,"status":"success","model":"beta","session":"ses_b1","duration_s":185.0}}"#,
         TS[4]
     ));
-    // Run 2 (issue 7): the only model hit its limit — a timeout. Its
+    // Run 2 (issue 7): the only model hit its limit - a timeout. Its
     // watchdog warned once at 10 minutes in flight.
     lines.push(format!(
         r#"{{"ts":"{}","kind":"run_started","run_id":2,"repo":"octo/spiral","issue":7,"event":"issue_comment","action":"created","models":["alpha"],"log":"20261210T220030Z-run2-spiral-i7.log"}}"#,
@@ -107,6 +107,8 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             None,
             None,
             None,
+            None,
+            None,
         ),
         agent_exit_span(
             &item,
@@ -115,6 +117,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             1,
             15.0,
             Some("ses_a1"),
+            None,
             None,
             None,
             None,
@@ -132,6 +135,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             None,
             None,
             None,
+            None,
             TS[3],
             VERSION,
         ),
@@ -140,6 +144,7 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             "success",
             Some("beta"),
             Some("ses_b1"),
+            None,
             None,
             185.0,
             TS[4],
@@ -158,13 +163,15 @@ fn runner_spans() -> Vec<spiral_core::span::Span> {
             None,
             None,
             None,
+            None,
+            None,
         ),
         run_elapsed_warning_span(&item, 2, 10, TS[6], VERSION),
         agent_exit_span(
-            &item, 0, "alpha", 124, 3600.0, None, None, None, None, TS[7], VERSION,
+            &item, 0, "alpha", 124, 3600.0, None, None, None, None, None, TS[7], VERSION,
         ),
         model_retry_span(&item, 2, 0, "alpha", 124, TS[8], VERSION),
-        run_finished_span(2, "timeout", None, None, None, 3600.5, TS[9], VERSION),
+        run_finished_span(2, "timeout", None, None, None, None, 3600.5, TS[9], VERSION),
     ]
 }
 
@@ -173,7 +180,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
     // Daemon side: every fixture line through the ingest conversion.
     let mut daemon_spans = Vec::new();
     for line in daemon_records() {
-        let span = daemon_line_to_span(&line, VERSION)
+        let span = daemon_line_to_span(&line, VERSION, None)
             .expect("the fixture line parses")
             .expect("the fixture line is a record");
         daemon_spans.push(span);
@@ -193,7 +200,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
     assert_eq!(daemon_spans.len(), rust_spans.len());
 
     // Fold parity: the item's spans (what lands in the item file on
-    // both sides — neither runner's `run_finished` carries an item).
+    // both sides - neither runner's `run_finished` carries an item).
     let daemon_item: Vec<_> = daemon_spans
         .iter()
         .filter(|s| s.item.is_some())
@@ -206,6 +213,24 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
         .collect();
     let daemon_fold = fold(&daemon_item);
     let rust_fold = fold(&rust_item);
+    // The children's `id` is the naming span's own id - and the id and
+    // source differ by design between the two producers (ingest hashes
+    // its own key; the runner stamps `spiral`), exactly as the
+    // structural loop above notes. Every other child field is the
+    // derivation's reading of the same trail and must match.
+    assert_eq!(daemon_fold.children.len(), rust_fold.children.len());
+    for (daemon_child, rust_child) in daemon_fold.children.iter().zip(&rust_fold.children) {
+        assert_eq!(daemon_child.run, rust_child.run);
+        assert_eq!(daemon_child.phase, rust_child.phase);
+        assert_eq!(daemon_child.kind, rust_child.kind);
+        assert_eq!(daemon_child.attempt, rust_child.attempt);
+        assert_eq!(daemon_child.started_at, rust_child.started_at);
+        assert_eq!(daemon_child.ended_at, rust_child.ended_at);
+    }
+    let mut daemon_fold = daemon_fold;
+    let mut rust_fold = rust_fold;
+    daemon_fold.children.clear();
+    rust_fold.children.clear();
     assert_eq!(daemon_fold, rust_fold);
 
     // Scorecard parity: the whole trail (the item-less run_finished
@@ -215,7 +240,7 @@ fn runner_spans_fold_and_score_like_the_daemons_records() {
     assert_eq!(daemon_scores, rust_scores);
 }
 
-/// The fold's own reading of the fixture — the item keeps `Building`
+/// The fold's own reading of the fixture - the item keeps `Building`
 /// through a success (the `run_finished` is item-less by design, the
 /// verifier's verdict is what closes) and still reads its retry count.
 #[test]
@@ -245,5 +270,9 @@ fn the_fixture_folds_to_the_states_the_daemon_led() {
     assert_eq!(run2.run, 2);
     assert_eq!(run2.fallbacks, 1);
     assert_eq!(run2.model.as_deref(), Some("alpha"));
-    assert_eq!(run2.outcome, spiral_core::scorecard::Outcome::Failed);
+    // Issue #217: run 2 hit its timeout limit - the finish spells
+    // `timeout`, and the classifier reads the kill as the interrupted
+    // stop it is: a non-failure stop, never a build failure.
+    assert_eq!(run2.outcome, spiral_core::scorecard::Outcome::Interrupted);
+    assert!(!run2.classification.is_failure);
 }

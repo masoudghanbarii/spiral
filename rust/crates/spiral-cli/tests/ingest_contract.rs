@@ -15,10 +15,13 @@ static N: AtomicU64 = AtomicU64::new(0);
 /// conventions (no cross-test shared state; each test has its own).
 fn temp_dir(label: &str) -> PathBuf {
     let id = N.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "spiral-ingest-cli-{}-{label}-{id}",
         std::process::id() as u64 + id * 1_000_000,
-    ))
+    ));
+    // The system uses process ids again: an old run may have left this one.
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
 }
 
 const RUN_STARTED: &str = r#"{"ts":"2026-12-08T22:42:00+00:00","kind":"run_started","run_id":8,"repo":"masoudghanbarii/spiral","issue":13,"event":"issues","action":"opened"}"#;
@@ -79,12 +82,11 @@ fn ingest_prints_one_json_report_line_and_is_idempotent() {
     assert_eq!(report.get("duplicates").and_then(Value::as_i64), Some(0));
     assert_eq!(report.get("parse_errors").and_then(Value::as_i64), Some(0));
 
-    // Second pass: the same files append zero spans; the ledger rows
-    // re-read and come back as duplicates.
+    // Second pass: nothing changed, so nothing is read again.
     let (code, report) = report_of(&run_ingest(&home, daemon.to_str().unwrap()));
     assert_eq!(code, 0);
     assert_eq!(report.get("appended").and_then(Value::as_i64), Some(0));
-    assert_eq!(report.get("duplicates").and_then(Value::as_i64), Some(1));
+    assert_eq!(report.get("duplicates").and_then(Value::as_i64), Some(0));
 
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&daemon).ok();
@@ -108,4 +110,33 @@ fn a_missing_daemon_directory_is_a_zero_report_with_exit_zero() {
 
     fs::remove_dir_all(&home).ok();
     fs::remove_dir_all(&nowhere).ok();
+}
+
+/// Issue #6057: a damaged ledger is named once, by path and reason only,
+/// and gives no spans until it is mended.
+#[test]
+fn a_damaged_ledger_is_named_without_its_content() -> std::io::Result<()> {
+    let home = temp_dir("home-damaged");
+    let daemon = make_daemon_dir();
+    let ledger = daemon.join("state/ledger.json");
+    fs::write(&ledger, "{\"runs\": [SECRET-CONTENT")?;
+
+    let output = run_ingest(&home, daemon.to_str().unwrap());
+    let (code, report) = report_of(&output);
+    assert_eq!(code, 0);
+    assert_eq!(report.get("parse_errors").and_then(Value::as_i64), Some(1));
+    assert_eq!(
+        report.get("read").and_then(Value::as_i64),
+        Some(2),
+        "the log"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = format!("spiral: unreadable journal path={ledger:?} reason=invalid_json");
+    let journal: Vec<&str> = stderr.lines().filter(|l| l.contains("journal")).collect();
+    assert_eq!(journal, [named.as_str()]);
+    assert!(!stderr.contains("SECRET-CONTENT"));
+
+    fs::remove_dir_all(&home).ok();
+    fs::remove_dir_all(&daemon).ok();
+    Ok(())
 }

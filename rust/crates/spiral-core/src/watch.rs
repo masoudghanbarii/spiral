@@ -1,4 +1,4 @@
-//! spiral_core::watch — the pure post-release watch (ADR-0001 D7, issue
+//! spiral_core::watch - the pure post-release watch (ADR-0001 D7, issue
 //! #34, R2). Once a release is published and its deploy workflow has
 //! landed (`deploy_completed`), the factory watches the target's health
 //! for `watch.minutes`: the executor probes the health URL every
@@ -14,16 +14,16 @@
 //!   - [`WatchDecision::Healthy`] at the window's end otherwise.
 //!
 //! [`watch_actions`] is the fold-to-actions step of the watch: it reads
-//! the pass's span history and proposes the [`Action`]s —
+//! the pass's span history and proposes the [`Action`]s -
 //! [`Action::Probe`] on the interval cadence, [`Action::ConfirmHealthy`]
 //! when the window ends healthy, [`Action::Rollback`] and
 //! [`Action::OpenIssue`] when it degrades. The health URL the prober
 //! calls is configured per target in `$SPIRAL_HOME`'s `local.toml`
-//! ([`health_urls`]); it never lands in a span (issue #34) — the executor
+//! ([`health_urls`]); it never lands in a span (issue #34) - the executor
 //! records `attrs.repo`, `attrs.tag` and the probe result only.
 //!
 //! Pure: takes data and returns data. No I/O, no clock, no spawning
-//! (ADR-0001 D2) — `now` is a parameter, and the health URL's disk side
+//! (ADR-0001 D2) - `now` is a parameter, and the health URL's disk side
 //! lives in `spiral_store`.
 
 use crate::decide::Action;
@@ -41,12 +41,12 @@ pub const PROBE: &str = "probe";
 pub const DEPLOY_COMPLETED: &str = "deploy_completed";
 
 /// The span kind appended per released item when the watch window ends
-/// healthy — the fold raises the item to [`crate::state::ItemState::Live`]
+/// healthy - the fold raises the item to [`crate::state::ItemState::Live`]
 /// (issue #34).
 pub const DEPLOY_HEALTHY: &str = "deploy_healthy";
 
 /// The span kind appended per released item when the target rolled back
-/// (issue #34) — the fold drops the item to
+/// (issue #34) - the fold drops the item to
 /// [`crate::state::ItemState::RolledBack`], and the release decision
 /// holds for `release.quiet_minutes` afterwards.
 pub const ROLLED_BACK: &str = "rolled_back";
@@ -67,7 +67,7 @@ pub const PROBE_FAILURE: &str = "failure";
 /// One probe result as the watch reads it back from a `probe` span:
 /// whether the health check answered (`ok`), the HTTP status code it saw
 /// (`0` when it saw none) and the latency in milliseconds. `ts` is the
-/// span's timestamp — the probe time, never `now` of the reading pass.
+/// span's timestamp - the probe time, never `now` of the reading pass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeResult {
     /// The probe's RFC 3339 UTC timestamp.
@@ -83,7 +83,7 @@ pub struct ProbeResult {
 /// What the probe window says about one release (issue #34).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchDecision {
-    /// The window is open and the health has not degraded — keep probing.
+    /// The window is open and the health has not degraded - keep probing.
     Watching,
     /// The window has ended healthy: confirm the release live.
     Healthy,
@@ -105,7 +105,7 @@ pub enum WatchDecision {
 ///     `min_success_rate`, `Degraded` otherwise,
 ///   - everything else is still `Watching`.
 ///
-/// Timestamps that do not parse leave the verdict `Watching` — a clock
+/// Timestamps that do not parse leave the verdict `Watching` - a clock
 /// the watch cannot read must never produce a false rollback.
 pub fn watch_decision(
     probes: &[ProbeResult],
@@ -114,7 +114,7 @@ pub fn watch_decision(
     watch: &Watch,
 ) -> WatchDecision {
     // The window's length, and the pass's distance into it. An
-    // unreadable clock cannot judge a window — stay `Watching`.
+    // unreadable clock cannot judge a window - stay `Watching`.
     let window_secs = watch.minutes * 60;
     let (Some(started), Some(now_secs)) = (ts_epoch(started_ts), ts_epoch(now)) else {
         return WatchDecision::Watching;
@@ -146,7 +146,7 @@ pub fn watch_decision(
 
     // The window's success rate: successful probes over all probes.
     // A window ended with no probe recorded at all shows no evidence of
-    // health — that is degradation, not health.
+    // health - that is degradation, not health.
     let ok = probes.iter().filter(|probe| probe.ok).count();
     let rate = if probes.is_empty() {
         0.0
@@ -166,8 +166,8 @@ pub fn watch_decision(
 }
 
 /// The tag to roll back to: the highest published tag below `current`
-/// (issue #34, ADR-0001 D7's "the previous tag"). Tags in other shapes —
-/// `v2`, `rc1` — are ignored, and `None` when no lower tag exists: there
+/// (issue #34, ADR-0001 D7's "the previous tag"). Tags in other shapes -
+/// `v2`, `rc1` - are ignored, and `None` when no lower tag exists: there
 /// is nothing to roll back to, only an issue to open.
 pub fn previous_tag(tags: &[String], current: &str) -> Option<String> {
     let current_version = parse_tag(current)?;
@@ -196,7 +196,7 @@ fn parse_tag(tag: &str) -> Option<(u64, u64, u64)> {
     ))
 }
 
-/// RFC 3339 UTC seconds since the epoch — the arithmetic ts comparison
+/// RFC 3339 UTC seconds since the epoch - the arithmetic ts comparison
 /// the cadence and window checks run on. `None` for anything
 /// [`ts_key`](crate::span::ts_key) cannot read.
 pub fn ts_epoch(ts: &str) -> Option<i64> {
@@ -216,7 +216,7 @@ pub fn ts_epoch(ts: &str) -> Option<i64> {
 /// The `[health]` table of a `local.toml` text: `owner/repo = "url"`
 /// entries, the health URL each target's watch probes (issue #34).
 /// Every other table and entry of the file is ignored, and text that
-/// does not parse at all — a broken or missing `local.toml` — is an
+/// does not parse at all - a broken or missing `local.toml` - is an
 /// empty map: watching off, never a crash.
 pub fn health_urls(text: &str) -> HashMap<String, String> {
     #[derive(Debug, Default, Deserialize)]
@@ -257,7 +257,7 @@ impl ReleasedTag {
 }
 
 /// The slot of the next probe: the first slot neither probed nor taken
-/// by a settled probe key. Normally the window's probe count — but a
+/// by a settled probe key. Normally the window's probe count - but a
 /// slot a shadowed probe already holds stays taken, so the cadence
 /// advances past it (issue #34: a rehearsal must not pin the cadence
 /// the live probes later follow).
@@ -280,7 +280,7 @@ fn next_probe_slot(done_keys: &HashSet<String>, repo: &str, tag: &str, probed: u
 ///     window is open (slot = the probe count so far, one probe per
 ///     slot forever, the idempotency key of the effect),
 ///   - a [`Action::ConfirmHealthy`] with the shipped items when the
-///     window ended healthy — the executor folds every item to `Live`,
+///     window ended healthy - the executor folds every item to `Live`,
 ///   - a [`Action::Rollback`] to [`previous_tag`] plus a
 ///     [`Action::OpenIssue`] when the window degraded.
 ///
@@ -383,7 +383,7 @@ pub fn watch_actions(
     actions
 }
 
-/// Push one action unless its key already settled (`done_keys`) — the
+/// Push one action unless its key already settled (`done_keys`) - the
 /// same rule the item actions go through in `decide`; the executor
 /// re-checks the store whatever this decided.
 fn push(actions: &mut Vec<Action>, done_keys: &HashSet<String>, action: Action) {
@@ -394,7 +394,7 @@ fn push(actions: &mut Vec<Action>, done_keys: &HashSet<String>, action: Action) 
 
 /// Whether the next probe is due: the first probe right after the deploy
 /// landed, then one probe per `interval_seconds` past the last one. A
-/// clock that cannot be read lets the probe through — the cadence is a
+/// clock that cannot be read lets the probe through - the cadence is a
 /// pacing rule, not a safety rule.
 fn probe_due(probes: &[ProbeResult], started: &str, now: &str, watch: &Watch) -> bool {
     let (Some(now), Some(_started)) = (ts_epoch(now), ts_epoch(started)) else {
@@ -417,7 +417,7 @@ fn released_tags(spans: &[Span], repo: &str) -> BTreeMap<String, ReleasedTag> {
             continue;
         }
         // The executor's publish spans carry `attrs.repo`; the ingest's
-        // carry only `attrs.tag` — there the repository is the span
+        // carry only `attrs.tag` - there the repository is the span
         // item's own `owner/repo` prefix. Both count for the watch.
         let repo_matches = span.attrs.get("repo").and_then(Value::as_str) == Some(repo)
             || (span.attrs.get("repo").and_then(Value::as_str).is_none()
@@ -445,7 +445,7 @@ fn released_tags(spans: &[Span], repo: &str) -> BTreeMap<String, ReleasedTag> {
 }
 
 /// The earliest *successful* `deploy_completed` span's timestamp for the
-/// tag — the watch window's start. A deploy that has not landed (or only
+/// tag - the watch window's start. A deploy that has not landed (or only
 /// failed) starts no window.
 fn deploy_started(spans: &[Span], repo: &str, tag: &str) -> Option<String> {
     spans
@@ -495,7 +495,7 @@ fn probes_of(spans: &[Span], repo: &str, tag: &str) -> Vec<ProbeResult> {
 }
 
 /// Whether `kind` already says the tag's watch is closed (`rolled_back`
-/// or `deploy_healthy`) — the executor's own landed record, checked in
+/// or `deploy_healthy`) - the executor's own landed record, checked in
 /// addition to the settled keys.
 fn already(spans: &[Span], repo: &str, tag: &str, kind: &str) -> bool {
     spans.iter().any(|span| {
@@ -530,7 +530,7 @@ fn rollback_issue_body(
                 PROBE_FAILURE
             };
             body.push_str(&format!(
-                "\n- {} — {result} (status {}, {} ms)",
+                "\n- {} - {result} (status {}, {} ms)",
                 probe.ts, probe.status, probe.latency_ms
             ));
         }
