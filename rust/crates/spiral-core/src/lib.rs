@@ -184,7 +184,6 @@ pub mod schedule_edit;
 pub mod scheduler;
 pub mod schema;
 pub mod scorecard;
-pub mod secret_scope;
 pub mod secrets;
 pub mod settings_fetch;
 pub mod settings_sync;
@@ -239,6 +238,9 @@ pub mod worktree_guard;
 /// anchor that survives a refresh. Filesystem reads, the `git` spawns and
 /// the clock live in the serve layer (ADR-0001 D2).
 pub mod worktree_watch;
+
+// Issue #470 per-profile secret scoping (own group avoids sibling mod conflicts).
+pub mod secret_scope;
 
 /// The JSON vocabulary `span.attrs` is spelt in, re-exported so tests and
 /// tools that build spans can name it as `spiral_core::serde_json` without
