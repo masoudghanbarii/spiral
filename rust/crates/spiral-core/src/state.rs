@@ -778,6 +778,19 @@ pub struct ItemView {
     /// held, delivered or released. Empty never serialises.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held_children: Vec<crate::quota_hold::HeldResult>,
+    /// The operator hold kind on a held item (issue #5965): `parked` or
+    /// `snoozed`. Folded from `operator_hold` spans and overlaid from the
+    /// durable operator-hold store by the fleet readers; rides only a
+    /// live `Parked` state (the `park_note` rule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_kind: Option<crate::operator_hold::HoldKind>,
+    /// When the operator set the current hold (unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_set_at_ms: Option<u64>,
+    /// When a snoozed hold expires (unix milliseconds); `None` for a
+    /// parked hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_expires_at_ms: Option<u64>,
 }
 
 /// The turn's open background work, as the newest finalization (issue
@@ -902,6 +915,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // span's own words, kept by the span loop and attached only while
     // the state it folded to still stands.
     let mut park_note: Option<String> = None;
+    let mut hold_kind: Option<crate::operator_hold::HoldKind> = None;
+    let mut hold_set_at_ms: Option<u64> = None;
+    let mut hold_expires_at_ms: Option<u64> = None;
     // Parked for an agent CLI update, the one park a retry resumes.
     let mut cli_parked = false;
     // The turn rows (issue #4684): every tool or subagent observation
@@ -1673,6 +1689,25 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 state = Some(ItemState::Parked);
                 park_note = park_note_of(span);
             }
+            // Operator holds (issue #5965): the span mirror of the
+            // durable operator-hold store's choice. `operator_hold`
+            // parks the item with its hold kind and expiry; expiry and
+            // explicit clear release it back into the visible queue.
+            "operator_hold" => {
+                cli_parked = false;
+                state = Some(ItemState::Parked);
+                park_note = park_note_of(span);
+                let (kind, set_at, exp) = crate::operator_hold::fold_hold_attrs(&span.attrs);
+                hold_kind = kind.or(Some(crate::operator_hold::HoldKind::Parked));
+                hold_set_at_ms = set_at;
+                hold_expires_at_ms = exp;
+            }
+            "snooze_expired" | "hold_cleared" => {
+                hold_kind = None;
+                hold_set_at_ms = None;
+                hold_expires_at_ms = None;
+                state = Some(ItemState::Queued);
+            }
             // An agent CLI too old for the run (issue #5060): waits for
             // the operator's update, never a failure.
             crate::cli_version::UPDATE_KIND => {
@@ -1993,7 +2028,13 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
         if state != before
             || matches!(
                 span.kind.as_str(),
-                "run_started" | "run_finished" | "checkpoint" | "title_renamed"
+                "run_started"
+                    | "run_finished"
+                    | "checkpoint"
+                    | "title_renamed"
+                    | "operator_hold"
+                    | "snooze_expired"
+                    | "hold_cleared"
             )
         {
             view.revision += 1;
@@ -2100,6 +2141,9 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
     // precedent), so the field leaves the view with the state it named.
     if state == Some(ItemState::Parked) {
         view.park_note = park_note;
+        view.hold_kind = hold_kind;
+        view.hold_set_at_ms = hold_set_at_ms;
+        view.hold_expires_at_ms = hold_expires_at_ms;
     }
     // The usage-limit pause and the results it holds (issue #4686).
     view.held_children = crate::quota_hold::held_children(spans);

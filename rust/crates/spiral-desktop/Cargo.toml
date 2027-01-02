@@ -11,3 +11,4 @@ description = "The UI-free half of the desktop app: the worker that runs the cor
 spiral-core = { path = "../spiral-core" }
 spiral-store = { path = "../spiral-store" }
 spiral-exec = { path = "../spiral-exec" }
+serde_json = "1"
