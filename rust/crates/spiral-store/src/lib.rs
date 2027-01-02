@@ -47,6 +47,7 @@ pub mod pipeline_store;
 /// atomically.
 pub mod plugin_catalog;
 pub mod profile_store;
+pub mod progress;
 pub mod provenance;
 pub mod regressions;
 pub mod retry_store;

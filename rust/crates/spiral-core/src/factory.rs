@@ -526,6 +526,58 @@ fn default_max_pending() -> u64 {
     12
 }
 
+/// The `[watchdog]` table of `factory.toml` (issue #4420): main-process
+/// stall detection and self-recovery thresholds, alongside `[budgets]`.
+/// Absent uses the defaults (warn at 120s without progress, hard stall at
+/// 300s, sample every 1s, self-restart on) so an unconfigured install is
+/// still protected. Detection keys on progress age, never on liveness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchdogConfig {
+    /// Seconds without progress before a stall span with a stack sample
+    /// and resource readings is persisted to the trace store.
+    #[serde(default = "default_watchdog_warning_seconds")]
+    pub warning_seconds: u64,
+    /// Seconds without progress before the user-visible stall notice is
+    /// published, the trace store flushed and self-recovery initiated.
+    /// Must exceed `warning_seconds`.
+    #[serde(default = "default_watchdog_hard_seconds")]
+    pub hard_seconds: u64,
+    /// How often (milliseconds) the watchdog thread samples the shared
+    /// progress timestamp.
+    #[serde(default = "default_watchdog_sample_interval_ms")]
+    pub sample_interval_ms: u64,
+    /// Whether crossing `hard_seconds` performs a controlled self-restart
+    /// (default `true`). When `false` the stall span and notice are still
+    /// emitted and the banner clears once progress resumes.
+    #[serde(default = "default_watchdog_restart")]
+    pub restart: bool,
+}
+
+fn default_watchdog_warning_seconds() -> u64 {
+    120
+}
+fn default_watchdog_hard_seconds() -> u64 {
+    300
+}
+fn default_watchdog_sample_interval_ms() -> u64 {
+    1000
+}
+fn default_watchdog_restart() -> bool {
+    true
+}
+
+impl Default for WatchdogConfig {
+    fn default() -> Self {
+        WatchdogConfig {
+            warning_seconds: default_watchdog_warning_seconds(),
+            hard_seconds: default_watchdog_hard_seconds(),
+            sample_interval_ms: default_watchdog_sample_interval_ms(),
+            restart: default_watchdog_restart(),
+        }
+    }
+}
+
 /// The default of the optional `[budgets]` `script_seconds` (issue #201).
 fn default_script_seconds() -> u64 {
     30
@@ -1808,6 +1860,11 @@ pub struct Factory {
     /// valid.
     #[serde(default)]
     pub quality_budget: Option<crate::quality::QualityBudget>,
+    /// The `[watchdog]` table (issue #4420): main-process progress-age
+    /// thresholds, sampling cadence and self-recovery switch. Absent is
+    /// the protective default (`WatchdogConfig::default`).
+    #[serde(default)]
+    pub watchdog: WatchdogConfig,
     /// The `[image_variants]` table (issue #341): named container image
     /// variants with their required tools and optional deferred tools.
     /// Absent means no image variant management.
@@ -2324,6 +2381,19 @@ pub struct RunnerFleet {
 /// `factory.toml`. `Ok(())` when nothing is wrong.
 pub fn validate(factory: &Factory, invariants: &Invariants) -> Result<(), Vec<String>> {
     let mut errors = factory.instructions.problems();
+
+    if factory.watchdog.warning_seconds == 0 {
+        errors.push("watchdog.warning_seconds must be positive".to_string());
+    }
+    if factory.watchdog.hard_seconds <= factory.watchdog.warning_seconds {
+        errors.push(format!(
+            "watchdog.hard_seconds ({}) must exceed watchdog.warning_seconds ({})",
+            factory.watchdog.hard_seconds, factory.watchdog.warning_seconds
+        ));
+    }
+    if factory.watchdog.sample_interval_ms == 0 {
+        errors.push("watchdog.sample_interval_ms must be positive".to_string());
+    }
 
     if !(1..=SCHEMA_VERSION).contains(&factory.schema) {
         errors.push(format!(

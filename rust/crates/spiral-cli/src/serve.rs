@@ -991,6 +991,31 @@ pub fn collect_payload(options: &Options) -> Value {
             );
         }
     }
+    // Progress heartbeat & stall notice (issue #4420): the JSON API and
+    // dashboard always carry the main-process last-progress age and any
+    // active stall banner/notice.
+    let watchdog = crate::watchdog::live_watchdog_payload(None);
+    if let Some(o) = payload.as_object_mut() {
+        let stalled = watchdog.get("stalled").and_then(|v| v.as_bool()) == Some(true);
+        o.insert("watchdog".into(), watchdog.clone());
+        o.insert(
+            "progress_age_seconds".into(),
+            watchdog["progress_age_seconds"].clone(),
+        );
+        o.insert(
+            "last_progress_age_seconds".into(),
+            watchdog["last_progress_age_seconds"].clone(),
+        );
+        o.insert("stall_notice".into(), watchdog["notice"].clone());
+        o.insert(
+            "stall_banner".into(),
+            if stalled {
+                watchdog["message"].clone()
+            } else {
+                Value::Null
+            },
+        );
+    }
     // The intake's pending reconnect (issue #4674) and supervisor state
     // (issue #4681), from the newest fleet days of its stream spans.
     if let Ok(store) = TraceStore::open(spiral_home()) {
@@ -1043,6 +1068,16 @@ pub fn collect_payload(options: &Options) -> Value {
     payload
 }
 
+/// GET /api/watchdog (issue #4420): last-progress age, thresholds, active
+/// stall notice and latest persisted stall span.
+fn api_watchdog() -> Vec<u8> {
+    let payload = crate::watchdog::live_watchdog_payload(None);
+    send(
+        200,
+        payload.to_string().as_bytes(),
+        "application/json; charset=utf-8",
+    )
+}
 /// The negotiated run-journal mode record (issue #2031), read off the
 /// store home's `journal/mode.json` the negotiation writes: the mode
 /// the store serves (or `snapshot`, with the fallback's warning) - the
@@ -14086,6 +14121,7 @@ pub fn route_permission(method: &str, path: &str, query: &str) -> Option<RoutePe
     };
     match (method, path) {
         ("GET", "/api/lifecycle") => resource_route("lifecycle"),
+        ("GET", "/api/watchdog") => resource_route("lifecycle"),
         ("GET", "/api/running_agents") => resource_route("lifecycle"), // issue #1709: same data, one fold
         ("GET", "/api/client") => resource_route("client"), // issue #1644: the bundled client state
         ("GET", "/api/workitems") => resource_route("workitems"),
@@ -16040,6 +16076,9 @@ fn handle_conn(
         return;
     };
     let _ = stream.set_read_timeout(None);
+    // Progress heartbeat (issue #4420): every dashboard request handler
+    // touches the shared progress timestamp.
+    spiral_store::progress::global().touch();
     // The path routes, the query string parameterises (`/api/metrics`,
     // issue #36); every other route ignores it as before.
     let (path, query) = match request.path.split_once('?') {
@@ -16374,6 +16413,8 @@ fn handle_conn(
         )
     } else if path == "/api/running_agents" {
         api_running_agents(options) // issue #1709
+    } else if path == "/api/watchdog" {
+        api_watchdog()
     } else if path == "/api/workitems" {
         // The field gate rides the caller's credential (issue #124):
         // every permission-mapped route computed one above, so the None

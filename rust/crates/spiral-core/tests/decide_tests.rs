@@ -175,6 +175,7 @@ fn empty_factory() -> Factory {
         review_thresholds: None,
         backend: Default::default(),
         tracker: Default::default(),
+        watchdog: Default::default(),
     }
 }
 

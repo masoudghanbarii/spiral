@@ -31,7 +31,7 @@ use spiral_core::action_catalog::RunContext;
 use spiral_core::decide::{self, Action, Capability};
 use spiral_core::defects::{escaped_defect_span, issue_body, link_defects, merged_sha};
 use spiral_core::experiment::{self, Decision, Experiment, ExperimentStatus, EXPERIMENT_STARTED};
-use spiral_core::factory::{Factory, Mode};
+use spiral_core::factory::{Factory, Mode, WatchdogConfig};
 use spiral_core::release::ReleaseDecision;
 use spiral_core::run_control;
 use spiral_core::scorecard::{scorecards, Scorecard};
@@ -152,7 +152,27 @@ pub fn run(flags: &[String]) -> i32 {
     // The required-check readiness warning of issue #237: once per
     // process, on the first pass that has in-flight work.
     let mut required_check_warned = false;
+
+    // Main-process hang watchdog (issue #4420): sample progress age on a
+    // dedicated thread for the lifetime of the scheduler loop. Detection
+    // keys on progress age, never on liveness of this process.
+    let (watchdog_cfg, watchdog_version) = load_factory(std::path::Path::new("."))
+        .map(|(f, _, v)| (f.watchdog, v))
+        .unwrap_or_else(|_| (WatchdogConfig::default(), "unloaded".to_string()));
+    spiral_store::progress::global().touch_loop();
+    let watchdog_store = match TraceStore::open(spiral_home()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("spiral run: could not open the trace store: {e}");
+            return 1;
+        }
+    };
+    let _watchdog = crate::watchdog::spawn(watchdog_store, watchdog_cfg, watchdog_version);
+
     loop {
+        // Progress heartbeat: every scheduler iteration touches it.
+        spiral_store::progress::global().touch_loop();
+        spiral_store::progress::persist_global_progress();
         // 1. Load the factory. An invalid factory is a configuration
         // problem, not a retry: print it and exit 2 (issue #26).
         let (factory, factory_version) = match load_factory(std::path::Path::new(".")) {
@@ -649,7 +669,17 @@ pub fn run(flags: &[String]) -> i32 {
         if once {
             return 0;
         }
-        std::thread::sleep(Duration::from_secs(interval));
+        // Sleeping between passes is expected quiet time: touch progress
+        // each second so a long `--interval` is never mistaken for a stall,
+        // while a wedged pass body stops touching and trips the watchdog.
+        let mut remaining = interval;
+        while remaining > 0 {
+            let slice = remaining.min(1);
+            std::thread::sleep(Duration::from_secs(slice));
+            spiral_store::progress::global().touch_loop();
+            spiral_store::progress::persist_global_progress();
+            remaining -= slice;
+        }
     }
 }
 

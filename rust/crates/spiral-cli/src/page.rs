@@ -53,6 +53,7 @@ timeline{font-size:11px}
 <div id="buildbar" class="warnbar" role="status" style="display:none"><span id="buildMsg"></span>
 <button id="buildReload" type="button" class="rbtn">reload</button>
 <button id="buildDismiss" type="button" class="rbtn">dismiss</button></div>
+<div class="sub">main-process <span id="progressAge" title="main-process last-progress age">last progress —</span></div>
 <div id="warnbar"></div>
 <h2>In-flight runs</h2><div class="panel" id="inflight"></div>
 <h2>Queue</h2><div class="panel" id="queue"></div>
@@ -352,6 +353,12 @@ esc(f.path)+'</code> ('+esc(f.reason)+'): its records are missing from the queue
 const s=d.stream||{};
 if(s.health==='down')bars.push('<div class="warnbar" role="alert">⚠ smee stream down - gap '+(fmtS(s.gap_s))+
 (s.last_error?' (last error '+relTime(s.last_error)+')':'')+'</div>');
+const wd=d.watchdog||{};
+const pAge=(d.progress_age_seconds!=null?d.progress_age_seconds:wd.progress_age_seconds);
+const paEl=document.getElementById('progressAge');
+if(paEl)paEl.textContent='last progress '+(pAge!=null?fmtS(Math.round(pAge)):'—')+' ago';
+const stallMsg=d.stall_banner||(wd.notice&&wd.notice.message)||(wd.stalled?(wd.message||'main process stalled'):null);
+if(stallMsg)bars.unshift('<div class="warnbar" id="stallBanner" role="alert" style="border-color:var(--bad);color:var(--bad)">⚠ STALL: '+esc(stallMsg)+(wd.progress_age_seconds!=null?' (last progress '+fmtS(Math.round(wd.progress_age_seconds))+' ago)':'')+'</div>');
 document.getElementById('warnbar').innerHTML=bars.join('');
 // The in-flight table moved to `renderRunning` (issue #1709): it renders
 // from the `/api/running_agents` snapshot so it and the header's count

@@ -476,6 +476,7 @@ fn factory_with(permissions: Permissions) -> spiral_core::factory::Factory {
         ci: spiral_core::factory::Ci::default(),
         image_variants: Vec::new(),
         schema: 1,
+        watchdog: Default::default(),
         trusted_authors: vec!["masoudghanbarii".to_string()],
         modes: Modes {
             script: Mode::Off,

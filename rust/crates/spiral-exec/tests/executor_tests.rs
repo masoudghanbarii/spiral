@@ -295,6 +295,7 @@ fn factory() -> Factory {
         review_thresholds: None,
         providers: Vec::new(),
         usage_windows: Vec::new(),
+        watchdog: Default::default(),
     }
 }
 

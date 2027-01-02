@@ -54,6 +54,7 @@ fn factory() -> Factory {
         intake_routing: spiral_core::factory::IntakeRouting::default(),
         ci: spiral_core::factory::Ci::default(),
         schema: 1,
+        watchdog: Default::default(),
         trusted_authors: vec!["masoudghanbarii".into()],
         modes: Modes {
             script: Mode::Off,
