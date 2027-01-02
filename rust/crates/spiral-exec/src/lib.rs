@@ -18,6 +18,7 @@ pub mod checkrun;
 pub mod connect;
 pub mod credential_lifecycle;
 pub mod credproxy;
+pub mod custody;
 pub mod deferred_install;
 pub mod deliveries;
 pub mod executor;
