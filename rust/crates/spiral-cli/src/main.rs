@@ -59,6 +59,7 @@ use spiral_cli::template;
 use spiral_cli::triggers;
 use spiral_cli::update;
 use spiral_cli::verify;
+use spiral_cli::worktree;
 
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -117,6 +118,7 @@ fn main() {
         Some("pr") => std::process::exit(pr::run(&argv[1..])),
         Some("template") => std::process::exit(template::run(&argv[1..])),
         Some("workspace") => std::process::exit(template::run_workspace(&argv[1..])),
+        Some("worktree") => std::process::exit(worktree::run(&argv[1..])),
         Some("verify") => std::process::exit(verify::run(&argv[1..])),
         Some("scanner") => std::process::exit(scanner::run(&argv[1..])),
         Some("update") => std::process::exit(update::run(&argv[1..])),

@@ -108,14 +108,24 @@ fn replacement_checkout_at_same_path_is_refused() {
     );
     assert!(wt.join("uncommitted.txt").exists(), "replacement survived");
 
-    // Listing again captures the new checkout's identity, and deleting
-    // THAT observed checkout succeeds.
+    // Listing again captures the new checkout's identity. The new checkout
+    // still holds `uncommitted.txt`, so the #3546 loss guard also blocks
+    // removal until an explicit confirmation over the listed loss.
     let fresh = remover.list(&pool);
     let fresh_row = row_for(&fresh, &wt);
     assert_ne!(fresh_row.identity, listed.identity);
-    remover
+    let blocked = remover
         .delete(&DeleteWorktreeRequest::from_listing(fresh_row))
-        .expect("fresh identity deletes");
+        .expect_err("uncommitted file blocks removal without confirmation");
+    let token = blocked
+        .confirmation()
+        .expect("blocked error carries confirmation")
+        .confirm_token
+        .clone();
+    assert!(wt.join("uncommitted.txt").exists());
+    remover
+        .delete(&DeleteWorktreeRequest::from_listing(fresh_row).with_confirm_token(token))
+        .expect("fresh identity + explicit confirmation deletes");
     assert!(!wt.exists());
 }
 

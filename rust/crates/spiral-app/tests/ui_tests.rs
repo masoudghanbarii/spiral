@@ -163,6 +163,7 @@ fn state_with(items: Vec<ItemView>, selected: Option<ItemRef>) -> AppState {
         artifacts: Default::default(),
         running: None,
         agent_sheet: Default::default(),
+        worktree_removal: Default::default(),
         last_live: 0,
         mru: Default::default(),
         desk: Default::default(),
@@ -4203,5 +4204,94 @@ fn clicking_a_live_row_opens_the_run_record() {
             .get(&item("masoudghanbarii/spiral#1516")),
         Some(&spiral_app::shell_main_window().to_string()),
         "the pane registers this window as its owner"
+    );
+}
+
+#[test]
+fn worktree_removal_confirmation_lists_lost_paths_and_forwards_confirm() {
+    use spiral_core::worktree_guard::{
+        InspectionState, LostChange, WorktreeChangeKind, WorktreeConfirmation, WorktreeInspection,
+        WorktreeRemovalDialog,
+    };
+    let wt = std::path::PathBuf::from("/tmp/pool/wt-ui");
+    let inspection = WorktreeInspection {
+        state: InspectionState::Dirty,
+        changes: vec![
+            LostChange {
+                path: "src/lib.rs".into(),
+                kind: WorktreeChangeKind::Modified,
+                submodule: None,
+            },
+            LostChange {
+                path: "vendor/sub/new.rs".into(),
+                kind: WorktreeChangeKind::Untracked,
+                submodule: Some("vendor/sub".into()),
+            },
+        ],
+        submodules: vec!["vendor/sub".into()],
+        warnings: Vec::new(),
+    };
+    let conf = WorktreeConfirmation::from_inspection(&wt, &inspection);
+    let state = AppState {
+        worktree_removal: WorktreeRemovalDialog::Confirm(Box::new(conf)),
+        ..AppState::default()
+    };
+    let mut dirty_h = harness(state);
+    dirty_h.run();
+
+    dirty_h.get_by_label("What will be lost (2 paths):");
+    assert!(
+        dirty_h
+            .query_all(By::new().label_contains("src/lib.rs: modified (unstaged)"))
+            .next()
+            .is_some(),
+        "dialog lists modified path and its change kind"
+    );
+    assert!(
+        dirty_h
+            .query_all(By::new().label_contains("vendor/sub/new.rs: untracked file"))
+            .next()
+            .is_some(),
+        "dialog lists untracked file inside ignored submodule"
+    );
+
+    dirty_h.get_by_label("Confirm removal").click();
+    dirty_h.run();
+    assert!(
+        matches!(
+            dirty_h.state().worktree_removal,
+            WorktreeRemovalDialog::Inspecting { .. }
+        ),
+        "clicking Confirm removal transitions fold to removal in flight"
+    );
+
+    // Unknown cleanliness renders the warning and Cancel closes cleanly.
+    let conf2 = WorktreeConfirmation::from_inspection(
+        &wt,
+        &WorktreeInspection {
+            state: InspectionState::Unknown,
+            warnings: vec!["git status failed".into()],
+            ..WorktreeInspection::default()
+        },
+    );
+    let unknown_state = AppState {
+        worktree_removal: WorktreeRemovalDialog::Confirm(Box::new(conf2)),
+        ..AppState::default()
+    };
+    let mut unknown_h = harness(unknown_state);
+    unknown_h.run();
+    assert!(
+        unknown_h
+            .query_all(By::new().label_contains("cleanliness could not be established"))
+            .next()
+            .is_some(),
+        "unknown warning is rendered in the dialog"
+    );
+    unknown_h.get_by_label("Cancel").click();
+    unknown_h.run();
+    assert_eq!(
+        unknown_h.state().worktree_removal,
+        WorktreeRemovalDialog::Closed,
+        "Cancel closes the dialog without confirming"
     );
 }

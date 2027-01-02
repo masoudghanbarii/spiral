@@ -753,12 +753,112 @@ fn start(
 }
 
 /// Put the run's worktrees away. The branches stay.
+///
+/// Every removal goes through the shared destructive-cleanup guard
+/// (issue #3546): verifiably clean worktrees (including ones with
+/// checked-out submodules, which plain `git worktree remove` refuses)
+/// delete, while worktrees holding uncommitted, staged, untracked or
+/// ignored-submodule edits are left untouched for the operator instead
+/// of being silently destroyed. Worktree admin stubs of removed
+/// directories are pruned afterwards.
 pub fn put_away(folder: &Path, project: &Path) {
     for name in ["tree", "docs"] {
         let dir = folder.join(name);
         if dir.exists() {
-            // Without `--force`, git keeps one with changes in it.
-            let _ = git(project, &["worktree", "remove", &dir.display().to_string()]);
+            let _ = crate::worktree_guard::remove_worktree_guarded(&dir, None);
         }
+    }
+    let _ = git(project, &["worktree", "prune"]);
+}
+
+#[cfg(test)]
+mod put_away_guard_tests {
+    use super::put_away;
+    use std::fs;
+    use std::path::Path;
+    use std::process::Command;
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .expect("git available");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init_repo(path: &Path) {
+        fs::create_dir_all(path).unwrap();
+        git(path, &["init", "-q", "--initial-branch=main"]);
+        git(path, &["config", "user.name", "Spiral Test"]);
+        git(
+            path,
+            &["config", "user.email", "spiral-test@example.invalid"],
+        );
+        fs::write(path.join("README.md"), "base\n").unwrap();
+        git(path, &["add", "."]);
+        git(path, &["commit", "-q", "-m", "base"]);
+    }
+
+    #[test]
+    fn put_away_deletes_clean_keeps_dirty_through_guard() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let project = tmp.path().join("project");
+        init_repo(&project);
+        let folder = tmp.path().join("run-folder");
+        fs::create_dir_all(&folder).unwrap();
+        let tree = folder.join("tree");
+        let docs = folder.join("docs");
+        git(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "put-away-tree",
+                &tree.to_string_lossy(),
+            ],
+        );
+        git(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "put-away-docs",
+                &docs.to_string_lossy(),
+            ],
+        );
+
+        // Dirty `tree` worktree holds agent output; clean `docs` deletes.
+        fs::write(tree.join("README.md"), "uncommitted agent edit\n").unwrap();
+
+        put_away(&folder, &project);
+
+        assert!(tree.exists(), "dirty worktree is kept by guarded put_away");
+        assert_eq!(
+            fs::read_to_string(tree.join("README.md")).unwrap(),
+            "uncommitted agent edit\n"
+        );
+        assert!(
+            !docs.exists(),
+            "clean worktree is removed by guarded put_away"
+        );
+        let list = Command::new("git")
+            .args(["worktree", "list"])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&list.stdout).into_owned();
+        assert!(
+            !listed.contains(&docs.to_string_lossy().to_string()),
+            "admin stub pruned"
+        );
     }
 }

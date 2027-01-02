@@ -192,6 +192,11 @@ pub const CATEGORIES: &[(&str, &[Entry])] = &[
                 "spiral batch submit|status|export [...]",
                 "the batch job orchestrator: submit, poll, export",
             ),
+            e(
+                "worktree",
+                "spiral worktree inspect|remove --path <dir> [--confirm-token <token>]",
+                "guarded worktree teardown: inspect (including ignored submodules) and confirm before losing edits",
+            ),
         ],
     ),
     (
@@ -393,6 +398,7 @@ mod tests {
             "sync",
             "dora",
             "models",
+            "worktree",
         ] {
             assert!(
                 names.contains(&verb),

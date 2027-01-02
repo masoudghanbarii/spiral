@@ -380,6 +380,41 @@ pub fn run(home: PathBuf, effects: Receiver<Effect>, out: Sender<Msg>) {
             // shell's own carry of the fold's effect, issue #50): the
             // reader thread only ever reads, so this arm is a stop.
             Effect::SaveSettings(_) => {}
+            // Guarded worktree teardown (issue #3546): inspection and
+            // removal run on their own threads, never on the serial effect
+            // reader loop where they could sit behind a remote refresh or
+            // store fold — and never on the UI thread. Both answer the
+            // core's fold via `Msg`, which decides whether a confirmation
+            // dialog opens or removal proceeds.
+            Effect::InspectWorktreeRemoval(path) => {
+                let out = out.clone();
+                std::thread::spawn(move || {
+                    let inspection = spiral_exec::worktree_guard::inspect_worktree(&path);
+                    let _ = out.send(Msg::WorktreeRemovalInspected { path, inspection });
+                });
+            }
+            Effect::RemoveWorktree {
+                path,
+                confirm_token,
+            } => {
+                let out = out.clone();
+                std::thread::spawn(move || {
+                    use spiral_core::worktree_guard::WorktreeRemovalOutcome;
+                    use spiral_exec::worktree_guard::{
+                        DeleteWorktreeError, DeleteWorktreeRequest, WorktreeRemover,
+                    };
+                    let request = DeleteWorktreeRequest::unguarded(&path)
+                        .with_optional_confirm_token(confirm_token);
+                    let outcome = match WorktreeRemover::default().delete(&request) {
+                        Ok(()) => WorktreeRemovalOutcome::Removed,
+                        Err(DeleteWorktreeError::Blocked(conf)) => {
+                            WorktreeRemovalOutcome::Blocked(conf)
+                        }
+                        Err(other) => WorktreeRemovalOutcome::Failed(other.to_string()),
+                    };
+                    let _ = out.send(Msg::WorktreeRemovalFinished { path, outcome });
+                });
+            }
             // The per-run UI artifact's disposal (issue #1796). The
             // reader thread is the app's dedicated job: the unload runs
             // here, off the state-fold and refresh path, so a slow

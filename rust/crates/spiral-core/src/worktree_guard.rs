@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 /// Identity of one checkout instance at a path, captured when the
@@ -108,10 +109,15 @@ pub struct WorktreeListing {
 
 /// A single delete request: path plus the identity the caller observed.
 /// `identity: None` is an unguarded request from an older caller.
+/// `confirm_token` is the explicit confirmation for a dirty or unknown
+/// inspection (issue #3546): only a token matching a fresh inspection of
+/// the exact loss report authorizes removal; it is never a blanket bypass.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteWorktreeRequest {
     pub path: PathBuf,
     pub identity: Option<CheckoutIdentity>,
+    #[serde(default)]
+    pub confirm_token: Option<String>,
 }
 
 impl DeleteWorktreeRequest {
@@ -119,6 +125,7 @@ impl DeleteWorktreeRequest {
         Self {
             path: path.into(),
             identity,
+            confirm_token: None,
         }
     }
 
@@ -128,9 +135,22 @@ impl DeleteWorktreeRequest {
         Self::new(row.path.clone(), row.identity.clone())
     }
 
-    /// Builds an unguarded request (no identity; still deletes).
+    /// Builds an unguarded request (no identity; still subject to the
+    /// destructive-cleanup guard).
     pub fn unguarded(path: impl Into<PathBuf>) -> Self {
         Self::new(path, None)
+    }
+
+    /// Attaches an explicit confirmation token from a prior inspection.
+    pub fn with_confirm_token(mut self, token: impl Into<String>) -> Self {
+        self.confirm_token = Some(token.into());
+        self
+    }
+
+    /// Attaches an optional confirmation token (`None` stays unconfirmed).
+    pub fn with_optional_confirm_token(mut self, token: Option<String>) -> Self {
+        self.confirm_token = token;
+        self
     }
 }
 
@@ -171,17 +191,332 @@ impl WorktreePlanEntry {
     }
 }
 
+/// The nature of one change that removal of a worktree would destroy
+/// (issue #3546). Never color alone: callers render the label alongside
+/// the path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeChangeKind {
+    Modified,
+    Staged,
+    Added,
+    Deleted,
+    Renamed,
+    Untracked,
+    TypeChanged,
+    Conflicted,
+    SubmoduleChanges,
+}
+
+impl WorktreeChangeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Modified => "modified",
+            Self::Staged => "staged",
+            Self::Added => "added",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Untracked => "untracked",
+            Self::TypeChanged => "type_changed",
+            Self::Conflicted => "conflicted",
+            Self::SubmoduleChanges => "submodule_changes",
+        }
+    }
+
+    /// Human-readable change nature shown next to the path.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Modified => "modified (unstaged)",
+            Self::Staged => "staged change",
+            Self::Added => "staged new file",
+            Self::Deleted => "deleted",
+            Self::Renamed => "renamed",
+            Self::Untracked => "untracked file",
+            Self::TypeChanged => "type changed",
+            Self::Conflicted => "merge conflict (unmerged)",
+            Self::SubmoduleChanges => "submodule change (commit or contents)",
+        }
+    }
+}
+
+/// One affected path and the nature of its change. Paths inside a
+/// submodule are relative to the inspected worktree root (submodule
+/// prefix included) so the confirmation lists the exact file that would
+/// be destroyed, not just the submodule's name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LostChange {
+    pub path: PathBuf,
+    pub kind: WorktreeChangeKind,
+    pub submodule: Option<PathBuf>,
+}
+
+impl LostChange {
+    pub fn description(&self) -> String {
+        let mut text = format!("{}: {}", self.path.display(), self.kind.label());
+        if let Some(sub) = &self.submodule {
+            text.push_str(&format!(" (inside submodule {})", sub.display()));
+        }
+        text
+    }
+}
+
+/// Tri-state cleanliness result (issue #3546). `Unknown` is the default
+/// so an uninitialized or partial report never defaults to clean.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectionState {
+    Clean,
+    Dirty,
+    #[default]
+    Unknown,
+}
+
+impl InspectionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Dirty => "dirty",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Structured pre-removal inspection report (issue #3546): uncommitted,
+/// staged and untracked edits in the parent and inside submodules, or an
+/// explicit `Unknown` state with warnings when cleanliness could not be
+/// established.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeInspection {
+    pub state: InspectionState,
+    pub changes: Vec<LostChange>,
+    /// Submodule paths (relative to the worktree root) explicitly
+    /// traversed by the inspection.
+    pub submodules: Vec<PathBuf>,
+    /// Non-empty on `Unknown` (or partial reads that failed). Never
+    /// interpreted as clean by callers.
+    pub warnings: Vec<String>,
+}
+
+impl WorktreeInspection {
+    pub fn is_clean(&self) -> bool {
+        self.state == InspectionState::Clean
+    }
+
+    /// Deterministic token binding an explicit confirmation to this
+    /// exact inspection of this exact worktree: if another edit lands
+    /// before confirmation, the token changes and the confirmation is
+    /// re-required.
+    pub fn confirm_token(&self, worktree: &Path) -> String {
+        let mut changes: Vec<_> = self
+            .changes
+            .iter()
+            .map(|c| {
+                (
+                    c.path.display().to_string(),
+                    c.kind.as_str(),
+                    c.submodule.as_ref().map(|s| s.display().to_string()),
+                )
+            })
+            .collect();
+        changes.sort();
+        changes.dedup();
+        let mut warnings = self.warnings.clone();
+        warnings.sort();
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        "spiral-worktree-confirmation-v1".hash(&mut hasher);
+        worktree.display().to_string().hash(&mut hasher);
+        self.state.as_str().hash(&mut hasher);
+        changes.hash(&mut hasher);
+        warnings.hash(&mut hasher);
+        format!("wtc-{:016x}", hasher.finish())
+    }
+}
+
+/// The confirmation payload presented when removal is blocked (issue
+/// #3546). Lists every affected path and its change nature, or the
+/// warning that cleanliness could not be established.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeConfirmation {
+    pub worktree: PathBuf,
+    pub state: InspectionState,
+    pub title: String,
+    pub warning: String,
+    pub changes: Vec<LostChange>,
+    pub submodules: Vec<PathBuf>,
+    pub confirm_token: String,
+}
+
+impl WorktreeConfirmation {
+    pub fn from_inspection(worktree: &Path, inspection: &WorktreeInspection) -> Self {
+        let mut changes = inspection.changes.clone();
+        changes
+            .sort_by(|a, b| (&a.path, a.kind, &a.submodule).cmp(&(&b.path, b.kind, &b.submodule)));
+        changes.dedup();
+        let mut submodules = inspection.submodules.clone();
+        submodules.sort();
+        submodules.dedup();
+
+        let (title, warning) = match inspection.state {
+            InspectionState::Clean => (
+                format!("Worktree {} is clean", worktree.display()),
+                format!("Worktree {} is verifiably clean.", worktree.display()),
+            ),
+            InspectionState::Dirty => {
+                let mut warning = format!(
+                    "Removing {} will permanently delete {} changed, staged or untracked path(s). \
+                     Review each affected path and change kind below; removal cannot be undone.",
+                    worktree.display(),
+                    changes.len()
+                );
+                if !inspection.warnings.is_empty() {
+                    warning.push_str(&format!(" Also note: {}", inspection.warnings.join("; ")));
+                }
+                (
+                    format!("Uncommitted work in {} will be lost", worktree.display()),
+                    warning,
+                )
+            }
+            InspectionState::Unknown => {
+                let mut warning = format!(
+                    "WARNING: cleanliness could not be established for {} - changes could not be \
+                     checked and uncommitted edits or untracked files may be silently lost.",
+                    worktree.display()
+                );
+                if !inspection.warnings.is_empty() {
+                    warning.push_str(&format!(" Details: {}", inspection.warnings.join("; ")));
+                }
+                (
+                    format!("Cannot verify {} is clean", worktree.display()),
+                    warning,
+                )
+            }
+        };
+
+        Self {
+            worktree: worktree.to_path_buf(),
+            state: inspection.state,
+            title,
+            warning,
+            changes,
+            submodules,
+            confirm_token: inspection.confirm_token(worktree),
+        }
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        self.state == InspectionState::Unknown
+    }
+
+    /// One rendered line per affected path and change nature, shared by
+    /// the command surface and the desktop confirmation dialog.
+    pub fn lines(&self) -> Vec<String> {
+        self.changes.iter().map(LostChange::description).collect()
+    }
+}
+
+/// The single pure guard rule every worktree removal passes through
+/// (issue #3546). Returns `Ok(())` when removal is approved:
+/// - `Clean` proceeds silently (removal itself is forced only now, after
+///   the successful clean inspection, never unforced and never as a retry);
+/// - `Dirty` or `Unknown` proceed ONLY when the supplied `confirm_token`
+///   matches the token of this fresh inspection (explicit confirmation of
+///   exactly what will be lost, or of the unknown warning).
+///
+/// On refusal returns the confirmation/warning payload to present to the
+/// operator. Pure: no I/O, no clock, no spawning.
+pub fn guard_worktree_removal(
+    worktree: &Path,
+    inspection: &WorktreeInspection,
+    confirm_token: Option<&str>,
+) -> Result<(), Box<WorktreeConfirmation>> {
+    match inspection.state {
+        InspectionState::Clean => Ok(()),
+        InspectionState::Dirty | InspectionState::Unknown => {
+            let expected = inspection.confirm_token(worktree);
+            let confirmed = match confirm_token {
+                Some(token) => !token.is_empty() && token == expected,
+                None => false,
+            };
+            if confirmed {
+                Ok(())
+            } else {
+                Err(Box::new(WorktreeConfirmation::from_inspection(
+                    worktree, inspection,
+                )))
+            }
+        }
+    }
+}
+
+/// Desktop monitoring UI lifecycle for a guarded worktree removal
+/// (issue #3546). Drives the modal confirmation overlay in
+/// `spiral_core::app::update` and `spiral_app::ui::paint`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum WorktreeRemovalDialog {
+    /// No removal in flight or awaiting confirmation.
+    #[default]
+    Closed,
+    /// Inspecting (or removing an already-approved) worktree off the
+    /// serial worker queue.
+    Inspecting { path: PathBuf },
+    /// Removal blocked: awaiting explicit operator confirmation over the
+    /// exact loss list (dirty) or the unknown-cleanliness warning.
+    Confirm(Box<WorktreeConfirmation>),
+    /// Removal failed with an I/O or git error after passing the guard.
+    Failed { path: PathBuf, message: String },
+}
+
+/// Worker's answer to `Effect::RemoveWorktree`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorktreeRemovalOutcome {
+    Removed,
+    /// Guard re-blocked on fresh inspection (e.g. new edits landed after
+    /// the confirmation preview was built). Carries fresh losses/warning.
+    Blocked(Box<WorktreeConfirmation>),
+    Failed(String),
+}
+
 /// Error returned by a single guarded worktree delete.
 #[derive(Debug)]
 pub enum DeleteWorktreeError {
     Stale(StaleTargetError),
-    Io { path: PathBuf, message: String },
+    /// Blocked by the destructive-cleanup guard (dirty or unknown
+    /// cleanliness, without a matching confirmation token). Carries the
+    /// exact paths/change kinds or the unknown warning to show.
+    Blocked(Box<WorktreeConfirmation>),
+    Io {
+        path: PathBuf,
+        message: String,
+    },
+}
+
+impl DeleteWorktreeError {
+    /// The confirmation/warning payload when blocked by the cleanup guard.
+    pub fn confirmation(&self) -> Option<&WorktreeConfirmation> {
+        match self {
+            Self::Blocked(conf) => Some(conf.as_ref()),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for DeleteWorktreeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Stale(stale) => write!(f, "{stale}"),
+            Self::Blocked(conf) => {
+                write!(
+                    f,
+                    "refusing to remove worktree {}: {}",
+                    conf.worktree.display(),
+                    conf.warning
+                )?;
+                for line in conf.lines() {
+                    write!(f, "; {line}")?;
+                }
+                Ok(())
+            }
             Self::Io { path, message } => {
                 write!(f, "failed to remove worktree {}: {message}", path.display())
             }
@@ -205,6 +540,14 @@ pub enum WorktreeRemovalStatus {
     /// Refused because the identity read right before removal differed
     /// from the one supplied in the plan.
     RefusedStale(StaleTargetError),
+    /// Refused by the destructive-cleanup guard: uncommitted, staged,
+    /// untracked or submodule edits exist and no matching confirmation
+    /// token was supplied (issue #3546). Carries what would be lost.
+    RefusedDirty(Box<WorktreeConfirmation>),
+    /// Refused by the destructive-cleanup guard because cleanliness could
+    /// not be established and no matching confirmation token was supplied
+    /// (issue #3546). Carries the warning; never treated as clean.
+    RefusedUnknown(Box<WorktreeConfirmation>),
     /// A parent directory in the plan, kept because at least one child in
     /// the plan was refused (or otherwise not removed): removing the
     /// parent directory would destroy the child anyway.
@@ -398,5 +741,94 @@ mod tests {
         assert!(pos("/wt/a") < pos("/wt"));
         assert!(pos("/wt/b") < pos("/wt"));
         assert_eq!(order.len(), 4);
+    }
+
+    fn dirty_report() -> WorktreeInspection {
+        WorktreeInspection {
+            state: InspectionState::Dirty,
+            changes: vec![
+                LostChange {
+                    path: PathBuf::from("src/main.rs"),
+                    kind: WorktreeChangeKind::Modified,
+                    submodule: None,
+                },
+                LostChange {
+                    path: PathBuf::from("vendor/sub/notes.txt"),
+                    kind: WorktreeChangeKind::Untracked,
+                    submodule: Some(PathBuf::from("vendor/sub")),
+                },
+            ],
+            submodules: vec![PathBuf::from("vendor/sub")],
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn clean_inspection_proceeds_without_a_token() {
+        let inspection = WorktreeInspection {
+            state: InspectionState::Clean,
+            ..WorktreeInspection::default()
+        };
+        assert!(guard_worktree_removal(Path::new("/wt"), &inspection, None).is_ok());
+        assert!(inspection.is_clean());
+    }
+
+    #[test]
+    fn dirty_inspection_blocks_until_matching_token_confirms_loss() {
+        let wt = Path::new("/wt");
+        let inspection = dirty_report();
+        let payload = guard_worktree_removal(wt, &inspection, None)
+            .expect_err("dirty worktree must block without confirmation");
+        assert!(!payload.is_unknown());
+        assert_eq!(payload.changes.len(), 2);
+        assert_eq!(payload.lines().len(), 2);
+        let rendered = payload.lines().join("\n");
+        assert!(rendered.contains("src/main.rs"), "{rendered}");
+        assert!(rendered.contains("modified (unstaged)"), "{rendered}");
+        assert!(rendered.contains("vendor/sub/notes.txt"), "{rendered}");
+        assert!(
+            rendered.contains("inside submodule vendor/sub"),
+            "{rendered}"
+        );
+
+        assert!(guard_worktree_removal(wt, &inspection, Some("wrong-token")).is_err());
+        assert!(guard_worktree_removal(wt, &inspection, Some("")).is_err());
+        assert!(guard_worktree_removal(wt, &inspection, Some(&payload.confirm_token)).is_ok());
+    }
+
+    #[test]
+    fn confirmation_token_changes_when_loss_set_changes() {
+        let mut later = dirty_report();
+        later.changes.push(LostChange {
+            path: PathBuf::from("extra.txt"),
+            kind: WorktreeChangeKind::Untracked,
+            submodule: None,
+        });
+        assert_ne!(
+            dirty_report().confirm_token(Path::new("/wt")),
+            later.confirm_token(Path::new("/wt"))
+        );
+        let stale_token = dirty_report().confirm_token(Path::new("/wt"));
+        assert!(guard_worktree_removal(Path::new("/wt"), &later, Some(&stale_token)).is_err());
+    }
+
+    #[test]
+    fn unknown_inspection_blocks_with_warning_never_clean() {
+        let wt = Path::new("/wt");
+        let inspection = WorktreeInspection {
+            state: InspectionState::Unknown,
+            warnings: vec!["git status failed: corrupt index".into()],
+            ..WorktreeInspection::default()
+        };
+        assert!(!inspection.is_clean());
+        let payload = guard_worktree_removal(wt, &inspection, None)
+            .expect_err("unknown inspection must never silently proceed");
+        assert!(payload.is_unknown());
+        assert!(payload
+            .warning
+            .contains("cleanliness could not be established"));
+        assert!(payload.warning.contains("git status failed: corrupt index"));
+        assert!(guard_worktree_removal(wt, &inspection, Some("nope")).is_err());
+        assert!(guard_worktree_removal(wt, &inspection, Some(&payload.confirm_token)).is_ok());
     }
 }
