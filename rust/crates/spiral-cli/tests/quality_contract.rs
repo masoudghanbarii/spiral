@@ -299,7 +299,8 @@ fn the_capture_lowes_the_stale_baseline_without_ceremony() {
 }
 
 #[test]
-fn the_capture_routes_writes_through_the_guarded_store_save() {
+fn the_capture_routes_writes_through_the_guarded_store_save(
+) -> Result<(), Box<dyn std::error::Error>> {
     // Issue #5987: `quality capture` is a writer of `factory/factory.toml`
     // and must go through `save_factory_file` — never overwriting a store
     // that fails to load, and leaving corrupt or zero-byte bytes untouched.
@@ -312,7 +313,7 @@ fn the_capture_routes_writes_through_the_guarded_store_save() {
         let home = temp_dir("capture-guarded-home");
         write_checkout(&root, Some(&flat_budget_section(9)));
         let target = root.join("factory/factory.toml");
-        fs::write(&target, corrupt_bytes).unwrap();
+        fs::write(&target, corrupt_bytes)?;
 
         let output = spiral(
             &[
@@ -320,7 +321,7 @@ fn the_capture_routes_writes_through_the_guarded_store_save() {
                 "quality",
                 "capture",
                 "--root",
-                root.to_str().expect("utf-8"),
+                root.to_str().ok_or("utf-8 root")?,
             ],
             Some(&home),
         );
@@ -329,10 +330,11 @@ fn the_capture_routes_writes_through_the_guarded_store_save() {
             Some(0),
             "corrupt store refuses capture"
         );
-        assert_eq!(fs::read(&target).unwrap(), corrupt_bytes, "byte-identical");
+        assert_eq!(fs::read(&target)?, corrupt_bytes, "byte-identical");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&home);
     }
+    Ok(())
 }
 
 #[test]
