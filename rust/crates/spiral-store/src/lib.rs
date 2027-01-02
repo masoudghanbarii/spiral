@@ -24,6 +24,7 @@ pub mod factory_specs;
 pub mod filled_values;
 pub mod health;
 pub mod hooks;
+pub mod inflight_roster;
 pub mod ingest;
 pub mod intake_admissions;
 pub mod intake_claims;

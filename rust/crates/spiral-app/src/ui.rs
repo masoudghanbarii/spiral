@@ -1311,10 +1311,21 @@ fn run_block(state: &AppState, id: u64, block: &Block, ui: &mut Ui, msgs: &mut V
 /// from a hunt through the timeline's raw spans.
 fn header(detail: &ItemDetail, ui: &mut Ui) {
     let view = &detail.view;
-    let state_word = view
-        .state
-        .map(|state| format!("{} {state:?}", glyph(state)))
-        .unwrap_or_else(|| "unknown".into());
+    let state_word = if view.resumed {
+        view.state
+            .map(|state| {
+                format!(
+                    "{} {}",
+                    glyph(state),
+                    spiral_core::inflight_reconcile::fleet_row_state_label(view)
+                )
+            })
+            .unwrap_or_else(|| "resumed".into())
+    } else {
+        view.state
+            .map(|state| format!("{} {state:?}", glyph(state)))
+            .unwrap_or_else(|| "unknown".into())
+    };
     let pr = view
         .pr
         .map(|pr| format!("PR #{pr}"))
@@ -1711,8 +1722,7 @@ fn row_text(view: &ItemView, state: &AppState) -> String {
         "{}{title} {} · {} · {} · {} · {}{unread}{preview}",
         view.state.map(glyph).unwrap_or("·"),
         item,
-        view.state
-            .map_or_else(|| "unknown".into(), |s| format!("{s:?}")),
+        spiral_core::inflight_reconcile::fleet_row_state_label(view),
         spiral_core::plural::count_phrase(runs, "run", "runs"),
         spiral_core::plural::count_phrase(view.retries, "retry", "retries"),
         relative_time(view.last_ts.as_deref(), state.now),

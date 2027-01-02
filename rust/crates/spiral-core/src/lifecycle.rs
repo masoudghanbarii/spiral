@@ -1000,7 +1000,49 @@ pub fn pair_runs(entries: &[Value], ledger_runs: &[Value], now: Option<f64>) -> 
     }
 
     for entry in owned.iter() {
-        if entry.get("kind").and_then(|k| k.as_str()) != Some("run_started") {
+        let kind = entry.get("kind").and_then(Value::as_str);
+        if kind != Some("run_started") && kind != Some(crate::inflight_reconcile::RUN_RESUMED_KIND)
+        {
+            continue;
+        }
+        if kind == Some(crate::inflight_reconcile::RUN_RESUMED_KIND) {
+            let ts = entry_ts(entry);
+            // Reconciled in-flight run (issue #841): merge into the run's
+            // existing open row when one matches the exact call id (or the
+            // run serial with no finish/exit recorded), so a restart never
+            // duplicates the run in pairing; otherwise open a resumed row.
+            let call_id = entry.get("call_id").cloned().unwrap_or(Value::Null);
+            let child_run = entry.get("child_run").cloned().unwrap_or(Value::Null);
+            let existing = runs.iter().position(|r| {
+                if r.get("status").is_some_and(|v| !v.is_null()) {
+                    return false;
+                }
+                let same_call = !call_id.is_null() && r.get("call_id") == Some(&call_id);
+                let same_run = r.get("run_id").is_some_and(|v| !v.is_null())
+                    && veq(r.get("run_id"), entry.get("run_id"));
+                same_call || same_run
+            });
+            let target = match existing {
+                Some(idx) => &mut runs[idx],
+                None => {
+                    runs.push(new_run(entry));
+                    let idx = runs.len() - 1;
+                    &mut runs[idx]
+                }
+            };
+            let o = target.as_object_mut().unwrap();
+            o.insert("resumed".into(), Value::Bool(true));
+            if !call_id.is_null() {
+                o.insert("call_id".into(), call_id);
+            }
+            if !child_run.is_null() {
+                o.insert("child_run".into(), child_run);
+            }
+            o.insert("resumed_ts".into(), num_or_null(ts));
+            o.insert(
+                "resumed_iso".into(),
+                entry.get("ts").cloned().unwrap_or(Value::Null),
+            );
             continue;
         }
         let ts = entry_ts(entry);
@@ -1301,8 +1343,27 @@ fn classify_runs(
         // folds pass None (a finished run's total is stamp-derived, so
         // both views read the same number for the same run).
         set_run_duration_fields(o, now);
+        let is_resumed = o.get("resumed").map(truthy).unwrap_or(false);
         if !o.get("status").map(|v| v.is_null()).unwrap_or(true) {
             o.insert("in_flight".into(), Value::Bool(false));
+        } else if is_resumed {
+            // Verified live by exact output-bound reconciliation (issue #841):
+            // predating the newest daemon start (or an earlier attempt exit
+            // before the restart) is expected — the child was rebound live.
+            if matches!(
+                o.get("flagged").and_then(Value::as_str),
+                Some("stale_restart") | Some("exited_not_recorded")
+            ) {
+                o.remove("flagged");
+            }
+            o.insert("resumed".into(), Value::Bool(true));
+            o.insert("in_flight".into(), Value::Bool(true));
+            if let (Some(st), Some(n)) = (to_epoch_scalar(o.get("started_ts")), now) {
+                o.insert(
+                    "elapsed_s".into(),
+                    serde_json::json!(round1((n - st).max(0.0))),
+                );
+            }
         } else if !o.get("exit_code").map(|v| v.is_null()).unwrap_or(true) {
             // exit recorded but never followed by run_finished
             o.insert(
@@ -1574,10 +1635,17 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
         .map(|pos| queued[pos])
         .collect();
 
-    // dispatched: a run_started with same repo+issue at/after the queued ts
+    // dispatched: a run_started (or a reconciled run_resumed, issue #841 —
+    // without this a resumed item would ALSO sit in the queue snapshot,
+    // double-counting its dispatch) with same repo+issue at/after the queued ts
     let starts: Vec<(Value, Value, Option<f64>)> = entries
         .iter()
-        .filter(|e| e.get("kind").and_then(|k| k.as_str()) == Some("run_started"))
+        .filter(|e| {
+            matches!(
+                e.get("kind").and_then(Value::as_str),
+                Some("run_started") | Some(crate::inflight_reconcile::RUN_RESUMED_KIND)
+            )
+        })
         .map(|e| {
             (
                 e.get("repo").cloned().unwrap_or(Value::Null),
@@ -1653,6 +1721,42 @@ pub fn queue_snapshot(entries: &[Value], limit: usize, now: Option<f64>) -> Vec<
             // the entry predates the field or the deployment is
             // single-environment.
             "environment": e.get("environment").cloned().unwrap_or(Value::Null),
+        }));
+    }
+    // Surface reconciled in-flight runs in the queue snapshot with a distinct
+    // `resumed` marker (issue #841). Only computed when reconciliation produced
+    // such entries, so legacy snapshots keep their exact shape and cost.
+    let has_resumed = entries.iter().any(|e| {
+        e.get("kind").and_then(Value::as_str) == Some(crate::inflight_reconcile::RUN_RESUMED_KIND)
+    });
+    let resumed_runs = if has_resumed {
+        pair_runs(entries, &[], Some(now))
+    } else {
+        Vec::new()
+    };
+    for run in resumed_runs.iter().filter(|r| {
+        r.get("resumed").map(truthy).unwrap_or(false)
+            && r.get("in_flight").map(truthy).unwrap_or(false)
+    }) {
+        let started = to_epoch_scalar(run.get("started_ts"));
+        out.push(serde_json::json!({
+            "ts": run.get("resumed_iso").cloned().unwrap_or(Value::Null),
+            "ts_epoch": num_or_null(to_epoch_scalar(run.get("resumed_ts"))),
+            "event": run.get("event").cloned().unwrap_or(Value::Null),
+            "repo": run.get("repo").cloned().unwrap_or(Value::Null),
+            "issue": run.get("issue").cloned().unwrap_or(Value::Null),
+            "action": run.get("action").cloned().unwrap_or(Value::Null),
+            "delivery": run.get("delivery").cloned().unwrap_or(Value::Null),
+            "position": Value::Null,
+            "elapsed_s": match (started, Some(now)) {
+                (Some(t), Some(n)) => serde_json::json!(round1((n - t).max(0.0))),
+                _ => Value::Null,
+            },
+            "stale": Value::Bool(false),
+            "resumed": Value::Bool(true),
+            "in_flight": Value::Bool(true),
+            "run_id": run.get("run_id").cloned().unwrap_or(Value::Null),
+            "call_id": run.get("call_id").cloned().unwrap_or(Value::Null),
         }));
     }
     out.sort_by(|a, b| {
@@ -1817,7 +1921,7 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
         (None, None)
     };
 
-    serde_json::json!({
+    let mut health_obj = serde_json::json!({
         "health": health,
         "last_open": iso(last_open).map(Value::String).unwrap_or(Value::Null),
         "last_error": iso(last_error).map(Value::String).unwrap_or(Value::Null),
@@ -1828,7 +1932,30 @@ pub fn stream_health(entries: &[Value], now: Option<f64>) -> Value {
         "last_recovered": last_recovered.unwrap_or(Value::Null),
         "errors": errors_n,
         "reconnects": reconnects,
-    })
+    });
+    // Reconciled in-flight runs (issue #841) ride stream health when present;
+    // legacy health objects without any reconciliation are untouched.
+    let resumed_count = entries
+        .iter()
+        .filter(|e| crate::inflight_reconcile::is_resumed_entry(e))
+        .count();
+    if resumed_count > 0 {
+        let last_resumed = entries
+            .iter()
+            .filter(|e| crate::inflight_reconcile::is_resumed_entry(e))
+            .filter_map(entry_ts)
+            .fold(None, |acc: Option<f64>, t| {
+                Some(acc.map_or(t, |a| a.max(t)))
+            });
+        if let Some(o) = health_obj.as_object_mut() {
+            o.insert("resumed_runs".into(), serde_json::json!(resumed_count));
+            o.insert(
+                "last_resumed".into(),
+                iso(last_resumed).map(Value::String).unwrap_or(Value::Null),
+            );
+        }
+    }
+    health_obj
 }
 
 /// PID/version/model_chain/uptime from the newest `started` line.
@@ -1917,38 +2044,44 @@ pub fn assignment_map(runs: &[Value], _now: Option<f64>) -> Value {
                 py_str(run.get("repo").unwrap()),
                 py_str(run.get("issue").unwrap())
             );
-            out.insert(
-                key,
-                serde_json::json!({
-                    "run_id": run.get("run_id").cloned().unwrap_or(Value::Null),
-                    "issue": run.get("issue").cloned().unwrap_or(Value::Null),
-                    "repo": run.get("repo").cloned().unwrap_or(Value::Null),
-                    "event": run.get("event").cloned().unwrap_or(Value::Null),
-                    "action": run.get("action").cloned().unwrap_or(Value::Null),
-                    "started_iso": run.get("started_iso").cloned().unwrap_or(Value::Null),
-                    "elapsed_s": run.get("elapsed_s").cloned().unwrap_or(Value::Null),
-                    // The pinned ownership (issue #210): the member whose
-                    // credentials fund the in-flight run and the turn it
-                    // rode - the queue snapshot's own answer to "who is
-                    // next", never a guess off the queue's order.
-                    "agent": run.get("agent").cloned().unwrap_or(Value::Null),
-                    "turn": run.get("turn").cloned().unwrap_or(Value::Null),
-                    // The runner fleet (issue #184): the fleet the
-                    // in-flight run resolved onto, the run row's own
-                    // stamp - the map's answer to "which runner pool is
-                    // this run holding". Null on a fleet-less run (the
-                    // pre-#208 logs), so every existing row is additive.
-                    "runner": run.get("runner").cloned().unwrap_or(Value::Null),
-                    // The executed model (issue #190): the latest
-                    // attempt's producing model the run's own trace
-                    // carries (its exits) - the model attribution rides
-                    // the map, never a guess off the requested chain.
-                    // Null while no exit has recorded one.
-                    "model": executed_model_of_run(run),
-                    // The environment identifier (issue #1816).
-                    "environment": run.get("environment").cloned().unwrap_or(Value::Null),
-                }),
-            );
+            let mut row = serde_json::json!({
+                "run_id": run.get("run_id").cloned().unwrap_or(Value::Null),
+                "issue": run.get("issue").cloned().unwrap_or(Value::Null),
+                "repo": run.get("repo").cloned().unwrap_or(Value::Null),
+                "event": run.get("event").cloned().unwrap_or(Value::Null),
+                "action": run.get("action").cloned().unwrap_or(Value::Null),
+                "started_iso": run.get("started_iso").cloned().unwrap_or(Value::Null),
+                "elapsed_s": run.get("elapsed_s").cloned().unwrap_or(Value::Null),
+                // The pinned ownership (issue #210): the member whose
+                // credentials fund the in-flight run and the turn it
+                // rode - the queue snapshot's own answer to "who is
+                // next", never a guess off the queue's order.
+                "agent": run.get("agent").cloned().unwrap_or(Value::Null),
+                "turn": run.get("turn").cloned().unwrap_or(Value::Null),
+                // The runner fleet (issue #184): the fleet the
+                // in-flight run resolved onto, the run row's own
+                // stamp - the map's answer to "which runner pool is
+                // this run holding". Null on a fleet-less run (the
+                // pre-#208 logs), so every existing row is additive.
+                "runner": run.get("runner").cloned().unwrap_or(Value::Null),
+                // The executed model (issue #190): the latest
+                // attempt's producing model the run's own trace
+                // carries (its exits) - the model attribution rides
+                // the map, never a guess off the requested chain.
+                // Null while no exit has recorded one.
+                "model": executed_model_of_run(run),
+                // The environment identifier (issue #1816).
+                "environment": run.get("environment").cloned().unwrap_or(Value::Null),
+            });
+            if run.get("resumed").map(truthy).unwrap_or(false) {
+                if let Some(o) = row.as_object_mut() {
+                    o.insert("resumed".into(), Value::Bool(true));
+                    if let Some(cid) = run.get("call_id") {
+                        o.insert("call_id".into(), cid.clone());
+                    }
+                }
+            }
+            out.insert(key, row);
         }
     }
     Value::Object(out)
