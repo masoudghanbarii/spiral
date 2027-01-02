@@ -349,7 +349,10 @@ pub fn run(job: Job) -> Result<Said, String> {
         let _ = writeln!(job.log, "MCP servers given: {}", said.mcp.join(", "));
     }
     let mut hear = |line: String| {
-        let line = redact(&unkeyed(&line));
+        // Feed the parser the unkeyed line as before; every boundary it
+        // leaves by is still scrubbed (`job.log` below, and `struck` on
+        // `said.text` / error returns at exit, both including live values).
+        let line = unkeyed(&line);
         said.hear(job.agent.program, &line);
         let _ = writeln!(job.log, "{}", redact(&line));
     };
