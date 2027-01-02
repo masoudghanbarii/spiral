@@ -253,8 +253,14 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
             values.join(", ")
         }
     };
+    // Free-text material comes from webhook payloads and failure reports:
+    // run every diagnostic string through the shared redactor as it is
+    // inserted into the prompt (issue #5633).
+    let title = crate::redact::redact_diagnostic(&job.title);
+    let body = crate::redact::redact_diagnostic(&job.body);
     let comment_block = match &job.comment {
         Some((login, body)) => {
+            let body = crate::redact::redact_diagnostic(body);
             format!("\n--- TRIGGERING COMMENT BY {login} ---\n{body}\n")
         }
         None => String::new(),
@@ -263,6 +269,7 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         Some(text) if !text.is_empty() => {
             // The comment block's exact shape: a leading blank line opens
             // the block, a trailing one closes it.
+            let text = crate::redact::redact_diagnostic(text);
             format!("\n--- FOLLOW-UP STEERING ON THIS RERUN ---\n{text}\n")
         }
         _ => String::new(),
@@ -273,12 +280,12 @@ pub fn render_builder_prompt(template: &str, job: &BuilderJob, max_chars: usize)
         .replace("{{event}}", &job.event)
         .replace("{{action}}", &job.action)
         .replace("{{number}}", &job.number.to_string())
-        .replace("{{title}}", &job.title)
+        .replace("{{title}}", &title)
         .replace("{{state}}", &job.state)
         .replace("{{author}}", &job.author)
         .replace("{{labels}}", &list(&job.labels))
         .replace("{{assignees}}", &list(&job.assignees))
-        .replace("{{body}}", &job.body)
+        .replace("{{body}}", &body)
         .replace("{{comment_block}}", &comment_block)
         .replace("{{follow_up_block}}", &follow_up_block)
         .replace("{{reporter_command}}", &reporter_command);

@@ -621,6 +621,9 @@ impl AgentRunner for OpenCodeRunner {
     }
 
     fn complete(&self, prompt: &str, model: &str, timeout_s: u64) -> Result<String, AgentError> {
+        // Every prompt crossing to the model passes the shared diagnostic
+        // redactor, whatever path assembled it (issue #5633).
+        let prompt = spiral_core::redact::redact_diagnostic(prompt);
         // A new empty temporary directory: the agent has no repository
         // and nothing to write over (issue #29).
         let dir = std::env::temp_dir().join(format!(
@@ -634,12 +637,20 @@ impl AgentRunner for OpenCodeRunner {
         // `run` without `--auto`: the prompt is the answer's whole input,
         // and nothing the agent does can touch the factory's repo.
         let mut cmd = Command::new(&self.binary);
-        cmd.args(["run", "--archived", "--format", "json", "-m", model, prompt])
-            .current_dir(&dir)
-            .env_remove("SPIRAL_HOME")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args([
+            "run",
+            "--archived",
+            "--format",
+            "json",
+            "-m",
+            model,
+            prompt.as_str(),
+        ])
+        .current_dir(&dir)
+        .env_remove("SPIRAL_HOME")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         // Issue #102: OAuth tokens never appear in the agent's
         // environment - the parent's credential-shaped variables are
         // stripped before the spawn, on both run kinds.
@@ -668,6 +679,8 @@ impl AgentRunner for OpenCodeRunner {
         timeout_s: u64,
         tuning: StepTuning<'_>,
     ) -> Result<AgentExit, AgentError> {
+        // Last gate before the builder prompt is handed to the agent CLI.
+        let prompt = spiral_core::redact::redact_diagnostic(prompt);
         let StepTuning { effort, advisor } = tuning;
         let context = self.builder_context()?;
         self.mark_checkpoint(repo_dir, worktree);

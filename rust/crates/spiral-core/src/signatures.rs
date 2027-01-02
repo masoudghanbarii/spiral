@@ -570,7 +570,10 @@ pub fn render_analysis_prompt(
     targets: &[String],
 ) -> String {
     template
-        .replace("{{signature}}", signature_text)
+        .replace(
+            "{{signature}}",
+            &crate::redact::redact_diagnostic(signature_text),
+        )
         .replace("{{count}}", &count.to_string())
         .replace("{{samples}}", &samples_json(samples))
         .replace("{{targets}}", &targets_json(targets))
@@ -591,8 +594,12 @@ fn targets_json(targets: &[String]) -> String {
 /// One span as the prompt's compact sample object (issue #37), its
 /// `attrs` values cut to [`SAMPLE_ATTR_LIMIT`] characters each.
 fn sample_json(span: &Span) -> Value {
+    // Span attributes and kinds can carry raw failure logs: run them
+    // through the shared span redactor (same routine as the store write
+    // and prompt builders) before embedding them in the prompt (#5633).
+    let clean = crate::redact::redact_span(span);
     let mut attrs = Map::new();
-    for (key, value) in &span.attrs {
+    for (key, value) in &clean.attrs {
         attrs.insert(key.clone(), cut_value(value));
     }
     json!({
@@ -601,7 +608,7 @@ fn sample_json(span: &Span) -> Value {
         "item": span.item,
         "run": span.run,
         "stage": stage_name(span.stage),
-        "kind": span.kind,
+        "kind": clean.kind,
         "source": span.source,
         "factory": span.factory,
         "attrs": attrs,
