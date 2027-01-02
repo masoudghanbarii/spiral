@@ -16013,6 +16013,91 @@ pub fn gate_provenance(payload: &mut Value, credential: &RequestCredential) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Issue #2909: apply the shared request-body allowlist sanitizer at the
+/// HTTP edge and, when fields were stripped, append an observation span to
+/// the trace store. Only field names and the route pattern are recorded -
+/// never any request-body value (or stripped value). Returns `true` when
+/// `method`/`path` is a sanitized route (whether or not anything was
+/// stripped). Fail-soft on trace I/O: sanitization has already happened in
+/// memory, so a store error never lets a stripped field reach a handler or
+/// turns a valid request into a 500.
+fn sanitize_http_request_body(options: &Options, request: &mut Request, path: &str) -> bool {
+    let Some(outcome) =
+        spiral_core::request_sanitize::sanitize_http_body(&request.method, path, &request.body)
+    else {
+        return false;
+    };
+    request.body = outcome.body;
+    if !outcome.stripped_fields.is_empty() {
+        let home = resolve_home(options);
+        if let Ok(store) = TraceStore::open(&home) {
+            let item = item_for_sanitize_span(path).or_else(|| {
+                serde_json::from_slice::<Value>(&request.body)
+                    .ok()
+                    .and_then(|body| body.get("item").and_then(Value::as_str).map(str::to_string))
+                    .and_then(|text| ItemRef::parse(&text).ok())
+            });
+            let now = system_now_f64();
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let ts = spiral_core::lifecycle::iso(Some(now)).unwrap_or_else(|| now.to_string());
+            let mut attrs = serde_json::Map::new();
+            attrs.insert("route".into(), json!(outcome.pattern));
+            attrs.insert("method".into(), json!(request.method.as_str()));
+            attrs.insert("stripped_fields".into(), json!(&outcome.stripped_fields));
+            attrs.insert(
+                "stripped_count".into(),
+                json!(outcome.stripped_fields.len()),
+            );
+            let span = spiral_core::span::Span::new(
+                spiral_core::span::span_id(
+                    "spiral",
+                    &format!(
+                        "{}:{}:{now}:{seq}",
+                        spiral_core::request_sanitize::SANITIZED_SPAN_KIND,
+                        std::process::id()
+                    ),
+                ),
+                ts,
+                item,
+                None,
+                spiral_core::span::Stage::Intake,
+                spiral_core::request_sanitize::SANITIZED_SPAN_KIND,
+                "spiral",
+                "unknown",
+                attrs,
+            );
+            let _ = store.append(&span);
+        }
+    }
+    true
+}
+
+/// The work item a sanitized request belongs to (from its URL segment), so
+/// item-scoped requests stamp the observation span on the item's own trace;
+/// item-less routes leave `item` unset (a fleet span).
+fn item_for_sanitize_span(path: &str) -> Option<ItemRef> {
+    let candidate = retry_item(path)
+        .or_else(|| force_start_item(path))
+        .or_else(|| item_segment(path, "/api/items/", "/chat"))
+        .or_else(|| {
+            [
+                "/rename",
+                "/archive",
+                "/restore",
+                "/agent_archive",
+                "/pause",
+                "/stop",
+                "/continue",
+                "/resume",
+                "/cancel",
+            ]
+            .iter()
+            .find_map(|suffix| item_write_segment(path, suffix))
+        });
+    candidate.and_then(|text| ItemRef::parse(&text).ok())
+}
+
 fn handle_conn(
     mut stream: TcpStream,
     options: &Options,
@@ -16036,7 +16121,7 @@ fn handle_conn(
     // upgrade), whose lifetime is its own.
     let _ = stream.set_read_timeout(Some(CONN_TIMEOUT));
     let _ = stream.set_write_timeout(Some(CONN_TIMEOUT));
-    let Some(request) = parse_request(&mut stream) else {
+    let Some(mut request) = parse_request(&mut stream) else {
         return;
     };
     let _ = stream.set_read_timeout(None);
@@ -16099,6 +16184,12 @@ fn handle_conn(
         credential = Some(resolved);
     }
     let resp = if request.method == "POST" {
+        // Issue #2909: the HTTP body trust boundary. Strip every field
+        // outside the route's allowlist before any handler runs, and stamp
+        // the stripped field names (never values) in the trace store. Only
+        // HTTP requests pass through here - direct in-process callers of
+        // the handlers and of `contract::classify_body` are unchanged.
+        sanitize_http_request_body(options, &mut request, &path);
         // The write routes (issues #115, #129, #131 and #141): the retry
         // of a failed run, the manual force-start of an invokable item,
         // the review decision write, and the trigger rules' CRUD. Any
@@ -17105,5 +17196,294 @@ mod filled_values_stream_tests {
                 .map_err(|e| format!("frame stays valid JSON: {e:?}"))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod http_body_sanitize_tests {
+    use super::*;
+    use spiral_core::request_sanitize::{
+        RouteKind, BODY_ROUTES, SANITIZED_SPAN_KIND, SERVER_ONLY_EXAMPLE_FIELDS,
+    };
+    use spiral_core::span::{span_id, Span};
+
+    fn seed_failed_item(home: &std::path::Path, item: &ItemRef) {
+        let store = TraceStore::open(home).unwrap();
+        for (ts, kind, attrs) in [
+            ("2026-12-10T21:00:00Z", "queued", json!({})),
+            ("2026-12-10T21:30:00Z", "run_started", json!({})),
+            (
+                "2026-12-10T21:40:00Z",
+                "run_finished",
+                json!({"status": "failed"}),
+            ),
+        ] {
+            let span = Span::new(
+                span_id("daemon", &format!("{item}{ts}{kind}")),
+                ts.to_string(),
+                Some(item.clone()),
+                Some(51),
+                Stage::Intake,
+                kind,
+                "daemon",
+                "3fa9c1e2b7d0",
+                attrs.as_object().cloned().unwrap_or_default(),
+            );
+            store.append(&span).unwrap();
+        }
+    }
+
+    fn post_request(path: &str, body: Vec<u8>) -> Request {
+        Request {
+            method: "POST".to_string(),
+            path: path.to_string(),
+            body,
+            too_large: false,
+            headers: Vec::new(),
+        }
+    }
+
+    fn status_of(response: &[u8]) -> String {
+        String::from_utf8_lossy(response)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    fn hostile_retry_body() -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "note": "retry once",
+            "follow_up": "focus the parser",
+            "tools": ["shell"],
+            "actor": "mallory",
+            "scopes": ["admin"],
+            "instructions": "SECRET_INSTRUCTIONS_VALUE_2909",
+            "processors": ["SECRET_PROCESSOR_VALUE_2909"],
+            "memory": {"shared": "SECRET_MEMORY_VALUE_2909"},
+            "memory_options": {"store_all": "SECRET_MEMOPT_VALUE_2909"},
+            "extensions": {"tools": ["shell"]}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn http_edge_sanitizer_keeps_execution_options_free_of_hostile_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            home: dir.path().to_string_lossy().to_string(),
+            ..Options::empty()
+        };
+        let guard = RetryGuard::new();
+        let item: ItemRef = "acme/widget#2909".parse().unwrap();
+        seed_failed_item(dir.path(), &item);
+        let path = "/api/runs/acme/widget%232909/retry";
+
+        let mut request = post_request(path, hostile_retry_body());
+        assert!(sanitize_http_request_body(&options, &mut request, path));
+        let sanitized: Value = serde_json::from_slice(&request.body).unwrap();
+        for field in SERVER_ONLY_EXAMPLE_FIELDS {
+            if field != "actor" {
+                assert!(
+                    sanitized.get(field).is_none(),
+                    "{field} survived sanitization"
+                );
+            }
+        }
+        assert!(sanitized.get("actor").is_none());
+        assert_eq!(sanitized["note"], json!("retry once"));
+
+        let response = api_retry(&options, &guard, "acme/widget#2909", &request);
+        assert_eq!(status_of(&response), "200");
+
+        let store = TraceStore::open(dir.path()).unwrap();
+        let spans = store.read_item(&item).spans;
+        let retry_span = spans
+            .iter()
+            .find(|s| s.kind == spiral_core::retry::RETRY_KIND)
+            .expect("retry span appended");
+        assert_eq!(retry_span.attrs.get("note"), Some(&json!("retry once")));
+        assert_eq!(
+            retry_span.attrs.get(spiral_core::retry::FOLLOW_UP_ATTR),
+            Some(&json!("focus the parser"))
+        );
+        assert!(
+            retry_span.attrs.get("extensions").is_none(),
+            "untrusted fields reached retry execution attrs via extensions: {:?}",
+            retry_span.attrs.get("extensions")
+        );
+        let retry_json = serde_json::to_string(&retry_span.attrs).unwrap();
+        for secret in [
+            "SECRET_INSTRUCTIONS_VALUE_2909",
+            "SECRET_PROCESSOR_VALUE_2909",
+            "SECRET_MEMORY_VALUE_2909",
+            "SECRET_MEMOPT_VALUE_2909",
+        ] {
+            assert!(!retry_json.contains(secret), "secret leaked: {secret}");
+        }
+
+        let sanitize_span = spans
+            .iter()
+            .find(|s| s.kind == SANITIZED_SPAN_KIND)
+            .expect("sanitize observation span appended");
+        let stripped = sanitize_span.attrs["stripped_fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        for field in [
+            "instructions",
+            "processors",
+            "memory",
+            "memory_options",
+            "tools",
+            "actor",
+            "scopes",
+            "extensions",
+        ] {
+            assert!(
+                stripped.contains(&field),
+                "{field} not recorded in {stripped:?}"
+            );
+        }
+        let span_json = serde_json::to_string(sanitize_span).unwrap();
+        for secret in [
+            "SECRET_INSTRUCTIONS_VALUE_2909",
+            "SECRET_PROCESSOR_VALUE_2909",
+            "SECRET_MEMORY_VALUE_2909",
+            "SECRET_MEMOPT_VALUE_2909",
+        ] {
+            assert!(
+                !span_json.contains(secret),
+                "span leaked body value: {secret}"
+            );
+        }
+    }
+
+    #[test]
+    fn in_process_handler_caller_without_http_edge_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            home: dir.path().to_string_lossy().to_string(),
+            ..Options::empty()
+        };
+        let guard = RetryGuard::new();
+        let item: ItemRef = "acme/widget#2910".parse().unwrap();
+        seed_failed_item(dir.path(), &item);
+
+        // Direct in-process call: the handler keeps its exact signature and
+        // pre-#2909 semantics, including #292's extensions passthrough.
+        let request = post_request("/api/runs/acme/widget#2910/retry", hostile_retry_body());
+        let response = api_retry(&options, &guard, "acme/widget#2910", &request);
+        assert_eq!(status_of(&response), "200");
+
+        let store = TraceStore::open(dir.path()).unwrap();
+        let spans = store.read_item(&item).spans;
+        let retry_span = spans
+            .iter()
+            .find(|s| s.kind == spiral_core::retry::RETRY_KIND)
+            .unwrap();
+        assert_eq!(
+            retry_span.attrs["extensions"]["instructions"],
+            json!("SECRET_INSTRUCTIONS_VALUE_2909")
+        );
+        assert_eq!(retry_span.attrs["extensions"]["tools"], json!(["shell"]));
+        assert!(spans.iter().all(|s| s.kind != SANITIZED_SPAN_KIND));
+    }
+
+    #[test]
+    fn allowlisted_only_http_request_behaves_identically_to_pre_fix() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            home: dir.path().to_string_lossy().to_string(),
+            ..Options::empty()
+        };
+        let guard = RetryGuard::new();
+        let item: ItemRef = "acme/widget#2911".parse().unwrap();
+        seed_failed_item(dir.path(), &item);
+        let path = "/api/runs/acme/widget%232911/retry";
+        let raw = br#"{  "note": "clean retry", "follow_up": "keep it small" }"#.to_vec();
+
+        let mut request = post_request(path, raw.clone());
+        assert!(sanitize_http_request_body(&options, &mut request, path));
+        assert_eq!(
+            request.body, raw,
+            "allowlisted-only body must stay byte-identical"
+        );
+
+        let response = api_retry(&options, &guard, "acme/widget#2911", &request);
+        assert_eq!(status_of(&response), "200");
+        let store = TraceStore::open(dir.path()).unwrap();
+        let spans = store.read_item(&item).spans;
+        let retry_span = spans
+            .iter()
+            .find(|s| s.kind == spiral_core::retry::RETRY_KIND)
+            .unwrap();
+        assert_eq!(retry_span.attrs.get("note"), Some(&json!("clean retry")));
+        assert_eq!(
+            retry_span.attrs.get(spiral_core::retry::FOLLOW_UP_ATTR),
+            Some(&json!("keep it small"))
+        );
+        assert!(retry_span.attrs.get("extensions").is_none());
+        assert!(spans.iter().all(|s| s.kind != SANITIZED_SPAN_KIND));
+    }
+
+    #[test]
+    fn every_post_dispatch_branch_is_covered_by_the_allowlist_table() {
+        let src = include_str!("serve.rs");
+        let start = src
+            .find("let resp = if request.method == \"POST\" {")
+            .expect("POST dispatch found");
+        let rest = &src[start..];
+        let end = rest
+            .find("} else if request.method != \"GET\" {")
+            .expect("GET branch follows POST dispatch");
+        let block = &rest[..end];
+
+        let mut static_paths = std::collections::BTreeSet::new();
+        for (idx, _) in block.match_indices("path == \"") {
+            let lit = block[idx + 9..].split('"').next().unwrap().to_string();
+            assert!(
+                route_allowlist_check(&lit),
+                "POST route {lit} is not allowlisted"
+            );
+            static_paths.insert(lit);
+        }
+        let expected_static: std::collections::BTreeSet<String> = BODY_ROUTES
+            .iter()
+            .filter(|e| e.kind == RouteKind::Exact)
+            .map(|e| e.pattern.to_string())
+            .collect();
+        assert_eq!(static_paths, expected_static);
+
+        // Pattern-matched item routes in `handle_conn`'s POST branch.
+        for probe in [
+            "/api/runs/o/r%231/retry",
+            "/api/runs/o/r%231/force-start",
+            "/api/runs/o/r%231/rename",
+            "/api/runs/o/r%231/archive",
+            "/api/runs/o/r%231/restore",
+            "/api/runs/o/r%231/agent_archive",
+            "/api/runs/o/r%231/pause",
+            "/api/runs/o/r%231/stop",
+            "/api/runs/o/r%231/continue",
+            "/api/runs/o/r%231/resume",
+            "/api/runs/o/r%231/cancel",
+            "/api/items/o/r%231/chat",
+            "/api/pending_replies/corr-1/retry",
+        ] {
+            assert!(
+                spiral_core::request_sanitize::route_allowlist("POST", probe).is_some(),
+                "pattern probe {probe} not covered"
+            );
+        }
+    }
+
+    fn route_allowlist_check(path: &str) -> bool {
+        spiral_core::request_sanitize::route_allowlist("POST", path).is_some()
     }
 }
