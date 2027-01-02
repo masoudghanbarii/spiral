@@ -17,20 +17,21 @@ use std::process::Command;
 
 const VERSION: &str = "v2027.01.02-abc123";
 
-fn factory_with_intake(mode: Mode) -> spiral_core::factory::Factory {
+fn factory_with_intake(mode: Mode) -> Result<spiral_core::factory::Factory, String> {
     let text = include_str!("../../../../factory/factory.toml");
-    let mut factory = spiral_core::factory::Factory::parse(text).expect("repo factory.toml parses");
+    let mut factory = spiral_core::factory::Factory::parse(text)?;
     factory.modes.intake = mode;
-    factory
+    Ok(factory)
 }
 
 // ------------------------------------------------- mode resolution (#2200.1)
 
 #[test]
-fn resolution_maps_off_shadow_on_and_per_issue_overrides() {
-    let off = factory_with_intake(Mode::Off);
-    let shadow = factory_with_intake(Mode::Shadow);
-    let on = factory_with_intake(Mode::On);
+fn resolution_maps_off_shadow_on_and_per_issue_overrides() -> Result<(), Box<dyn std::error::Error>>
+{
+    let off = factory_with_intake(Mode::Off)?;
+    let shadow = factory_with_intake(Mode::Shadow)?;
+    let on = factory_with_intake(Mode::On)?;
 
     assert_eq!(resolve_permission_mode(&off, None), PermissionMode::Ask);
     assert_eq!(
@@ -71,24 +72,26 @@ fn resolution_maps_off_shadow_on_and_per_issue_overrides() {
         resolve_permission_mode(&shadow, Some(PermissionMode::FullAccess)),
         PermissionMode::Ask
     );
+    Ok(())
 }
 
 #[test]
-fn job_launch_resolves_labels_payload_and_notes_without_escalation() {
+fn job_launch_resolves_labels_payload_and_notes_without_escalation(
+) -> Result<(), Box<dyn std::error::Error>> {
     let payload = json!({"permission_mode": "read-only"});
-    let plan = resolve_job_launch(Mode::On, &[], &payload).expect("valid payload");
+    let plan = resolve_job_launch(Mode::On, &[], &payload)?;
     assert_eq!(plan.mode, PermissionMode::ReadOnly);
 
     let labels = vec![
         "enhancement".to_string(),
         "permission:tool-free".to_string(),
     ];
-    let plan = resolve_job_launch(Mode::On, &labels, &json!({})).expect("valid label");
+    let plan = resolve_job_launch(Mode::On, &labels, &json!({}))?;
     assert_eq!(plan.mode, PermissionMode::ToolFree);
 
     // Label FullAccess on an off factory cannot escalate.
     let labels = vec!["permission:full-access".to_string()];
-    let plan = resolve_job_launch(Mode::Off, &labels, &json!({})).expect("gated");
+    let plan = resolve_job_launch(Mode::Off, &labels, &json!({}))?;
     assert_eq!(plan.mode, PermissionMode::Ask);
 
     // Multiple overrides take the narrower mode, never escalate.
@@ -96,14 +99,16 @@ fn job_launch_resolves_labels_payload_and_notes_without_escalation() {
         "permission:full-access".to_string(),
         "permission:model-discovery".to_string(),
     ];
-    let plan = resolve_job_launch(Mode::On, &labels, &json!({})).expect("narrowed");
+    let plan = resolve_job_launch(Mode::On, &labels, &json!({}))?;
     assert_eq!(plan.mode, PermissionMode::ModelDiscovery);
+    Ok(())
 }
 
 // --------------------------------------------- scrub-then-apply (#2200.2)
 
 #[test]
-fn scrubbing_inherited_env_does_not_delete_the_intended_grant() {
+fn scrubbing_inherited_env_does_not_delete_the_intended_grant(
+) -> Result<(), Box<dyn std::error::Error>> {
     let inherited = vec![
         (GRANT_ENV_MODE.to_string(), "read-only".to_string()),
         (GRANT_ENV_FULL_ACCESS.to_string(), "0".to_string()),
@@ -112,7 +117,7 @@ fn scrubbing_inherited_env_does_not_delete_the_intended_grant() {
         ("PATH".to_string(), "/usr/bin".to_string()),
     ];
     let grant = build_grant_with_nonce(PermissionMode::FullAccess, VERSION, 7, GrantStyle::Env, 99)
-        .expect("full access produces a grant");
+        .ok_or("expected full-access grant")?;
 
     let env = apply_grant_env(&inherited, Some(&grant));
 
@@ -151,12 +156,13 @@ fn scrubbing_inherited_env_does_not_delete_the_intended_grant() {
             .count(),
         1
     );
+    Ok(())
 }
 
 // --------------------------------------- case-insensitive scrub (#2200.3)
 
 #[test]
-fn windows_cased_ambient_permission_keys_do_not_leak() {
+fn windows_cased_ambient_permission_keys_do_not_leak() -> Result<(), Box<dyn std::error::Error>> {
     let inherited = vec![
         (
             "Spiral_Permission_Mode".to_string(),
@@ -188,25 +194,30 @@ fn windows_cased_ambient_permission_keys_do_not_leak() {
     // Full-access run: ambient variants are replaced by the one canonical grant.
     let grant =
         build_grant_with_nonce(PermissionMode::FullAccess, VERSION, 8, GrantStyle::Env, 100)
-            .unwrap();
+            .ok_or("expected full-access grant")?;
     let mut cmd = Command::new("echo");
     cmd.env("sPiRaL_pErMiSsIoN_mOdE", "ask")
         .env("Windows_Full_Access", "true");
     apply_grant_to_command(&mut cmd, Some(&grant));
     let snapshot = command_env_snapshot(&cmd);
     assert!(verify_grant_in_env(&grant, &snapshot));
-    assert!(!snapshot
+    let mode_keys: Vec<&(String, String)> = snapshot
         .iter()
-        .any(|(k, _)| k.eq_ignore_ascii_case("sPiRaL_pErMiSsIoN_mOdE")));
+        .filter(|(k, _)| k.eq_ignore_ascii_case("sPiRaL_pErMiSsIoN_mOdE"))
+        .collect();
+    assert_eq!(mode_keys.len(), 1);
+    assert_eq!(mode_keys[0].1, "full-access");
     assert!(!snapshot
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("Windows_Full_Access")));
+    Ok(())
 }
 
 // --------------------------------- no grant for restricted modes (#2200.4)
 
 #[test]
-fn no_overlay_for_ask_read_only_tool_free_or_model_discovery() {
+fn no_overlay_for_ask_read_only_tool_free_or_model_discovery(
+) -> Result<(), Box<dyn std::error::Error>> {
     let polluted = vec![
         (GRANT_ENV_MODE.to_string(), "full-access".to_string()),
         (GRANT_ENV_FULL_ACCESS.to_string(), "1".to_string()),
@@ -230,12 +241,14 @@ fn no_overlay_for_ask_read_only_tool_free_or_model_discovery() {
         assert!(!att.escalated);
         assert!(!att.verified);
     }
+    Ok(())
 }
 
 // --------------------------------------- restart semantics (#2200.5a)
 
 #[test]
-fn env_grants_restart_on_switch_arg_grants_continue_live() {
+fn env_grants_restart_on_switch_arg_grants_continue_live() -> Result<(), Box<dyn std::error::Error>>
+{
     assert_eq!(
         mode_switch_action(
             GrantStyle::Env,
@@ -264,12 +277,14 @@ fn env_grants_restart_on_switch_arg_grants_continue_live() {
         ),
         ModeSwitchAction::ContinueLive
     );
+    Ok(())
 }
 
 // --------------------------------- kept process + relay tags (#2200.6)
 
 #[test]
-fn kept_process_without_handshake_or_annotation_is_non_escalated() {
+fn kept_process_without_handshake_or_annotation_is_non_escalated(
+) -> Result<(), Box<dyn std::error::Error>> {
     let grant = build_grant_with_nonce(
         PermissionMode::FullAccess,
         VERSION,
@@ -277,7 +292,7 @@ fn kept_process_without_handshake_or_annotation_is_non_escalated() {
         GrantStyle::Env,
         123,
     )
-    .unwrap();
+    .ok_or("expected full-access grant")?;
     let relay = RelayTag::for_run(Some(&grant), PermissionMode::FullAccess, VERSION);
     let full_env = apply_grant_env(&[], Some(&grant));
 
@@ -314,10 +329,12 @@ fn kept_process_without_handshake_or_annotation_is_non_escalated() {
         effective_relay_tag(None, VERSION).tag_string(),
         RelayTag::non_escalated(PermissionMode::Ask, VERSION).tag_string()
     );
+    Ok(())
 }
 
 #[test]
-fn ask_relays_and_full_access_relays_have_distinct_tags() {
+fn ask_relays_and_full_access_relays_have_distinct_tags() -> Result<(), Box<dyn std::error::Error>>
+{
     let grant = build_grant_with_nonce(
         PermissionMode::FullAccess,
         VERSION,
@@ -325,19 +342,21 @@ fn ask_relays_and_full_access_relays_have_distinct_tags() {
         GrantStyle::Env,
         124,
     )
-    .unwrap();
+    .ok_or("expected full-access grant")?;
     let fa_tag = tag_relay(Some(&grant), PermissionMode::FullAccess, VERSION);
     let ask_tag = tag_relay(None, PermissionMode::Ask, VERSION);
     assert_ne!(fa_tag, ask_tag);
     assert!(fa_tag.starts_with("relay/fa/"));
     assert!(ask_tag.starts_with("relay/ask/"));
     assert!(!RelayTag::non_escalated(PermissionMode::Ask, VERSION).is_escalated());
+    Ok(())
 }
 
 // ------------------------------------------ rollback adoption (#2200.7)
 
 #[test]
-fn rollback_cannot_reuse_newer_version_or_ask_mode_relays() {
+fn rollback_cannot_reuse_newer_version_or_ask_mode_relays() -> Result<(), Box<dyn std::error::Error>>
+{
     let grant_v2 = build_grant_with_nonce(
         PermissionMode::FullAccess,
         "v2-newer",
@@ -345,7 +364,7 @@ fn rollback_cannot_reuse_newer_version_or_ask_mode_relays() {
         GrantStyle::Env,
         125,
     )
-    .unwrap();
+    .ok_or("expected full-access grant")?;
     let newer_tag = RelayTag::for_run(Some(&grant_v2), PermissionMode::FullAccess, "v2-newer");
     let grant_v1 = build_grant_with_nonce(
         PermissionMode::FullAccess,
@@ -354,7 +373,7 @@ fn rollback_cannot_reuse_newer_version_or_ask_mode_relays() {
         GrantStyle::Env,
         126,
     )
-    .unwrap();
+    .ok_or("expected full-access grant")?;
     let older_tag = RelayTag::for_run(Some(&grant_v1), PermissionMode::FullAccess, "v1-older");
     let ask_tag = RelayTag::non_escalated(PermissionMode::Ask, "v2-newer");
 
@@ -362,12 +381,13 @@ fn rollback_cannot_reuse_newer_version_or_ask_mode_relays() {
     assert!(!can_adopt_escalated_relay(Some(&newer_tag), "v1-older"));
     assert!(!can_adopt_escalated_relay(Some(&ask_tag), "v1-older"));
     assert!(!can_adopt_escalated_relay(None, "v1-older"));
+    Ok(())
 }
 
 // -------------------------------------------- fail-closed notes (#2200.8)
 
 #[test]
-fn unknown_or_malformed_launch_notes_fail_closed() {
+fn unknown_or_malformed_launch_notes_fail_closed() -> Result<(), Box<dyn std::error::Error>> {
     for notes in [
         vec!["unknown-flag".to_string()],
         vec!["mode=bogus".to_string()],
@@ -389,13 +409,16 @@ fn unknown_or_malformed_launch_notes_fail_closed() {
     assert!(resolve_job_launch(Mode::On, &[], &json!({"permission_mode": "root"})).is_err());
     assert!(resolve_job_launch(Mode::On, &[], &json!({"permission_mode": 42})).is_err());
     assert!(resolve_job_launch(Mode::On, &["permission:superuser".into()], &json!({})).is_err());
+    Ok(())
 }
 
 // ------------------------------------------------ span recording
 
 #[test]
-fn spans_record_mode_grant_and_relay_alongside_factory_version() {
-    let item = "owner/repo#2200".parse().unwrap();
+fn spans_record_mode_grant_and_relay_alongside_factory_version(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let item: spiral_core::span::ItemRef =
+        "owner/repo#2200".parse().map_err(|e| format!("{e:?}"))?;
     let mut span = run_started_span(
         &item,
         42,
@@ -418,7 +441,7 @@ fn spans_record_mode_grant_and_relay_alongside_factory_version() {
         GrantStyle::Env,
         999,
     )
-    .unwrap();
+    .ok_or("expected full-access grant")?;
     let env = apply_grant_env(&[], Some(&grant));
     let att = LaunchAttestation::for_env(
         PermissionMode::FullAccess,
@@ -458,18 +481,21 @@ fn spans_record_mode_grant_and_relay_alongside_factory_version() {
     assert!(restricted.attrs["grant_id"].is_null());
     assert!(restricted.attrs["relay_tag"]
         .as_str()
-        .unwrap()
+        .ok_or("expected string")?
         .starts_with("relay/"));
+    Ok(())
 }
 
 #[test]
-fn full_access_grant_env_carries_relay_and_factory_keys() {
+fn full_access_grant_env_carries_relay_and_factory_keys() -> Result<(), Box<dyn std::error::Error>>
+{
     let grant = build_grant_with_nonce(PermissionMode::FullAccess, VERSION, 5, GrantStyle::Env, 77)
-        .unwrap();
+        .ok_or("expected full-access grant")?;
     let env = apply_grant_env(&[], Some(&grant));
     assert_eq!(lookup_env_ci(&env, GRANT_ENV_FACTORY), Some(VERSION));
     assert_eq!(
         lookup_env_ci(&env, GRANT_ENV_RELAY_TAG),
         Some(format!("relay/fa/{VERSION}/{}", grant.grant_id).as_str())
     );
+    Ok(())
 }

@@ -110,30 +110,45 @@ fn verify_in_child_env(
     }
 }
 
+/// Inputs for a supervised live-session launch (bundled so entry points
+/// stay within argument-count lint limits).
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchRequest<'a> {
+    pub run: u64,
+    pub factory_version: &'a str,
+    pub intake_mode: Mode,
+    pub mode_override: Option<PermissionMode>,
+    pub launch_notes: &'a [String],
+    pub inherited_env: &'a [(String, String)],
+    pub base_args: &'a [String],
+}
+
 fn build_launch(
-    run: u64,
-    factory_version: &str,
-    intake_mode: Mode,
-    mode_override: Option<PermissionMode>,
+    req: LaunchRequest<'_>,
     directives: &LaunchDirectives,
-    inherited_env: &[(String, String)],
-    base_args: &[String],
     spawn_fn: &mut SpawnFn<'_>,
 ) -> Result<LiveAgent, AgentError> {
-    let combined_override = match (mode_override, directives.mode_override) {
+    let combined_override = match (req.mode_override, directives.mode_override) {
         (Some(a), Some(b)) => Some(a.narrower(b)),
         (Some(a), None) | (None, Some(a)) => Some(a),
         (None, None) => None,
     };
-    let mode = spiral_core::factory::resolve_permission_mode_for(intake_mode, combined_override);
+    let mode =
+        spiral_core::factory::resolve_permission_mode_for(req.intake_mode, combined_override);
     let style = directives.style;
-    let grant = build_grant(mode, factory_version, run, style);
-    let env = apply_grant_env(inherited_env, grant.as_ref());
-    let args = compute_args(style, grant.as_ref(), base_args);
+    let grant = build_grant(mode, req.factory_version, req.run, style);
+    let env = apply_grant_env(req.inherited_env, grant.as_ref());
+    let args = compute_args(style, grant.as_ref(), req.base_args);
     let child = spawn_fn(mode, &env, &args)?;
-    let relay = RelayTag::for_run(grant.as_ref(), mode, factory_version);
-    let attestation =
-        verify_in_child_env(style, mode, grant.as_ref(), &env, &args, factory_version);
+    let relay = RelayTag::for_run(grant.as_ref(), mode, req.factory_version);
+    let attestation = verify_in_child_env(
+        style,
+        mode,
+        grant.as_ref(),
+        &env,
+        &args,
+        req.factory_version,
+    );
     Ok(LiveAgent {
         child,
         mode,
@@ -148,36 +163,19 @@ fn build_launch(
 impl LiveAgentSession {
     /// Launch a live agent from factory mode + issue override + raw launch
     /// notes. Unknown or malformed launch notes return
-    /// `Err(LaunchError)` (wrapped as [`LaunchOutcomeError::Notes`])
-    /// BEFORE `spawn_fn` is ever called: fail closed, no grant applied,
-    /// no process spawned.
+    /// `Err(LaunchStartError::Notes)` BEFORE `spawn_fn` is ever called:
+    /// fail closed, no grant applied, no process spawned.
     pub fn start(
-        run: u64,
-        factory_version: &str,
-        intake_mode: Mode,
-        mode_override: Option<PermissionMode>,
-        launch_notes: &[String],
-        inherited_env: &[(String, String)],
-        base_args: &[String],
+        req: LaunchRequest<'_>,
         spawn_fn: &mut SpawnFn<'_>,
     ) -> Result<Self, LaunchStartError> {
-        let directives = parse_launch_notes(launch_notes).map_err(LaunchStartError::Notes)?;
-        let current = build_launch(
-            run,
-            factory_version,
-            intake_mode,
-            mode_override,
-            &directives,
-            inherited_env,
-            base_args,
-            spawn_fn,
-        )
-        .map_err(LaunchStartError::Spawn)?;
+        let directives = parse_launch_notes(req.launch_notes).map_err(LaunchStartError::Notes)?;
+        let current = build_launch(req, &directives, spawn_fn).map_err(LaunchStartError::Spawn)?;
         let grant_style = directives.style;
         Ok(LiveAgentSession {
-            run,
-            factory_version: factory_version.to_string(),
-            intake_mode,
+            run: req.run,
+            factory_version: req.factory_version.to_string(),
+            intake_mode: req.intake_mode,
             grant_style,
             current: Some(current),
         })

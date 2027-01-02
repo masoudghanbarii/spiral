@@ -498,19 +498,10 @@ pub fn adopt_relay_for_mode(
 }
 
 /// Validated directives from launch notes on a run spec.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LaunchDirectives {
     pub mode_override: Option<PermissionMode>,
     pub style: GrantStyle,
-}
-
-impl Default for LaunchDirectives {
-    fn default() -> Self {
-        LaunchDirectives {
-            mode_override: None,
-            style: GrantStyle::Env,
-        }
-    }
 }
 
 /// Error for an unknown or malformed launch note. Always fails closed:
@@ -550,7 +541,7 @@ pub fn parse_launch_notes(notes: &[String]) -> Result<LaunchDirectives, LaunchEr
         let (key, value) = trimmed
             .split_once('=')
             .or_else(|| trimmed.split_once(':'))
-            .ok_or_else(|| LaunchError {
+            .ok_or(LaunchError {
                 note: raw.clone(),
                 reason: "expected key=value launch note".to_string(),
             })?;
