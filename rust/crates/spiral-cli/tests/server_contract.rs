@@ -1161,11 +1161,20 @@ fn test_workitems_payload_parity_with_the_per_item_reference() {
     let store = TraceStore::open(std::path::PathBuf::from(&home)).unwrap();
     for row in items {
         let label = row["item"].as_str().unwrap();
-        let trace = store.read_item(&label.parse().unwrap());
-        let mut view = spiral_core::state::fold(&trace.spans);
-        if view.item.is_none() {
-            view.item = Some(label.parse().unwrap());
-        }
+        let item_ref: ItemRef = label.parse().unwrap();
+        let trace = store.read_item(&item_ref);
+        // Issue #6073: an unvalidatable store surfaces as `blocked` on the
+        // board rather than folding to its surviving lines' state; the
+        // tolerant reader still skips and counts the malformed line.
+        let view = if store.item_health(&item_ref).is_blocked() {
+            spiral_core::state::fold_blocked_store(&item_ref)
+        } else {
+            let mut view = spiral_core::state::fold(&trace.spans);
+            if view.item.is_none() {
+                view.item = Some(item_ref);
+            }
+            view
+        };
         assert_eq!(row["state"], serde_json::to_value(view.state).unwrap());
         assert_eq!(row["last_ts"], serde_json::to_value(&view.last_ts).unwrap());
         assert_eq!(row["runs"], serde_json::to_value(&view.runs).unwrap());
@@ -1183,8 +1192,9 @@ fn test_workitems_payload_parity_with_the_per_item_reference() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// Two items fold to their views, newest `last_ts` first, snake_case
-/// states, and malformed lines are counted in `parse_errors`.
+/// Two items fold to their views (healthy ones newest `last_ts` first, a
+/// store holding a malformed line reported `blocked` per issue #6073),
+/// snake_case states, and malformed lines are counted in `parse_errors`.
 #[test]
 fn test_workitems_lists_items_newest_first_with_counts() {
     let home = tmp_path("workitems-list");
@@ -1294,28 +1304,32 @@ fn test_workitems_lists_items_newest_first_with_counts() {
     assert_eq!(payload["parse_errors"], serde_json::json!(1));
     let items = payload["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
-    // Newest first: #42 (2026-12-10) before #41 (2026-12-09).
+    // Issue #6073: #42's file carries a malformed line, so its store is
+    // corrupt and its row reports `blocked` (sorted after rows with a
+    // `last_ts`) with its `store_health` exposed; #41 is healthy and still
+    // folds to `merged` newest first among healthy rows.
     assert_eq!(
         items[0]["item"],
-        serde_json::json!("masoudghanbarii/spiral#42")
-    );
-    assert_eq!(items[0]["state"], serde_json::json!("closed"));
-    assert_eq!(items[0]["runs"], serde_json::json!([52]));
-    assert_eq!(items[0]["retries"], serde_json::json!(0));
-    assert_eq!(
-        items[0]["last_ts"],
-        serde_json::json!("2026-12-10T21:03:00Z")
-    );
-    assert_eq!(
-        items[1]["item"],
         serde_json::json!("masoudghanbarii/spiral#41")
     );
-    assert_eq!(items[1]["state"], serde_json::json!("merged"));
-    assert_eq!(items[1]["unreleased"], serde_json::json!(true));
-    assert_eq!(items[1]["pr"], serde_json::json!(77));
-    assert_eq!(items[1]["head_sha"], serde_json::json!("abc123"));
-    assert_eq!(items[1]["retries"], serde_json::json!(1)); // only the fail verdict
-    assert_eq!(items[0]["reopened"], serde_json::json!(false));
+    assert_eq!(items[0]["state"], serde_json::json!("merged"));
+    assert_eq!(items[0]["unreleased"], serde_json::json!(true));
+    assert_eq!(items[0]["pr"], serde_json::json!(77));
+    assert_eq!(items[0]["head_sha"], serde_json::json!("abc123"));
+    assert_eq!(items[0]["retries"], serde_json::json!(1)); // only the fail verdict
+    assert_eq!(
+        items[1]["item"],
+        serde_json::json!("masoudghanbarii/spiral#42")
+    );
+    assert_eq!(items[1]["state"], serde_json::json!("blocked"));
+    assert_eq!(
+        items[1]["blocked_reason"],
+        serde_json::json!("trace_store_blocked")
+    );
+    assert_eq!(
+        items[1]["store_health"]["status"],
+        serde_json::json!("corrupt")
+    );
     for key in [
         "item",
         "state",
@@ -1326,8 +1340,10 @@ fn test_workitems_lists_items_newest_first_with_counts() {
         "head_sha",
         "unreleased",
         "reopened",
+        "store_health",
     ] {
         assert!(items[0].get(key).is_some(), "missing key {key}");
+        assert!(items[1].get(key).is_some(), "missing key {key}");
     }
     assert!(items[1]["reopened"].is_boolean());
 
