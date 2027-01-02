@@ -72,6 +72,7 @@ pub mod session_cache;
 pub mod settings_file;
 pub mod setup_store;
 pub mod shortcuts;
+pub mod snapshot_rewrite;
 pub mod stage_actions;
 pub mod stage_history;
 pub mod stage_index;
