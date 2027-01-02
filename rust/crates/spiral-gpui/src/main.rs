@@ -405,7 +405,7 @@ enum PaletteMode {
 
 /// The tab the window's Terminal goes by among the conversations' numbers.
 const TERMINAL_TAB: u64 = u64::MAX;
-/// The palette does not scroll, so a list of sessions or commands stops here.
+/// A list of sessions or commands in the palette stops here.
 const PALETTE_ROWS: usize = 10;
 /// The most output lines of one block that go into a prompt.
 const ATTACHED_LINES: usize = 40;
@@ -603,6 +603,10 @@ struct Shell {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
+    palette_scroll: gpui::ScrollHandle,
+    /// The selection and words the list last scrolled to; the wheel moves it
+    /// freely until one of them changes.
+    palette_followed: Option<(usize, String)>,
     blink: Blink<Types>,
     /// Where the person moved sessions in the sidebar.
     tab_order: TabOrder,
@@ -1647,6 +1651,8 @@ impl Shell {
             palette_mode: PaletteMode::default(),
             close_armed: None,
             palette_selected: 0,
+            palette_scroll: Default::default(),
+            palette_followed: None,
             blink: Blink::default(),
             tab_order: Default::default(),
             find: None,
@@ -3592,7 +3598,7 @@ impl Shell {
                     (label.into(), shortcut, action)
                 })
                 .collect();
-        // Listed once asked for: the palette does not scroll.
+        // Listed once asked for, to keep the palette short.
         if !needle.is_empty() {
             let lines = [
                 ("Select all blocks", Command::AllBlocks),
@@ -4283,6 +4289,7 @@ impl Shell {
         // ⌘Z never reach back into the last session's line.
         self.edits.remove(&Field::Palette);
         self.palette_selected = 0;
+        self.palette_followed = None;
         window.focus(&self.root_focus, cx);
         cx.notify();
     }
@@ -6743,10 +6750,14 @@ impl Render for Shell {
                             this.close_palette();
                             cx.notify();
                         }
-                        "up" => this.palette_selected = this.palette_at(cx).saturating_sub(1),
+                        "up" => {
+                            this.palette_selected = this.palette_at(cx).saturating_sub(1);
+                            cx.notify();
+                        }
                         "down" => {
                             this.palette_selected = (this.palette_selected + 1)
-                                .min(this.palette_keyed(cx).len().saturating_sub(1))
+                                .min(this.palette_keyed(cx).len().saturating_sub(1));
+                            cx.notify();
                         }
                         "enter" => {
                             if let Some(action) =
@@ -6982,6 +6993,14 @@ impl Render for Shell {
                     PaletteMode::GoToLine => "Type the number of a line in the file",
                     _ => "No commands",
                 };
+                let at = self
+                    .palette_selected
+                    .min(self.palette_keyed(cx).len().saturating_sub(1));
+                let follow = Some((at, self.palette_query.clone()));
+                if self.palette_followed != follow {
+                    self.palette_scroll.scroll_to_item(at);
+                    self.palette_followed = follow;
+                }
                 let length = self.palette_query.chars().count();
                 let edit = self.edits.get(&Field::Palette);
                 let weak_pick = cx.weak_entity();
@@ -6999,7 +7018,7 @@ impl Render for Shell {
                         marks: Vec::new(),
                     },
                     &on,
-                    self.palette_selected,
+                    (self.palette_selected, &self.palette_scroll),
                     &entries,
                     placeholder,
                     none,
@@ -9077,6 +9096,27 @@ mod tests {
             (rows, labels.iter().any(|row| row.0.ends_with(cannot)))
         });
         assert!(said.0 > 0 && said.1, "{said:?}");
+    }
+
+    #[gpui::test]
+    fn the_palette_scrolls_to_the_row_the_keys_are_on(cx: &mut TestAppContext) {
+        let (shell, cx) = window(cx);
+        shell.update_in(cx, |shell, window, cx| shell.open_palette(window, cx));
+        // "a" leaves far more rows than the window holds.
+        cx.simulate_input("a");
+        let rows = shell.read_with(cx, |shell, cx| shell.palette_keyed(cx).len());
+        for _ in 1..rows {
+            cx.simulate_keystrokes("down");
+        }
+        cx.run_until_parked();
+        let seen = cx.update(|window, _| window.viewport_size().height);
+        let last = cx.debug_bounds(Box::leak(
+            format!("palette-row-{}", rows - 1).into_boxed_str(),
+        ));
+        assert!(
+            last.is_some_and(|row| row.bottom() <= seen),
+            "{rows} rows, {last:?} in {seen:?}"
+        );
     }
 
     /// Rows can leave under an open palette; ↑ and ⏎ then act from the

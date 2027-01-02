@@ -64,3 +64,4 @@ pub mod tracker;
 /// Windows cmd.exe-safe setup hook script generation (issue #1679).
 pub mod windows_setup;
 pub mod workspace;
+pub mod worktree_guard;

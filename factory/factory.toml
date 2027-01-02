@@ -1222,9 +1222,10 @@ since = "2026-12-26T10:00:34Z"
 # criteria and shared quota window regression tests; no product code panics;
 # every other limit is untouched.
 # Ratchet (#1590): panicking_calls 6894 -> 6912 for the paged-history backfill regression tests; production code adds zero panicking calls.
+# Ratchet (#7001): panicking_calls 6912 -> 6959 for the checkout-identity worktree deletion guard's tests (+47; production lock handling uses unwrap_or_else and never panics); every other limit is untouched.
 name = "panicking_calls"
-limit = 6912
-since = "2026-12-30T00:00:00Z"
+limit = 6959
+since = "2027-01-02T05:21:51Z"
 
 [[quality_budget.metrics]]
 name = "todo_marks"

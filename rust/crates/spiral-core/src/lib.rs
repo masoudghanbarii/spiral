@@ -229,6 +229,7 @@ pub mod work_session;
 pub mod work_type;
 pub mod workspace;
 pub mod workspace_scope;
+pub mod worktree_guard;
 /// The pure logic of the auto-refreshing diff tabs (issue #1567): a
 /// per-run worktree write watcher's debounce window, the freshness stamp
 /// a diff tab shows, the content-hash change detector, and the scroll
