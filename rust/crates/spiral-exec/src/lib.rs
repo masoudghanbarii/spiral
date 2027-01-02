@@ -49,6 +49,7 @@ pub mod run_recheck;
 /// spans, and full process-tree cancellation on signal with verified
 /// teardown before the execution slot is released.
 pub mod run_resource_manager;
+pub mod run_secrets;
 pub mod runner;
 pub mod sandbox;
 pub mod sandbox_http;

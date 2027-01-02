@@ -1881,6 +1881,9 @@ pub fn daemon_info(entries: &[Value], now: Option<f64>) -> Option<Value> {
         "started_iso": started.get("ts").cloned().unwrap_or(Value::Null),
         "uptime_s": num_or_null(uptime_s),
         "path_env": startup_env.and_then(|se| se.get("path")).cloned().unwrap_or(Value::Null),
+        "secrets_hardening": crate::secrets::latest_in_entries(entries.iter())
+            .map(|h| serde_json::to_value(h).unwrap_or(Value::Null))
+            .unwrap_or(Value::Null),
     }))
 }
 

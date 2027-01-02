@@ -75,6 +75,7 @@ fn card(
         desktop_disk_bytes: 0,
         desktop_boot_seconds: 0.0,
         throughput: None,
+        secrets_hardening: None,
         principal: None,
         environment: None,
     }

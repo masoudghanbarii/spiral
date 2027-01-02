@@ -917,6 +917,31 @@ pub fn collect_payload(options: &Options) -> Value {
         if !faults.is_empty() {
             o.insert("journal_errors".into(), Value::Array(faults));
         }
+        // Secrets-directory hardening (issue #3154): fold the newest
+        // `secrets_hardened` trace span into the daemon info section so
+        // the dashboard's daemon panel shows the recorded state.
+        let fleet_spans =
+            spiral_store::trace::TraceStoreReader::open(spiral_store::trace::spiral_home())
+                .fleet_spans();
+        let mut newest: Option<(&str, spiral_core::secrets::SecretsHardening)> = None;
+        for span in &fleet_spans {
+            if let Some(h) = spiral_core::secrets::SecretsHardening::from_span(span) {
+                let newer = newest
+                    .as_ref()
+                    .is_none_or(|(ts, _)| span.ts.as_str() >= *ts);
+                if newer {
+                    newest = Some((span.ts.as_str(), h));
+                }
+            }
+        }
+        if let Some((_, hardening)) = newest {
+            if let Some(daemon) = o.get_mut("daemon").and_then(Value::as_object_mut) {
+                daemon.insert(
+                    "secrets_hardening".into(),
+                    serde_json::to_value(hardening).unwrap_or(Value::Null),
+                );
+            }
+        }
     }
     let stats = daemon_run_stats(options);
     enrich_run_log_stats(&mut payload, &stats);

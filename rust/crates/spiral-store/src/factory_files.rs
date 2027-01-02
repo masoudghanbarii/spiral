@@ -8,12 +8,15 @@
 //! Pure logic lives in the core (ADR-0001 D2); this module only walks and
 //! reads.
 
+use crate::secrets::{AclBackend, SecretsDir};
 use spiral_core::definition::{self, Imported};
 use spiral_core::factory::{factory_version, validate, Factory, Invariants};
+use spiral_core::secrets::SecretsHardening;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The factory definition relative to the checkout root (ADR-0001 D9).
 const FACTORY_DIR: &str = "factory";
@@ -63,6 +66,41 @@ impl std::error::Error for LoadError {}
 pub fn load_factory(repo_root: &Path) -> Result<(Factory, Invariants, String), LoadError> {
     load_factory_with_hints(repo_root)
         .map(|loaded| (loaded.factory, loaded.invariants, loaded.version))
+}
+
+/// Startup secrets-hardening gate (issue #3154), run beside factory
+/// definition validation when the daemon starts.
+///
+/// - Missing native ACL binding or a failed DACL rewrite returns `Err`
+///   (`LoadError`), aborting daemon startup before any secret is written.
+/// - A volume without ACL support (FAT/exFAT) is NOT reported as a hard
+///   failure or as protected: it returns `Ok` with the distinct
+///   [`spiral_core::secrets::HardeningState::WarningNoAcl`] state, and the
+///   resulting [`SecretsDir`] refuses every secret write.
+pub fn validate_secrets_startup(
+    data_root: &Path,
+    backend: Arc<dyn AclBackend>,
+) -> Result<SecretsHardening, LoadError> {
+    match SecretsDir::open_with(data_root, backend) {
+        Ok(dir) => Ok(dir.state()),
+        Err(e) => Err(LoadError::one(format!(
+            "secrets directory hardening failed at startup; refusing to run daemon unprotected: {e}"
+        ))),
+    }
+}
+
+/// Daemon startup factory-definition load: validates `factory.toml` and
+/// `invariants.toml` (targets, capability modes, budgets, frozen paths)
+/// AND hardens the secrets directory before returning. A hardening
+/// failure aborts startup with a clear [`LoadError`].
+pub fn load_factory_for_daemon(
+    repo_root: &Path,
+    data_root: &Path,
+    backend: Arc<dyn AclBackend>,
+) -> Result<(LoadedFactory, SecretsHardening), LoadError> {
+    let loaded = load_factory_with_hints(repo_root)?;
+    let hardening = validate_secrets_startup(data_root, backend)?;
+    Ok((loaded, hardening))
 }
 
 /// The loaded factory definition with the simplified-loader's migration

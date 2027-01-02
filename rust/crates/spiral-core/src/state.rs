@@ -365,6 +365,10 @@ impl Eq for Activity {}
 /// (`decide`) later reads, and nothing of it is stored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
+    /// The newest secrets-directory hardening outcome recorded for this
+    /// item's runs (issue #3154), folded from `secrets_hardened` spans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets_hardening: Option<crate::secrets::SecretsHardening>,
     /// An operator's stop is on record and the runner has not confirmed
     /// the run's processes exited (issue #4678). Acceptance is never
     /// proof of a stop: the state stays where it was until then.
@@ -931,6 +935,11 @@ pub fn fold_traced(spans: &[Span], mut trace: Option<&mut Vec<Transition>>) -> I
                 | crate::work_type::WORK_CLASSIFIED
         );
         view.activity.0 += usize::from(!quiet);
+        if span.kind == crate::secrets::HARDENING_SPAN_KIND {
+            if let Some(hardening) = crate::secrets::SecretsHardening::from_span(span) {
+                view.secrets_hardening = Some(hardening);
+            }
+        }
         // A conversation is never quoted on a row.
         let previewable = !quiet
             && !crate::chat::is_chat_span(span)
