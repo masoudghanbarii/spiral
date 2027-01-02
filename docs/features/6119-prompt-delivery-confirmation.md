@@ -1,7 +1,7 @@
 ---
 issue: 6119
 pr: 7371
-area: runs
+area: factory
 status: shipped
 date: 2027-01-02
 ---
