@@ -405,7 +405,7 @@ enum PaletteMode {
 
 /// The tab the window's Terminal goes by among the conversations' numbers.
 const TERMINAL_TAB: u64 = u64::MAX;
-/// The palette does not scroll, so a list of sessions or commands stops here.
+/// A list of sessions or commands in the palette stops here.
 const PALETTE_ROWS: usize = 10;
 /// The most output lines of one block that go into a prompt.
 const ATTACHED_LINES: usize = 40;
@@ -3598,7 +3598,7 @@ impl Shell {
                     (label.into(), shortcut, action)
                 })
                 .collect();
-        // Listed once asked for: the palette does not scroll.
+        // Listed once asked for, to keep the palette short.
         if !needle.is_empty() {
             let lines = [
                 ("Select all blocks", Command::AllBlocks),
@@ -7018,12 +7018,11 @@ impl Render for Shell {
                         marks: Vec::new(),
                     },
                     &on,
-                    self.palette_selected,
+                    (self.palette_selected, &self.palette_scroll),
                     &entries,
                     placeholder,
                     none,
                     &pick,
-                    &self.palette_scroll,
                 ))
             })
     }

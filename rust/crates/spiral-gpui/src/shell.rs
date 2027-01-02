@@ -2938,16 +2938,14 @@ const PALETTE_ITEMS: usize = 8;
 /// Where a palette pick goes - a row's click as much as ⏎ (issue #3950).
 pub type OnPick = Rc<dyn Fn(PaletteAction, &mut Window, &mut App)>;
 
-#[allow(clippy::too_many_arguments)]
 pub fn command_palette(
     query: &SearchText,
     on: &OnAction,
-    selected: usize,
+    (selected, scroll): (usize, &gpui::ScrollHandle),
     entries: &[(SharedString, SharedString, PaletteAction)],
     placeholder: &'static str,
     none: &'static str,
     pick: &OnPick,
-    scroll: &gpui::ScrollHandle,
 ) -> impl IntoElement {
     let filtered = matching_commands(&query.text, entries);
     let selected = selected.min(filtered.len().saturating_sub(1));
@@ -3107,12 +3105,11 @@ impl Render for PalettePreview {
             .child(command_palette(
                 &SearchText::default(),
                 &inert(),
-                0,
+                (0, &gpui::ScrollHandle::new()),
                 &entries,
                 "Type a command…",
                 "No commands",
                 &inert_pick(),
-                &gpui::ScrollHandle::new(),
             ))
     }
 }
