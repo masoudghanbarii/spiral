@@ -43,6 +43,8 @@ fn card(
 ) -> Scorecard {
     let no_ref = item_ref.is_empty();
     Scorecard {
+        cross_run_attachment_attempts: 0,
+        attachment_shadow_attempts: 0,
         last_reply: None,
         failure_cause: None,
         reason_class: None,

@@ -471,8 +471,17 @@ fn fleet_sidebar(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                 .map(|state| state.as_name().replace('_', " "))
                 .unwrap_or_else(|| "-".into());
             let open = state.selected.as_ref() == Some(&run.item) && state.tab == InspectorTab::Run;
+            let attachment_ids = if run.attachments.is_empty() {
+                "none".to_string()
+            } else {
+                run.attachments
+                    .iter()
+                    .map(|entry| entry.message_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             let text = format!(
-                "{glyph} {} · {state_label} · {} · {} · {}",
+                "{glyph} {} · {state_label} · {} · {} · {} · attachments: {attachment_ids}",
                 run.item,
                 run.health.word(),
                 run.elapsed.as_deref().unwrap_or("-"),
@@ -1766,6 +1775,16 @@ fn factory_screen(state: &AppState, ui: &mut Ui) -> Vec<Msg> {
                     ui.end_row();
                 }
             });
+
+        // Per-run attachment isolation policy (issue #1720).
+        ui.add_space(8.0);
+        ui.heading("Attachment policy");
+        ui.label(format!(
+            "mode: {} · allow shared: {} · isolation violations: {}",
+            view.attachment_policy.mode,
+            view.attachment_policy.allow_shared,
+            view.attachment_violations
+        ));
 
         // The budgets as `factory.toml` configured them.
         ui.add_space(8.0);

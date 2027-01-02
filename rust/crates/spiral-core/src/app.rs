@@ -6349,6 +6349,11 @@ pub struct FactoryView {
     /// The most common failure signatures ([A6], issue #39), at most
     /// [`FACTORY_SIGNATURES`], empty when the traces hold none.
     pub signatures: Vec<SignatureCount>,
+    /// The configured per-run attachment policy (issue #1720).
+    pub attachment_policy: crate::attachment::AttachmentPolicy,
+    /// Cross-run attachment access attempts recorded on the traces
+    /// (issue #1720); `0` when none.
+    pub attachment_violations: usize,
 }
 
 /// The factory view (ADR-0001 A6, issue #39), folded pure from the
@@ -6418,6 +6423,8 @@ pub fn factory_view(factory: &Factory, spans: &[Span], scorecards: &[Scorecard])
         by_factory: by_factory(scorecards),
         experiments: experiments_from_spans(&grouped),
         signatures: top_signatures(spans, FACTORY_SIGNATURES),
+        attachment_policy: factory.attachment_policy,
+        attachment_violations: crate::attachment::cross_run_attachment_attempts(spans, None),
     }
 }
 
@@ -9676,6 +9683,8 @@ mod tests {
     /// One synthetic scorecard, as the metrics tests build theirs.
     fn fv_card(item: &str, factory: &str, finished_ts: &str, shipped: bool) -> Scorecard {
         Scorecard {
+            cross_run_attachment_attempts: 0,
+            attachment_shadow_attempts: 0,
             last_reply: None,
             failure_cause: None,
             reason_class: None,
@@ -11112,6 +11121,8 @@ mod tests {
         let ok = Msg::FactoryLoaded(Box::new(Request::new(
             fresh,
             Ok(FactoryView {
+                attachment_policy: Default::default(),
+                attachment_violations: 0,
                 version: String::new(),
                 modes: Vec::new(),
                 budgets: Budgets {
