@@ -6283,9 +6283,7 @@ pub fn glyph(state: ItemState) -> &'static str {
         | ItemState::RolledBack
         | ItemState::Interrupted
         | ItemState::Stopped
-        | ItemState::Cancelled => {
-            "⚡"
-        }
+        | ItemState::Cancelled => "⚡",
     }
 }
 

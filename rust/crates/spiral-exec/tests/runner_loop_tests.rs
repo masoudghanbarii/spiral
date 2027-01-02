@@ -3670,8 +3670,7 @@ fn the_scheduler_defers_the_blocked_item_and_orders_the_line() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-        None,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // One run: the blocker's, in spite of the blocked job's earlier
@@ -3745,8 +3744,7 @@ fn the_scheduler_parks_the_retry_spent_item_and_empties_the_line() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-        None,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 0, "the spent job never runs");
@@ -3851,8 +3849,7 @@ fn begin_drain_before_serve_ends_it_immediately_and_jobs_wait() {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-        None,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(served, 0);
@@ -5852,8 +5849,7 @@ fn the_serve_loop_parks_the_item_at_the_refusal_threshold_and_rearms_on_a_shrunk
     let mut now = clock(&[1000.0; 120]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-        None,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // The three refusals `continue` before the served count - only
@@ -6017,8 +6013,7 @@ fn a_checkpoint_mark_pauses_the_run_and_releases_the_slot() {
         };
         let mut now = clock(&[]);
         let ran = serve(
-            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-            None,
+            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
         );
         assert_eq!(ran, 2, "both items ran: the pause released the slot");
     }
@@ -6702,8 +6697,7 @@ fn a_paused_predecessor_defers_its_dependent() {
     let mut now = clock(&ramp);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-        None,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // Nothing ran: the only queued item waits on the pause.
@@ -6804,8 +6798,7 @@ fn a_paused_run_resumes_and_completes_end_to_end() {
             *count > 2
         };
         let ran = serve(
-            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-            None,
+            &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
         );
         assert_eq!(ran, 1, "only the resume ran");
     }
@@ -7864,8 +7857,7 @@ fn the_serve_loop_parks_a_quota_wait_and_requeues_the_run_for_its_window() {
     };
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-        None,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     // A pause parks (the park arm's continue skips the served count,
@@ -9687,8 +9679,7 @@ fn an_unfinished_slice_hands_over_and_the_next_one_finishes() -> Checked {
     let mut now = clock(&[]);
 
     let served = serve(
-        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false,
-        None,
+        &queue, &gh, &agent, &store, &cfg, None, &mut stop, &mut now, false, None,
     );
 
     assert_eq!(

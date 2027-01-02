@@ -999,7 +999,7 @@ fn build_runner_wiring<'a>(
             let gh = GhCli::new();
             let mut stop = || false;
             let mut now = serve::system_now_f64;
-                        // The dispatch-boundary second look (issue #6191): the SAME
+            // The dispatch-boundary second look (issue #6191): the SAME
             // `sender_admission` predicate as enqueue, evaluated against
             // the current factory definition on disk right before the
             // job would spawn work. Read-only wrt budgets (no

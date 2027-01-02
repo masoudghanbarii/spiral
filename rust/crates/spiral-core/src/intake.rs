@@ -1227,7 +1227,6 @@ pub fn admit(event: &WebhookEvent, state: &IntakeState, factory: &Factory, now: 
         return Admit::Skip(reason);
     }
 
-
     // 6. Anti-loop marker (snapshot §5).
     if event.event == "issue_comment"
         && event
