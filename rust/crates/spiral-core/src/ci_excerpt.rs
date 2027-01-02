@@ -46,13 +46,28 @@ fn plain(s: &str) -> String {
             out.push(c);
         }
     }
-    let line = out.trim();
-    if let Some((ts, rest)) = line.split_once(' ') {
-        if ts.ends_with('Z') && ts.as_bytes().get(10) == Some(&b'T') && ts.starts_with("20") {
-            return rest.trim_start().into();
-        }
-    }
-    line.into()
+    let line = out.trim().trim_start_matches('\u{feff}').trim_start();
+    // gh run view --log-failed prepends job and step columns. Only
+    // discard them if the third field begins with a runner timestamp.
+    let prefixed = line.splitn(3, '\t').nth(2).and_then(untimestamp);
+    untimestamp(line).or(prefixed).unwrap_or(line).into()
+}
+
+fn untimestamp(line: &str) -> Option<&str> {
+    let (ts, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let ts = ts.strip_suffix('Z')?;
+    let (clock, fraction) = ts.split_once('.').unwrap_or((ts, "0"));
+    let shape = b"0000-00-00T00:00:00";
+    (clock.len() == shape.len()
+        && clock.bytes().zip(shape).all(|(c, &p)| {
+            if p == b'0' {
+                c.is_ascii_digit()
+            } else {
+                c == p
+            }
+        })
+        && digits(fraction))
+    .then(|| rest.trim_start())
 }
 
 fn ts_source(path: &str) -> bool {
@@ -89,10 +104,26 @@ fn marker(s: &str) -> Option<(&'static str, &'static str)> {
             return Some(("go", "compiler"));
         }
     }
-    if s.starts_with("error[E") && s.contains("]: ") || s.starts_with("error: couldn't read ") {
+    if s.starts_with("error[E") && s.contains("]: ") {
         return Some(("rust", "compiler"));
     }
-    if s.starts_with("test ") && s.ends_with(" ... FAILED") {
+    if s.starts_with("error: ") {
+        if s.starts_with("error: could not compile ") || s.starts_with("error: test failed,") {
+            return Some(("ci", "summary"));
+        }
+        return Some(("rust", "compiler"));
+    }
+    if s.strip_prefix("Diff in ")
+        .and_then(|s| s.strip_suffix(':'))
+        .and_then(|s| s.rsplit_once(':'))
+        .is_some_and(|(file, n)| !file.is_empty() && digits(n))
+    {
+        return Some(("rust", "format"));
+    }
+    if s.starts_with("--- FAILED: ") || s.starts_with("FAILED: ") {
+        return Some(("script", "step"));
+    }
+    if failed_name(s).is_some() {
         return Some(("rust", "test"));
     }
     if (s.starts_with("× ") || s.starts_with("FAIL ")) && s.contains(" > ") {
@@ -156,50 +187,151 @@ struct Candidate {
     after: Option<String>,
 }
 
+fn failed_name(s: &str) -> Option<&str> {
+    test_name(s.strip_suffix(" ... FAILED")?)
+}
+
+fn test_name(s: &str) -> Option<&str> {
+    let name = s.strip_prefix("test ")?;
+    Some(name.strip_suffix(" - should panic").unwrap_or(name))
+}
+
+fn rust_detail<'a>(s: &'a str, previous: Option<&'a str>) -> Option<(&'a str, &'static str)> {
+    if let Some(name) = s
+        .split_once(" ... Error: ")
+        .and_then(|(header, _)| test_name(header))
+    {
+        return Some((name, "result"));
+    }
+    if s.starts_with("Error: ") {
+        let name = previous?
+            .strip_prefix("---- ")?
+            .strip_suffix(" stdout ----")?;
+        return Some((name, "result"));
+    }
+    let (name, tail) = s.strip_prefix("thread '")?.split_once("' ")?;
+    let location = if let Some(rest) = tail.strip_prefix('(') {
+        let (pid, rest) = rest.split_once(") ")?;
+        if !digits(pid) {
+            return None;
+        }
+        rest
+    } else {
+        tail
+    };
+    location.strip_prefix("panicked at ")?;
+    Some((name, "panic"))
+}
+
 #[derive(Default)]
 pub struct Scan {
     number: usize,
     previous: Option<String>,
     recent: VecDeque<Candidate>,
+    // Keep diagnostics separate so they cannot evict the FAILED lines
+    // needed to distinguish them from successful should_panic tests.
+    details: VecDeque<(String, Candidate)>,
+    serial: Option<(String, usize)>,
+    step: Option<Candidate>,
     fallback: Option<Candidate>,
 }
 
 impl Scan {
+    fn remember(&mut self, hit: Candidate) {
+        self.recent.retain(|prev| {
+            prev.text != hit.text
+                && !(hit.ecosystem == "rust"
+                    && hit.reason == "test"
+                    && failed_name(&prev.text) == failed_name(&hit.text))
+        });
+        if self.recent.len() == QUEUE {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(hit);
+    }
+
+    // With one test thread and --nocapture, libtest can print the
+    // test name and the verdict on different lines.
+    fn serial_verdict(&mut self, s: &str) {
+        if s.starts_with("test ") {
+            self.serial = s
+                .strip_suffix(" ...")
+                .or_else(|| s.split_once(" ... Error: ").map(|(header, _)| header))
+                .and_then(test_name)
+                .map(|name| (name.into(), self.number));
+        } else if s == "FAILED" {
+            let Some((name, start)) = self.serial.take() else {
+                return;
+            };
+            if let Some(i) = self
+                .details
+                .iter()
+                .position(|(n, h)| n == &name && h.line >= start)
+            {
+                if let Some((_, hit)) = self.details.remove(i) {
+                    self.remember(hit);
+                }
+            }
+        } else if matches!(s, "ok" | "ignored" | "failures:") {
+            self.serial = None;
+        }
+    }
+
+    fn ranked(&self) -> Vec<&Candidate> {
+        if self.recent.is_empty() {
+            return self
+                .step
+                .as_ref()
+                .or(self.fallback.as_ref())
+                .into_iter()
+                .collect();
+        }
+        let mut primary = Vec::new();
+        let mut redundant = Vec::new();
+        for hit in self.recent.iter().rev() {
+            let detail = failed_name(&hit.text)
+                .and_then(|name| self.details.iter().find(|(key, _)| key == name));
+            if let Some((_, diagnostic)) = detail {
+                primary.push(diagnostic);
+                redundant.push(hit);
+            } else {
+                primary.push(hit);
+            }
+        }
+        primary.sort_unstable_by_key(|hit| std::cmp::Reverse(hit.line));
+        primary.extend(redundant);
+        primary
+    }
+
     /// Leave out oversized lines in their entirety rather than expose an
     /// unredacted prefix. Still count their original positions.
     pub fn push(&mut self, raw: &str) {
         self.number += 1;
         if raw.len() > MAX_LINE {
             self.previous = None;
+            self.serial = None;
             return;
         }
         let s = plain(raw);
-        if let Some(last) = self.recent.back_mut().or(self.fallback.as_mut()) {
+        for last in [
+            self.recent.back_mut(),
+            self.step.as_mut(),
+            self.fallback.as_mut(),
+            self.details.back_mut().map(|(_, c)| c),
+        ]
+        .into_iter()
+        .flatten()
+        {
             if last.line + 1 == self.number && !s.is_empty() {
                 last.after = Some(clip(&s));
             }
         }
-        // A passing #[should_panic] test can print the very same trace.
-        // Only promote a panic belonging to a test the runner marked failed.
-        let tag = marker(&s).or_else(|| {
-            let (name, tail) = s.strip_prefix("thread '")?.split_once("' ")?;
-            let location = if let Some(rest) = tail.strip_prefix('(') {
-                let (pid, rest) = rest.split_once(") ")?;
-                if !digits(pid) {
-                    return None;
-                }
-                rest
-            } else {
-                tail
-            };
-            location.strip_prefix("panicked at ")?;
-            let expected = format!("test {name} ... FAILED");
-            self.recent
-                .iter()
-                .any(|h| h.text == expected)
-                .then_some(("rust", "panic"))
-        });
-        if let Some((ecosystem, reason)) = tag {
+        self.serial_verdict(&s);
+        let detail = rust_detail(&s, self.previous.as_deref());
+        if let Some((ecosystem, reason)) = detail
+            .map(|(_, reason)| ("rust", reason))
+            .or_else(|| marker(&s))
+        {
             let hit = Candidate {
                 line: self.number,
                 ecosystem,
@@ -208,14 +340,30 @@ impl Scan {
                 before: self.previous.as_deref().map(clip),
                 after: None,
             };
-            if ecosystem == "ci" {
+            if let Some((name, _)) = detail {
+                self.details.retain(|(key, _)| key != name);
+                if self.details.len() == QUEUE {
+                    // Unconfirmed traces (including passing should_panic
+                    // tests) must not displace a confirmed assertion.
+                    let first_free = self.details.iter().position(|(name, _)| {
+                        !self
+                            .recent
+                            .iter()
+                            .any(|r| failed_name(&r.text) == Some(name.as_str()))
+                    });
+                    if let Some(index) = first_free {
+                        self.details.remove(index);
+                    }
+                }
+                if self.details.len() < QUEUE {
+                    self.details.push_back((name.into(), hit));
+                }
+            } else if ecosystem == "script" {
+                self.step = Some(hit);
+            } else if ecosystem == "ci" {
                 self.fallback = Some(hit);
             } else {
-                self.recent.retain(|prev| prev.text != s);
-                if self.recent.len() == QUEUE {
-                    self.recent.pop_front();
-                }
-                self.recent.push_back(hit);
+                self.remember(hit);
             }
         }
         self.previous = (!s.is_empty()).then_some(s);
@@ -227,6 +375,7 @@ impl Scan {
     pub fn skipped_line(&mut self) {
         self.number += 1;
         self.previous = None;
+        self.serial = None;
     }
 }
 
@@ -250,7 +399,25 @@ pub struct Excerpt {
     pub selected_lines: usize,
 }
 
-/// Try newer diagnostics first. A neighboring line never displaces a hit.
+fn add_context(
+    rows: &mut [Value],
+    range: std::ops::Range<usize>,
+    i: usize,
+    key: &str,
+    text: &str,
+    limits: Limits,
+) -> bool {
+    rows[i][key] = json!(text);
+    if frame(&rows[range]).to_string().len() > limits.job_bytes
+        || frame(rows).to_string().len() > limits.total_bytes
+    {
+        rows[i].as_object_mut().unwrap().remove(key);
+        return false;
+    }
+    true
+}
+
+/// Try newer diagnostics first. Keep each panic with its message when possible.
 /// Stop at the first unfit hit per job instead of prioritizing shorter old ones.
 pub fn render(jobs: &[Job], limits: Limits) -> Option<Excerpt> {
     let mut rows = Vec::new();
@@ -264,12 +431,8 @@ pub fn render(jobs: &[Job], limits: Limits) -> Option<Excerpt> {
     {
         let start = rows.len();
         let mut used = 0;
-        let fallback = job
-            .scan
-            .fallback
-            .iter()
-            .filter(|_| job.scan.recent.is_empty());
-        for hit in job.scan.recent.iter().rev().chain(fallback) {
+        let ranked = job.scan.ranked();
+        for &hit in &ranked {
             if used >= limits.job_lines || lines >= limits.total_lines {
                 break;
             }
@@ -285,6 +448,19 @@ pub fn render(jobs: &[Job], limits: Limits) -> Option<Excerpt> {
             extra.push((budgets.len(), hit));
             used += 1;
             lines += 1;
+            if hit.reason == "panic"
+                && used < limits.job_lines
+                && lines < limits.total_lines
+                && !ranked.iter().any(|r| r.line == hit.line + 1)
+            {
+                let i = rows.len() - 1;
+                if hit.after.as_deref().is_some_and(|text| {
+                    add_context(&mut rows, start..i + 1, i, "after", text, limits)
+                }) {
+                    used += 1;
+                    lines += 1;
+                }
+            }
         }
         budgets.push((start..rows.len(), used));
     }
@@ -314,12 +490,7 @@ pub fn render(jobs: &[Job], limits: Limits) -> Option<Excerpt> {
             }) {
                 continue;
             }
-            rows[i][key] = json!(text);
-            if frame(&rows[range.clone()]).to_string().len() > limits.job_bytes
-                || frame(&rows).to_string().len() > limits.total_bytes
-            {
-                rows[i].as_object_mut().unwrap().remove(key);
-            } else {
+            if add_context(&mut rows, range.clone(), i, key, text, limits) {
                 *used += 1;
                 lines += 1;
             }
