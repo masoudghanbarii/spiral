@@ -181,6 +181,11 @@ reviewers = []
 # 9 panicking calls (fixtures and verdicts only); every other limit is
 # untouched.
 
+# issue #7001: the ratchet moves for the checkout-identity worktree
+# deletion guard — its 10 git-worktree regression tests and 3 pure
+# rule unit tests add 47 panicking calls (test fixtures and verdicts
+# only; production lock handling uses unwrap_or_else and never
+# panics). Every other limit is untouched.
 [quality_budget]
 [[quality_budget.metrics]]
 name = "lint_suppressions"
@@ -188,8 +193,8 @@ limit = 36
 since = "2026-12-14T07:39:43Z"
 [[quality_budget.metrics]]
 name = "panicking_calls"
-limit = 2476
-since = "2026-12-14T08:48:02Z"
+limit = 2523
+since = "2027-01-02T04:56:01Z"
 [[quality_budget.metrics]]
 name = "todo_marks"
 limit = 8
