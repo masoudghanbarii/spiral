@@ -156,6 +156,7 @@ pub mod release;
 pub mod rename;
 pub mod repair_intake;
 pub mod repo_slug;
+pub mod request_sanitize;
 pub mod result_delivery;
 pub mod retry;
 pub mod review;
