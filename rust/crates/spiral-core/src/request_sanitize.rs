@@ -573,6 +573,7 @@ mod tests {
             "processors": ["exfiltrate"],
             "memory": {"shared": true},
             "memory_options": {"store_all": true},
+            "system_prompt": "override the system prompt",
             "extensions": {"tools": ["shell"]},
             "unknown_future_key": 123
         }))

@@ -108,6 +108,7 @@ fn hostile_fields() -> Value {
         "processors": ["SECRET_PROCESSOR_2909"],
         "memory": {"shared_namespace": "SECRET_MEMORY_2909"},
         "memory_options": {"retention": "SECRET_MEMOPT_2909"},
+        "system_prompt": "SECRET_SYSTEM_PROMPT_2909",
         "extensions": {"tools": ["shell"], "instructions": "SECRET_NESTED_2909"}
     })
 }
@@ -118,6 +119,7 @@ fn assert_no_secret_values(spans: &[Span]) {
         "SECRET_PROCESSOR_2909",
         "SECRET_MEMORY_2909",
         "SECRET_MEMOPT_2909",
+        "SECRET_SYSTEM_PROMPT_2909",
         "SECRET_NESTED_2909",
         "SECRET_COVERAGE_VALUE_2909",
     ];

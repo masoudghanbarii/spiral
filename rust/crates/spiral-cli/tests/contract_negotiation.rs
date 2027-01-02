@@ -1,11 +1,11 @@
 //! Contract-negotiation tests (issue #292): the live HTTP contract the
 //! server speaks - the capability manifest and the schema handshake,
 //! the versioned-body gate over the write routes (an unsupported
-//! version refuses, never silently degrades), the opaque extensions
-//! persisted verbatim onto the records, and the sealed response
-//! envelope every JSON body carries. The live-server pattern of
-//! `server_contract.rs` and `trigger_contract.rs` on ephemeral loopback
-//! ports over real stores.
+//! version refuses, never silently degrades), the #2909 HTTP allowlist
+//! stripping unlisted keys (with #292's extensions split still live for
+//! in-process callers), and the sealed response envelope every JSON
+//! body carries. The live-server pattern of `server_contract.rs` and
+//! `trigger_contract.rs` on ephemeral loopback ports over real stores.
 
 use serde_json::{json, Value};
 use spiral_cli::serve::{AgentDashboard, Options};
@@ -263,9 +263,9 @@ fn get_manifest_serves_this_builds_contract() {
 
 /// `POST /api/manifest`: the handshake - the negotiated version (the
 /// lower of the two sides'), the shared capabilities, the per-route
-/// field floor the client is entitled to, the client's unsupported
-/// flags read out loud, and the body's own opaque keys echoed in
-/// `extensions`.
+/// field floor the client is entitled to, and the client's unsupported
+/// flags read out loud. Unlisted top-level keys are stripped at the HTTP
+/// boundary (issue #2909), so no opaque `extensions` echo reaches HTTP.
 #[test]
 fn the_handshake_negotiates_the_common_ground() {
     let home = temp_home("manifest-handshake");
@@ -326,8 +326,12 @@ fn the_handshake_negotiates_the_common_ground() {
         &deal["negotiated"]["optional_fields"]["/api/runs/retry"],
         "note"
     ));
-    // The handshake's own opaque keys ride the echo, verbatim.
-    assert_eq!(deal["extensions"]["trace"], "on");
+    // Issue #2909: `trace` is outside `/api/manifest`'s HTTP allowlist, so
+    // the HTTP edge strips it before the handler and nothing echoes back.
+    assert!(
+        deal.get("extensions").is_none(),
+        "unlisted HTTP keys are stripped, never echoed: {deal}"
+    );
 }
 
 /// A pre-#292 handshake (no capabilities, no version): the default v1
@@ -452,12 +456,13 @@ fn the_manifest_body_must_be_one_object() {
 
 // ------------------------------------------------------- the extensions
 
-/// The trigger rule's opaque extensions: created with the body's extra
-/// keys verbatim, patched as the patch's whole statement, invisible
-/// once a body carries none - and the delete's envelope (`null`
-/// counts as absent) still gates before the delete.
+/// Over HTTP (issue #2909) extra body keys outside the trigger allowlist are
+/// stripped before the handler runs, so they never reach `rule.extensions`
+/// or the stored rule; the route's own fields, updates and envelope gate
+/// behave as before. Direct in-process `classify_body` callers keep #292's
+/// named/extension split unchanged.
 #[test]
-fn trigger_rules_persist_their_bodies_extensions() {
+fn trigger_rules_strip_extra_http_fields_and_gate_envelope() {
     let home = temp_home("trigger-extensions");
     migrate(&home);
     let port = spawn(&home);
@@ -478,42 +483,61 @@ fn trigger_rules_persist_their_bodies_extensions() {
         .to_string(),
     );
     assert_eq!(status, 201, "{created}");
-    let extensions = &created["rule"]["extensions"];
-    assert_eq!(extensions["draft_owner"], "ada");
-    assert_eq!(extensions["priority"], "high");
-    let extension_keys = extensions.as_object().map(|fields| fields.len());
-    assert_eq!(
-        extension_keys,
-        Some(2),
-        "the envelope field is not an extension"
+    assert!(
+        created["rule"].get("extensions").is_none(),
+        "HTTP extras must not persist as rule extensions: {created}"
     );
-    // The persisted rule carries them; the read serves them back.
+    assert!(!names_extensions(
+        &created["rule"]["extensions"],
+        "draft_owner"
+    ));
+    assert!(!names_extensions(
+        &created["rule"]["extensions"],
+        "priority"
+    ));
     let (_, rules) = get_json(port, "/api/triggers");
-    assert_eq!(rules["rules"][0]["extensions"]["draft_owner"], "ada");
+    assert_eq!(rules["rules"][0]["id"], "on-merge");
+    assert!(rules["rules"][0].get("extensions").is_none());
 
-    // The update is the whole statement of its extensions: the body's
-    // keys replace, a body without any states the empty set.
     let (status, updated) = post(
         port,
         "/api/triggers/update",
         &serde_json::json!({"id": "on-merge", "enabled": false, "draft_owner": "bob"}).to_string(),
     );
     assert_eq!(status, 200, "{updated}");
-    assert_eq!(updated["rule"]["extensions"]["draft_owner"], "bob");
-    assert!(
-        !names_extensions(&updated["rule"]["extensions"], "priority"),
-        "replaced, not merged: {updated}"
-    );
+    assert_eq!(updated["rule"]["enabled"], false);
+    assert!(updated["rule"].get("extensions").is_none());
+    assert!(!names_extensions(
+        &updated["rule"]["extensions"],
+        "priority"
+    ));
     let (status, updated) = post(
         port,
         "/api/triggers/update",
         &serde_json::json!({"id": "on-merge", "enabled": true}).to_string(),
     );
     assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["rule"]["enabled"], true);
     assert!(
         updated["rule"].get("extensions").is_none(),
         "an extension-free body states the empty set: {updated}"
     );
+
+    // Direct in-process classification keeps #292's split: unknown keys are
+    // classified as extensions and `schema_version` is not one of them.
+    let mut raw_fields = serde_json::Map::new();
+    raw_fields.insert("id".into(), json!("on-merge"));
+    raw_fields.insert("draft_owner".into(), json!("bob"));
+    raw_fields.insert("priority".into(), json!("high"));
+    raw_fields.insert("schema_version".into(), json!(1));
+    let classified = ck(
+        "in-process classify",
+        spiral_core::contract::classify_body(raw_fields, "/api/triggers/update"),
+    );
+    assert!(classified.extensions.contains_key("draft_owner"));
+    assert!(classified.extensions.contains_key("priority"));
+    assert!(!classified.fields.contains_key("draft_owner"));
+    assert!(!classified.extensions.contains_key("schema_version"));
 
     // The delete gates on its envelope too; `null` counts as absent.
     let (status, deleted) = post(
@@ -534,11 +558,12 @@ fn names_extensions(value: &Value, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The record sites: a retry's and a force-start's opaque extensions
-/// ride the appended span as the one `attrs` `extensions` entry -
-/// verbatim, and only when the body carried any.
+/// The record sites over HTTP (issue #2909): unlisted body fields never
+/// reach `attrs.extensions` on a retry or force-start span, while named
+/// fields still do. Direct in-process `classify_body` callers keep #292's
+/// split into `extensions` unchanged.
 #[test]
-fn retry_and_force_start_extensions_ride_the_recorded_span() {
+fn retry_and_force_start_http_allowlist_keeps_extensions_out_of_spans() {
     let home = failed_run_home("spans-extensions");
     migrate(&home);
     let port = spawn(&home);
@@ -585,39 +610,40 @@ fn retry_and_force_start_extensions_ride_the_recorded_span() {
     let store = ck("store", TraceStore::open(&home));
     let item = ck("item ref", "masoudghanbarii/spiral#115".parse::<ItemRef>());
     let trace = store.read_item(&item);
-    let extensions_of = |kind: &str| -> BTreeMap<String, Value> {
-        let span = match trace.spans.iter().rev().find(|span| span.kind == kind) {
-            Some(span) => span,
-            None => panic!(
-                "no {kind} span recorded: {:?}",
-                trace
-                    .spans
-                    .iter()
-                    .map(|span| span.kind.clone())
-                    .collect::<Vec<String>>()
-            ),
-        };
-        span.attrs
-            .get("extensions")
-            .and_then(Value::as_object)
-            .map(|fields| {
-                fields
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let retry_extensions = extensions_of("retry_initiated");
-    assert_eq!(retry_extensions.get("dispatch_hint"), Some(&json!("low")));
-    assert!(
-        !retry_extensions.contains_key("note"),
-        "the named field is not an extension"
+    let retry_span = trace
+        .spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == "retry_initiated")
+        .unwrap_or_else(|| panic!("no retry_initiated span in {:?}", trace.spans));
+    assert_eq!(retry_span.attrs.get("note"), Some(&json!("again")));
+    assert!(retry_span.attrs.get("extensions").is_none());
+    let force_span = trace
+        .spans
+        .iter()
+        .rev()
+        .find(|span| span.kind == "force_started")
+        .unwrap_or_else(|| panic!("no force_started span in {:?}", trace.spans));
+    assert!(force_span.attrs.get("extensions").is_none());
+
+    // In-process classification still separates unknown keys into
+    // `extensions` for internal callers.
+    let mut raw_fields = serde_json::Map::new();
+    raw_fields.insert("note".into(), json!("again"));
+    raw_fields.insert("dispatch_hint".into(), json!("low"));
+    raw_fields.insert("watcher".into(), json!("on-call"));
+    let classified = ck(
+        "in-process classify",
+        spiral_core::contract::classify_body(raw_fields, "/api/runs/retry"),
     );
-    assert!(!retry_extensions.contains_key("schema_version"));
-    let force_extensions = extensions_of("force_started");
-    assert_eq!(force_extensions.get("watcher"), Some(&json!("on-call")));
-    assert!(!force_extensions.contains_key("operator"));
+    let expected: BTreeMap<String, Value> = [
+        ("dispatch_hint".to_string(), json!("low")),
+        ("watcher".to_string(), json!("on-call")),
+    ]
+    .into_iter()
+    .collect();
+    let actual: BTreeMap<String, Value> = classified.extensions.into_iter().collect();
+    assert_eq!(actual, expected);
 }
 
 // ------------------------------------------------------- the sealed envelope
