@@ -219,12 +219,16 @@ impl HoldingStore {
 
     /// Mark `pending` as delivered after observed liveness of `pid`. Only
     /// now does `held()` / `held_notes()` stop returning the note.
-    pub fn confirm(&mut self, item: &ItemRef, attempt: u64, pid: u32, ts: &str) -> TransitionOutcome {
+    pub fn confirm(
+        &mut self,
+        item: &ItemRef,
+        attempt: u64,
+        pid: u32,
+        ts: &str,
+    ) -> TransitionOutcome {
         match self.records.get_mut(&Self::key_for(item, attempt)) {
             None => TransitionOutcome::Rejected,
-            Some(record) if record.state == PromptState::Delivered => {
-                TransitionOutcome::Duplicate
-            }
+            Some(record) if record.state == PromptState::Delivered => TransitionOutcome::Duplicate,
             // An attempt already marked failed and restored never flips
             // to delivered from a late, stale signal.
             Some(record) if record.state == PromptState::Restored => TransitionOutcome::Rejected,
@@ -251,9 +255,7 @@ impl HoldingStore {
     ) -> TransitionOutcome {
         match self.records.get_mut(&Self::key_for(item, attempt)) {
             None => TransitionOutcome::Rejected,
-            Some(record) if record.state == PromptState::Restored => {
-                TransitionOutcome::Duplicate
-            }
+            Some(record) if record.state == PromptState::Restored => TransitionOutcome::Duplicate,
             Some(record) if record.state == PromptState::Delivered => TransitionOutcome::Rejected,
             Some(record) => {
                 record.state = PromptState::Restored;
@@ -444,7 +446,13 @@ fn base_span(
     attrs.insert("shadow".into(), json!(mode == Mode::Shadow));
     attrs.insert("capability".into(), json!(CAPABILITY));
     Span::new(
-        span_id("prompt_delivery", &format!("{}:{kind}:{ts}", HoldingStore::key_for(&record.item, record.attempt))),
+        span_id(
+            "prompt_delivery",
+            &format!(
+                "{}:{kind}:{ts}",
+                HoldingStore::key_for(&record.item, record.attempt)
+            ),
+        ),
         ts.to_string(),
         Some(record.item.clone()),
         run,
@@ -474,7 +482,11 @@ pub fn view_from_span(span: &Span) -> Option<PromptDeliveryView> {
         .and_then(|s| serde_json::from_str::<RestoreReason>(&format!("\"{s}\"")).ok());
     Some(PromptDeliveryView {
         state,
-        attempt: span.attrs.get("attempt").and_then(Value::as_u64).unwrap_or(1),
+        attempt: span
+            .attrs
+            .get("attempt")
+            .and_then(Value::as_u64)
+            .unwrap_or(1),
         reason,
         detail: span
             .attrs
@@ -487,7 +499,11 @@ pub fn view_from_span(span: &Span) -> Option<PromptDeliveryView> {
             .and_then(Value::as_str)
             .unwrap_or("on")
             .to_string(),
-        pid: span.attrs.get("pid").and_then(Value::as_u64).map(|p| p as u32),
+        pid: span
+            .attrs
+            .get("pid")
+            .and_then(Value::as_u64)
+            .map(|p| p as u32),
         attempt_failed: span
             .attrs
             .get("attempt_failed")

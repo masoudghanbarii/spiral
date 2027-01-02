@@ -79,10 +79,7 @@ pub struct ShellFinishMark {
 
 /// Scope mark telemetry to the specific launched root process and marks
 /// that arrived after attach completed.
-pub fn scoped_marks_for_root(
-    marks: &[ShellFinishMark],
-    root_pid: u32,
-) -> Vec<&ShellFinishMark> {
+pub fn scoped_marks_for_root(marks: &[ShellFinishMark], root_pid: u32) -> Vec<&ShellFinishMark> {
     marks
         .iter()
         .filter(|mark| mark.process_id == root_pid && mark.attach_complete)
@@ -332,10 +329,7 @@ fn spawn_process(spec: &CustomLaunch<'_>) -> Result<LaunchedChild, SpawnFailure>
     )
     .map_err(|detail| {
         let reason = classify_command_error(&detail);
-        SpawnFailure {
-            reason,
-            detail,
-        }
+        SpawnFailure { reason, detail }
     })?;
     cmd.current_dir(spec.dir)
         .stdin(Stdio::piped())
@@ -364,7 +358,10 @@ fn spawn_process(spec: &CustomLaunch<'_>) -> Result<LaunchedChild, SpawnFailure>
     std::thread::spawn(move || {
         if let Some(out) = stdout {
             for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
-                if tell.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+                if tell
+                    .send(String::from_utf8_lossy(&line).into_owned())
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -381,8 +378,7 @@ fn spawn_process(spec: &CustomLaunch<'_>) -> Result<LaunchedChild, SpawnFailure>
                 match err.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let mut held =
-                            thread_buf.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut held = thread_buf.lock().unwrap_or_else(|e| e.into_inner());
                         if held.len() < MAX_STDERR_BYTES {
                             let room = MAX_STDERR_BYTES - held.len();
                             held.extend_from_slice(&buf[..n.min(room)]);
@@ -429,8 +425,7 @@ pub fn launch_custom_confirmed(
     }
 
     if gate.mode == Mode::Off {
-        let mut child = spawn_process(spec)
-            .map_err(|failure| io::Error::other(failure.detail))?;
+        let mut child = spawn_process(spec).map_err(|failure| io::Error::other(failure.detail))?;
         child.send_note(spec.note);
         return Ok(LaunchResult {
             outcome: LaunchOutcome::Passthrough,
@@ -698,7 +693,14 @@ pub fn run_gated(job: Job<'_>, ctx: &mut RunGateContext<'_>) -> Result<Said, Str
         (LaunchOutcome::Delivered { .. }, Some(child))
         | (LaunchOutcome::Shadow { .. }, Some(child))
         | (LaunchOutcome::Passthrough, Some(child)) => child,
-        (LaunchOutcome::Restored { reason, exit_code, stderr }, _) => {
+        (
+            LaunchOutcome::Restored {
+                reason,
+                exit_code,
+                stderr,
+            },
+            _,
+        ) => {
             return Err(format!(
                 "{title} prompt delivery failed ({reason}, exit {exit_code:?}); note held in prompt store. {stderr}"
             ));
@@ -808,8 +810,8 @@ fn finish_run(job: Job<'_>, child: LaunchedChild, title: &str) -> Result<Said, S
     }
     let status: ExitStatus = status?;
     let _ = stderr_done_rx.recv_timeout(LAST);
-    let stderr_text = String::from_utf8_lossy(&stderr_buf.lock().unwrap_or_else(|e| e.into_inner()))
-        .into_owned();
+    let stderr_text =
+        String::from_utf8_lossy(&stderr_buf.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
     if let Some(why) = &said.error {
         return Err(format!("{title}: {}", struck(why)));
     }
