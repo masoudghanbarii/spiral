@@ -1,6 +1,6 @@
 ---
 issue: 4959
-pr: 0
+pr: 6888
 area: ui
 status: shipped
 date: 2027-01-02
