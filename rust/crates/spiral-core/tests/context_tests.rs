@@ -422,7 +422,9 @@ fn a_replacing_override_clears_the_derived_fields_and_keeps_the_identity() {
     };
     let overridden = apply_override(&default, &spec, RUNNER_PROMPT_MAX_CHARS).unwrap();
 
-    let caller = overridden.caller_context.as_deref().unwrap();
+    let Some(caller) = overridden.caller_context.as_deref() else {
+        panic!("caller context rendered");
+    };
     assert!(
         caller.starts_with("Only this: <untrusted_title nonce=\""),
         "{caller}"

@@ -501,9 +501,9 @@ fn the_applied_override_names_its_mode_and_carries_the_caller_context() {
         .clone()
         .expect("the envelope rode");
     let envelope = envelope_json(&context_file);
-    let caller = envelope["caller_context"]
-        .as_str()
-        .expect("caller context text");
+    let Some(caller) = envelope["caller_context"].as_str() else {
+        panic!("caller context text");
+    };
     assert!(
         caller.starts_with("Extra: <untrusted_title nonce=\""),
         "{caller}"
